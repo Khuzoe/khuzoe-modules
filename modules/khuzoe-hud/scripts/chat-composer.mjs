@@ -1,0 +1,106 @@
+let openPanel;
+let nextPanelId = 0;
+
+function positionPanel(form, dock, chat, button) {
+  const anchor = dock.getBoundingClientRect();
+  const bounds = chat.getBoundingClientRect();
+  const scale = dock.offsetWidth ? anchor.width / dock.offsetWidth : 1;
+  if (!scale) return;
+  const gap = 6;
+  const viewport = document.documentElement;
+  const leftSpace = bounds.left - 2 * gap;
+  const rightSpace = viewport.clientWidth - bounds.right - 2 * gap;
+  const minimum = Math.min(210 * scale, anchor.width);
+  const left = leftSpace >= minimum;
+  const right = !left && rightSpace >= minimum;
+  // A popout can be dragged against the left edge. On very narrow screens
+  // place the panel above the die so the editor and the toggle stay reachable.
+  const available = left ? leftSpace : right ? rightSpace : viewport.clientWidth - 2 * gap;
+  const width = Math.min(anchor.width, available);
+  const x = left ? bounds.left - gap - width : right ? bounds.right + gap
+    : Math.max(gap, Math.min(anchor.left, viewport.clientWidth - gap - width));
+  const die = button.getBoundingClientRect();
+  const overlapsDie = die.left < x + width && die.right > x && die.bottom > bounds.top && die.top < anchor.bottom;
+  const base = Math.min(viewport.clientHeight - gap, overlapsDie ? die.top - gap : anchor.bottom);
+  form.style.setProperty("--khhud-panel-left", `${x}px`);
+  form.style.setProperty("--khhud-panel-bottom", `${viewport.clientHeight - base}px`);
+  form.style.setProperty("--khhud-panel-width", `${width / scale}px`);
+  form.style.setProperty("--khhud-panel-max-height", `${Math.max(1, base - gap) / scale}px`);
+  form.style.setProperty("--khhud-panel-scale", String(scale));
+}
+
+function mountComposer(app, root) {
+  const form = root.querySelector("form.chat-form");
+  if (!form || form.classList.contains("khhud-composer-panel")) return;
+  if (openPanel?.app === app) openPanel.close();
+  if (form.previousElementSibling?.classList.contains("khhud-composer-dock")) form.previousElementSibling.remove();
+  const dock = document.createElement("div");
+  dock.className = "khhud-composer-dock";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "khhud-composer-toggle";
+  button.popover = "manual";
+  button.setAttribute("data-tooltip", "");
+  button.setAttribute("aria-label", game.i18n.localize("KHUZOE_HUD.ChatComposer"));
+  button.setAttribute("aria-expanded", "false");
+  form.id ||= `khhud-composer-${++nextPanelId}`;
+  button.setAttribute("aria-controls", form.id);
+  dock.append(button);
+  form.before(dock);
+  const jump = form.querySelector(".jump-to-bottom");
+  if (jump) dock.append(jump);
+
+  // A top-layer form escapes the sidebar's overflow without moving the editor
+  // or tray. Foundry keeps its delegated actions and Dice Tray its native input.
+  form.classList.add("khhud-composer-panel");
+  form.popover = "manual";
+  // Keep the shortcut beside the chat even when the sidebar clips its contents.
+  button.showPopover();
+  const position = () => positionPanel(form, dock, root, button);
+  function close(restoreFocus = false) {
+    if (openPanel?.form !== form) return;
+    openPanel = undefined;
+    window.removeEventListener("resize", position);
+    app.removeEventListener("position", position);
+    sizes.disconnect();
+    if (form.matches(":popover-open")) form.hidePopover();
+    button.setAttribute("aria-expanded", "false");
+    if (restoreFocus) button.focus({ preventScroll: true });
+  }
+  const sizes = new ResizeObserver(position);
+  button.addEventListener("click", () => {
+    game.tooltip.deactivate();
+    if (openPanel?.form === form) return close(true);
+    const editor = form.querySelector(".chat-input");
+    if (!editor) return;
+    openPanel?.close();
+    position();
+    form.showPopover();
+    openPanel = { app, form, close };
+    button.setAttribute("aria-expanded", "true");
+    window.addEventListener("resize", position);
+    app.addEventListener("position", position);
+    sizes.observe(dock);
+    sizes.observe(root);
+    editor.focus({ preventScroll: true });
+  });
+  form.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close(true);
+  });
+}
+
+export function registerChatComposer() {
+  Hooks.on("renderChatLog", mountComposer);
+  Hooks.on("renderChatInput", (_app, parts) => {
+    if (openPanel && !openPanel.form.contains(parts["#chat-message"])) openPanel.close();
+  });
+  for (const hook of ["deactivateChatLog", "closeChatLog"]) Hooks.on(hook, app => {
+    if (openPanel?.app === app) openPanel.close();
+  });
+  Hooks.on("collapseSidebar", (_sidebar, collapsed) => {
+    if (collapsed && openPanel && !openPanel.app.isPopout) openPanel.close();
+  });
+}

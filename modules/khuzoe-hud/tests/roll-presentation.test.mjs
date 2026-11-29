@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { registerRollPresentation } from "../scripts/roll-presentation.mjs";
 
-function setup() {
+function setup(beforeReady) {
   const hooks = new Map();
   const on = (event, fn) => hooks.set(event, [...(hooks.get(event) ?? []), fn]);
   const emit = (event, ...args) => hooks.get(event)?.forEach(fn => fn(...args));
@@ -19,6 +19,7 @@ function setup() {
   globalThis.ui = { chat: { async updateMessage(message, options) {
     renders.push([message.id, message.isContentVisible ? message.content : "private", !!options?.notify]);
   } } };
+  beforeReady?.(Activity);
   registerRollPresentation();
   emit("ready");
   function message(id) {
@@ -108,4 +109,61 @@ test("automatic Midi rolls started from the sheet wait for the result on the ori
   assert.equal(await rolled, 19);
   await Promise.all([first, second]);
   assert.deepEqual(renders, [["sheet", "hit", false]]);
+});
+
+test("HUD joins the existing wrapper chain once per method even when activity types have aliases", async t => {
+  const methods = ["rollAttack", "rollDamage", "rollFormula"];
+  const calls = [];
+  const nextByTarget = new Map();
+  const registrations = [];
+  let instance;
+  const previous = globalThis.libWrapper;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.libWrapper;
+    else globalThis.libWrapper = previous;
+  });
+  globalThis.libWrapper = { register(id, target, wrapper, mode) {
+    assert.equal(id, "khuzoe-hud");
+    assert.equal(mode, "WRAPPER");
+    const next = nextByTarget.get(target);
+    assert.ok(next, target);
+    registrations.push(target);
+    nextByTarget.set(target, function(...args) { return wrapper.call(this, next.bind(this), ...args); });
+  } };
+  const { Activity, message, change, renders } = setup(type => {
+    CONFIG.DND5E.activityTypes.midiAttack = { documentClass: type };
+    for (const name of methods) {
+      const target = `CONFIG.DND5E.activityTypes.attack.documentClass.prototype.${name}`;
+      const native = function(config, options) {
+        assert.equal(this, instance);
+        assert.equal(options, "option");
+        calls.push(name);
+        return config.result;
+      };
+      nextByTarget.set(target, function(...args) {
+        calls.push("automation");
+        return native.apply(this, args);
+      });
+      // A direct assignment would hit libWrapper's conflict detector.
+      Object.defineProperty(type.prototype, name, { get: () => nextByTarget.get(target),
+        set() { assert.fail("HUD overwrote the registered wrapper"); } });
+    }
+  });
+  assert.deepEqual(registrations, methods.map(name => `CONFIG.DND5E.activityTypes.attack.documentClass.prototype.${name}`));
+  instance = new Activity();
+  const doc = message("wrapped");
+  const dice = Promise.withResolvers();
+  const attack = instance.rollAttack({ workflow: { chatCard: doc }, result: dice.promise }, "option");
+  const redraw = change(doc, { content: "hit" });
+  await Promise.resolve();
+  assert.equal(renders.length, 0);
+  const result = [{ total: 19 }];
+  dice.resolve(result);
+  assert.equal(await attack, result);
+  await redraw;
+  assert.deepEqual(renders, [["wrapped", "hit", false]]);
+  assert.equal(instance.rollDamage({ result }, "option"), result);
+  const error = new Error("roll cancelled");
+  await assert.rejects(instance.rollFormula({ workflow: { chatCard: doc }, result: Promise.reject(error) }, "option"), error);
+  assert.deepEqual(calls, ["automation", "rollAttack", "automation", "rollDamage", "automation", "rollFormula"]);
 });

@@ -27,6 +27,7 @@ test("a chat retry after a miss starts an independent attack with the original a
     assert.notEqual(hooks.get("preCreateChatMessage")(row), false);
     assert.deepEqual(row.whisper, ["gm"]);
     assert.equal(row.blind, true);
+    assert.equal(row["flags.khuzoe-hud.retryOf"], source.id);
     assert.equal(usage.workflow, undefined);
     assert.deepEqual([...usage.midiOptions.targetsToUse], [token]);
     assert.equal(usage.consume, false);

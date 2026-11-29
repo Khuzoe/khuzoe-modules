@@ -1,10 +1,15 @@
 import { damageTypes, hpChange } from "./damage.mjs";
 import { cssImageUrl } from "./artwork.mjs";
+import { registerChatComposer } from "./chat-composer.mjs";
+import { registerChatStartup } from "./chat-startup.mjs";
+import { registerCheckSpeakers } from "./check-speaker.mjs";
+import { bindSaveDetails } from "./save-details.mjs";
+import { registerConcentration } from "./concentration.mjs";
 import { bindReceiptReversal, syncReceiptState } from "./receipt-reversal.mjs";
 import { addTokenLayer, themeFromSpeaker } from "./message-theme.mjs";
-import { registerChatHistory, syncReceiptPalette, watchReceiptGroups } from "./receipt-groups.mjs";
-import { prepareRollSummary, registerRollSummary } from "./roll-summary.mjs";
-import { registerReducedCards } from "./reduced-cards.mjs";
+import { addCardDeleteOption, registerChatHistory, syncReceiptPalette, watchReceiptGroups } from "./receipt-groups.mjs";
+import { externalRowStyle, nativeDamageMessage, prepareAttackControls, prepareRollSummary, registerRollSummary } from "./roll-summary.mjs";
+import { isHiddenChatCopy, registerReducedCards } from "./reduced-cards.mjs";
 import { registerAttackRetries } from "./attack-retry.mjs";
 import { registerRollPresentation } from "./roll-presentation.mjs";
 import { attachWikiBanner, registerWikiBanners, sharedWikiCover, wikiActorForSummary } from "./wiki-banner.mjs";
@@ -380,11 +385,7 @@ function decorateRoll(roll) {
 
 function damageRollSelector(message) {
   if (!message.rolls?.length || !showRollDetails(message)) return;
-  const rollType = message.flags?.dnd5e?.roll?.type;
-  const DamageRoll = CONFIG.Dice?.DamageRoll;
-  const native = rollType === "damage" || (!rollType && !message.flags?.["midi-qol"]
-    && DamageRoll && message.rolls.every(roll => roll instanceof DamageRoll));
-  if (native) return ".dice-roll";
+  if (nativeDamageMessage(message)) return ".dice-roll";
   if (message.rolls.some(roll => ["otherDamage", "bonusDamage", "defaultDamage"]
     .includes(roll.options?.["midi-qol"]?.rollType))) return midiRolls;
 }
@@ -434,6 +435,32 @@ function addNativeTargetPortrait(row, targets) {
   row.prepend(portrait);
 }
 
+const targetRow = `${nativeTarget}, ul.evaluation > li.midi-qol-target-select`;
+const targetTray = ".targets-tray:is(.collapsible, [data-khhud-empty-targets])";
+
+function syncTargetTray(tray) {
+  const label = tray.querySelector(":scope > label");
+  if (!label) return;
+  const empty = !tray.querySelector("li.target");
+  const status = label.querySelector(".khhud-no-targets");
+  if (empty && !status) label.append(node("span", "khhud-no-targets", tr("NoTargets")));
+  else if (!empty) status?.remove();
+  // D&D5e delegates clicks to the nearest .collapsible. Preserve its open/closed
+  // preference and original label so a late Midi target can use the same control.
+  tray.toggleAttribute("data-khhud-empty-targets", empty);
+  tray.classList.toggle("collapsible", !empty);
+}
+
+function prepareTargets(root, targets) {
+  bindSaveDetails(root);
+  for (const tray of root.matches(targetTray) ? [root] : root.querySelectorAll(targetTray)) syncTargetTray(tray);
+  const rows = root.matches(targetRow) ? [root] : root.querySelectorAll(targetRow);
+  for (const row of rows) {
+    if (!row.hasAttribute("tabindex")) row.tabIndex = 0;
+    if (targets?.length && row.matches(nativeTarget)) addNativeTargetPortrait(row, targets);
+  }
+}
+
 const echoHost = ".dice-roll:not(.midi-results .dice-roll) > .dice-result";
 function addTokenEchoes(root) {
   if (root.matches(echoHost)) addTokenLayer(root, "khhud-token-echo");
@@ -451,40 +478,38 @@ function decorateActivity(message, html, content) {
   const selector = damageRollSelector(message);
   const targets = message.flags?.dnd5e?.targets;
   const hasTargets = Array.isArray(targets) && targets.length > 0;
+  prepareTargets(content, targets);
   const dnd = message.flags?.dnd5e;
   const pendingItem = dnd?.roll && (dnd.item || dnd.originatingMessage);
-  if (!selector && !hasTargets && !pendingItem && !content.querySelector(`${sourceSummary}, .midi-buttons, .card-buttons`)) return;
+  if (!selector && !hasTargets && !pendingItem && !content.querySelector(`${sourceSummary}, .midi-buttons, .card-buttons, ${targetTray}, .midi-qol-hits-display, .midi-qol-saves-display`)) return;
   styleActivitySource(message, content);
   compactSaveLabels(content);
+  prepareAttackControls(content, message);
   if (selector) {
     content.querySelectorAll(selector).forEach(decorateRoll);
     themeFromRolls(message, html, content);
   }
-  if (hasTargets) content.querySelectorAll(nativeTarget).forEach(row => addNativeTargetPortrait(row, targets));
   if (content.dataset.khhudActivity) return;
   content.dataset.khhudActivity = "true";
   // Only watch the action body. Foundry updates the header clock independently.
   // Our order and art properties do not affect roll visibility. Keep changes
   // from Foundry and other modules, including their CSS custom properties.
-  const externalStyle = () => {
-    let result = "";
-    for (const name of html.style) {
-      if (!name.startsWith("--khhud-")) result += `${name}:${html.style.getPropertyValue(name)}!${html.style.getPropertyPriority(name)};`;
-    }
-    return result;
-  };
-  const attack = dnd?.activity?.type === "attack" || dnd?.roll?.type === "attack" || message.flags?.["midi-qol"]?.attackRoll;
-  let lastStyle = (selector || attack) && externalStyle();
-  const targetNodes = ".midi-qol-hits-display, .targets-tray, li.target, .card-buttons, .midi-qol-attack-buttons, .midi-qol-damage-buttons, button[data-action]";
+  const attack = ["attack", "midiAttack"].includes(dnd?.activity?.type) || dnd?.roll?.type === "attack"
+    || message.flags?.["midi-qol"]?.attackRoll || content.querySelector(".midi-qol-attack-roll");
+  let lastStyle = (selector || attack) && externalRowStyle(html);
+  const resultNodes = ".midi-qol-attack-roll, .midi-qol-damage-roll, .midi-qol-other-damage-roll, .midi-qol-bonus-damage-roll";
+  const targetNodes = `.midi-qol-hits-display, .midi-qol-saves-display, .targets-tray, li.target, .card-buttons, .midi-qol-attack-buttons, .midi-qol-damage-buttons, button[data-action], ${resultNodes}, .dice-total`;
   const observer = new MutationObserver(records => {
     if ((selector || attack) && records.some(r => r.target === html && r.attributeName === "style")) {
-      const current = externalStyle();
+      const current = externalRowStyle(html);
       const onlyOuterStyle = records.every(r => r.target === html && r.attributeName === "style");
       if (onlyOuterStyle && current === lastStyle) return;
       lastStyle = current;
     }
     if (attack && html.isConnected && records.some(record => {
       if (record.type === "attributes") return record.target === html || record.target.matches(targetNodes);
+      if (record.type === "characterData") return record.target.parentElement?.matches(".dice-total");
+      if (record.target.matches(".dice-total") && [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 3)) return true;
       return [...record.addedNodes, ...record.removedNodes].some(el => el.nodeType === 1
         && (el.matches(targetNodes) || el.querySelector(targetNodes)));
     })) html.dispatchEvent(new Event("khhud-roll-targets-changed", { bubbles: true }));
@@ -494,12 +519,19 @@ function decorateActivity(message, html, content) {
     }
     const inserted = records.some(record => record.type === "childList"
       && Array.from(record.addedNodes).some(el => el.nodeType === 1 && !el.matches("khhud-kept-die, .khhud-types, .khhud-token-layer")));
+    if (records.some(record => record.type === "childList" && (record.target.closest("button[data-action]")
+      || [...record.addedNodes].some(el => el.nodeType === 1 && (el.matches("button[data-action]") || el.querySelector("button[data-action]")))))) {
+      prepareAttackControls(content, message);
+    }
     if (inserted) {
       styleActivitySource(message, content);
       compactSaveLabels(content);
     }
     const showDice = selector && showRollDetails(message);
     for (const record of records) {
+      if (record.type !== "childList") continue;
+      const tray = record.target.closest(targetTray);
+      if (tray) syncTargetTray(tray);
       for (const added of record.addedNodes) {
         if (added.nodeType !== 1 || added.matches("khhud-kept-die, .khhud-types, .khhud-token-layer")) continue;
         addTokenEchoes(added);
@@ -509,10 +541,7 @@ function decorateActivity(message, html, content) {
           if (roll) prepareRollSummary(roll, message);
           added.querySelectorAll(".dice-roll").forEach(child => prepareRollSummary(child, message));
         }
-        if (hasTargets) {
-          if (added.matches(nativeTarget)) addNativeTargetPortrait(added, targets);
-          else added.querySelectorAll(nativeTarget).forEach(row => addNativeTargetPortrait(row, targets));
-        }
+        if (added.firstElementChild || added.matches("li.target, .midi-qol-save-total, .midi-qol-save-tooltip")) prepareTargets(added, targets);
         if (showDice) {
           if (added.matches(selector)) decorateRoll(added);
           else added.querySelectorAll(selector).forEach(decorateRoll);
@@ -524,6 +553,7 @@ function decorateActivity(message, html, content) {
   const visibility = ["class", "style", "hidden", "aria-hidden", "data-concealed"];
   observer.observe(content, {
     childList: true,
+    characterData: !!attack,
     subtree: true,
     attributeFilter: selector || attack ? visibility : undefined
   });
@@ -570,31 +600,77 @@ function appendBreakdown(body, entry) {
   }
 }
 
-function targetSummary(entry, name, state, showTypes, expanded) {
+function targetSummary(entry, name, state, showTypes, row) {
   const hp = hpChange(entry.oldHP, entry.newHP);
   const temp = hpChange(entry.oldTempHP, entry.newTempHP);
   if (!hp && !temp) return null;
-  const card = node("details", "khhud-target");
-  card.open = expanded;
-  const header = node("summary", "khhud-summary");
-  const heading = node("span", "khhud-heading");
-  heading.append(node("strong", "khhud-name", name), node("span", "khhud-state", tr(state)));
-  header.append(heading);
-  const numbers = node("span", "khhud-numbers");
-  if (hp?.delta) {
-    numbers.append(node("strong", hp.delta < 0 ? "khhud-loss" : "khhud-gain", `${signed(hp.delta)} ${tr("HP")}`));
-  } else if (hp) numbers.append(node("strong", "khhud-unchanged", tr("NoChange")));
-  if (temp?.delta) numbers.append(node("span", "khhud-temp", `${signed(temp.delta)} ${tr("TempHP")}`));
-  header.append(numbers, node("span", "khhud-chevron"));
-  card.append(header);
   const body = node("div", "khhud-body");
   if (showTypes) appendBreakdown(body, entry);
-  const pools = node("div", "khhud-pools");
-  for (const [pool, label] of [[hp, "HP"], [temp, "TempHP"]]) {
-    if (pool && (pool.delta || label === "HP")) pools.append(node("span", "", `${tr(label)} ${number(pool.before)} → ${number(pool.after)}`));
+  const card = node("div", "khhud-target");
+  const header = node(body.childElementCount ? "button" : "div", "khhud-summary");
+  const heading = node("span", "khhud-heading");
+  const status = node("span", "khhud-state", tr(state));
+  status.hidden = state !== "Pending";
+  heading.append(node("strong", "khhud-name", name), status);
+  header.append(heading);
+  if (body.childElementCount) {
+    header.type = "button";
+    body.hidden = true;
+    header.setAttribute("aria-expanded", "false");
+    header.append(node("span", "khhud-chevron"));
+    header.addEventListener("click", () => {
+      body.hidden = !body.hidden;
+      header.setAttribute("aria-expanded", String(!body.hidden));
+    });
   }
-  if (pools.childElementCount) body.append(pools);
-  card.append(body);
+
+  const line = node("div", "khhud-record-line");
+  const pools = node("span", "khhud-pools");
+  for (const [pool, label] of [[hp, "HP"], [temp, "TempHP"]]) {
+    if (!pool || (!pool.delta && label !== "HP")) continue;
+    const values = node("span", "", `${number(pool.before)} → ${number(pool.after)}`);
+    values.title = tr(label);
+    if (label === "TempHP") {
+      const shield = node("i", "fa-solid fa-shield-halved");
+      shield.setAttribute("role", "img");
+      shield.setAttribute("aria-label", tr(label));
+      values.prepend(shield);
+    }
+    pools.append(values);
+  }
+  const numbers = node("span", "khhud-numbers");
+  numbers.title = tr(state);
+  if (hp?.delta || (hp && !temp?.delta)) {
+    const amount = node("strong", hp.delta < 0 ? "khhud-loss" : hp.delta > 0 ? "khhud-gain" : "khhud-unchanged",
+      hp.delta ? signed(hp.delta) : "0");
+    amount.setAttribute("aria-label", hp.delta ? `${amount.textContent} ${tr("HP")}` : tr("NoChange"));
+    numbers.append(amount);
+  }
+  if (temp?.delta) numbers.append(node("span", "khhud-temp", `${signed(temp.delta)} ${tr("TempHP")}`));
+  line.append(numbers, pools);
+  // Keep Midi's original buttons and default calculation in their native row
+  // so its listeners work whether they bind before or after this decoration.
+  const multiplier = row.querySelector('select[id^="dmg-multiplier-"]');
+  if (multiplier) multiplier.hidden = true;
+  const toolbar = row.querySelector(":scope > .midi-qol-dmg-controls");
+  if (toolbar) line.append(toolbar);
+  else {
+    const controls = row.querySelectorAll('button[id^="apply-"], button[id^="reverse-"]');
+    if (controls.length) {
+      const actions = node("span", "midi-qol-dmg-controls");
+      if (multiplier) actions.append(multiplier);
+      for (const button of controls) {
+        const key = button.id.startsWith("apply-") ? "DamageCardApplyHeader" : "DamageCardUndoHeader";
+        button.title = game.i18n.localize(`midi-qol.${key}`);
+        button.setAttribute("aria-label", button.title);
+        button.querySelector("i[title]")?.removeAttribute("title");
+        actions.append(button);
+      }
+      line.append(actions);
+    }
+  }
+  card.append(header, line);
+  if (body.childElementCount) card.append(body);
   return card;
 }
 
@@ -614,7 +690,7 @@ function decorateResults(message, html, content, midi) {
     const actor = globalThis.fromUuidSync(entry.actorUuid);
     if (!game.user.isGM && !actor?.isOwner) continue;
     const state = initialState(row, content, midi.playerDamageCard);
-    const card = targetSummary(entry, targetName(row, actor), state, showRollDetails(message), rows.length === 1);
+    const card = targetSummary(entry, targetName(row, actor), state, showRollDetails(message), row);
     if (!card) continue;
     row.dataset.khhud = "true";
     if (portrait?.getAttribute("src") && !portrait.closest(`${hidden}, .secret:not(.revealed)`)) {
@@ -626,19 +702,23 @@ function decorateResults(message, html, content, midi) {
       }
       // Classic cards keep the portrait's tooltip inside the table cell.
       art.append(row.tagName === "TR" && tooltip && row.contains(tooltip) ? tooltip : portrait);
-      card.querySelector("summary").prepend(art);
+      card.prepend(art);
     }
     if (row.tagName === "TR") {
-      const summaryRow = document.createElement("tr");
-      const cell = summaryRow.insertCell();
-      cell.colSpan = Math.max(1, row.cells.length);
-      cell.append(card);
-      row.before(summaryRow);
+      const first = row.cells[0];
+      first.prepend(card);
+      for (const cell of [...row.cells].slice(1)) {
+        if (cell.childElementCount || cell.textContent.trim()) continue;
+        first.colSpan += cell.colSpan;
+        cell.remove();
+      }
     } else row.prepend(card);
     bindReceiptReversal(message, row, entry, midi.undoDamage.indexOf(entry), state);
   }
-  // After a native command or multiplier selection, Midi shows its own live
-  // preview (including the opposite operation after Apply). Keep those nodes.
+  // Keep Midi's header and native disclosure on unfamiliar or partially decorated records.
+  if (rows.length && rows.every(row => row.dataset.khhud) && !shell.querySelector(".midi-qol-dmg-row:not([data-khhud])")) {
+    shell.classList.add("khhud-compact-record");
+  }
   if (shell.dataset.khhudControls) return;
   shell.dataset.khhudControls = "true";
   if (receiptSourceId(message) || midi.playerDamageCard) {
@@ -658,20 +738,13 @@ function decorateResults(message, html, content, midi) {
       defer();
     });
   }
-  function showNativePreview(event) {
-    const control = event.target.closest("button, select");
-    if (!control || !/^(?:all-(?:apply|reverse)$|apply-|reverse-|dmg-multiplier-)/.test(control.id)) return;
-    if (event.type === "click" && control.id.startsWith("all-") && html.matches(".khhud-grouped-receipt, .khhud-managed-reversal")) {
-      event.stopImmediatePropagation();
-      event.preventDefault();
-      for (const row of rows) row.querySelector(`button[id^="${control.id.slice(4)}-"]`)?.click();
-      return;
-    }
-    const affected = control.id.startsWith("all-") ? rows : [control.closest(receiptRows)];
-    for (const row of affected) if (row) row.classList.add("khhud-controls-used");
-  }
-  shell.addEventListener("click", showNativePreview, { capture: true });
-  shell.addEventListener("change", showNativePreview, { capture: true });
+  shell.addEventListener("click", event => {
+    const control = event.target.closest("button");
+    if (!["all-apply", "all-reverse"].includes(control?.id) || !html.matches(".khhud-grouped-receipt, .khhud-managed-reversal")) return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    for (const row of rows) row.querySelector(`button[id^="${control.id.slice(4)}-"]`)?.click();
+  }, { capture: true });
 }
 
 // A reduced card already contains the HP changes the GM published for each target.
@@ -728,12 +801,15 @@ function publicDamage(reduced) {
 }
 
 function publicTargets(reduced) {
+  if (!reduced.targets.length) return node("span", "khhud-public-tray khhud-public-label", tr("NoTargets"));
   const tray = node("details", "khhud-public-tray");
   tray.open = true;
   tray.append(node("summary", "khhud-public-label", tr("Targets")));
   const list = node("ul", "evaluation wrapper");
   for (const target of reduced.targets) {
     const row = node("li", "target khhud-public-target");
+    row.tabIndex = 0;
+    const label = [target.name];
     if (target.img) {
       const portrait = node("img", "");
       portrait.loading = "lazy";
@@ -742,15 +818,25 @@ function publicTargets(reduced) {
       row.append(portrait);
     }
     row.append(node("span", "name", target.name));
+    if (target.ac != null) {
+      const ac = node("span", "ac", String(target.ac));
+      ac.prepend(node("i", "fa-solid fa-shield-halved"));
+      ac.ariaLabel = `${game.i18n.localize("DND5E.ArmorClass")} ${target.ac}`;
+      row.append(ac);
+    }
     if (reduced.saves && Number.isFinite(target.save)) {
       const result = node("strong", "khhud-public-save", number(target.save));
       result.setAttribute("aria-label", `${tr("ShortSave")} ${number(target.save)}`);
+      label.push(result.getAttribute("aria-label"));
       row.append(result);
     }
     if (typeof target.passed === "boolean") {
       row.classList.add(target.passed ? "success" : "failure");
-      row.append(node("span", "khhud-public-outcome", tr(target.passed ? "SavePassed" : "SaveFailed")));
+      const outcome = tr(target.passed ? "SavePassed" : "SaveFailed");
+      row.append(node("span", "khhud-public-outcome", outcome));
+      label.push(outcome);
     }
+    row.title = label.filter(Boolean).join(" · ");
     list.append(row);
   }
   tray.append(list);
@@ -758,8 +844,7 @@ function publicTargets(reduced) {
 }
 
 function renderReduced(message, html, content, reduced) {
-  const original = game.user.isGM && game.messages.get(message.flags["khuzoe-hud"].reducedFrom);
-  if (original?.isContentVisible) {
+  if (isHiddenChatCopy(message)) {
     html.classList.add("khhud-reduced-duplicate");
     return;
   }
@@ -813,7 +898,7 @@ function renderReduced(message, html, content, reduced) {
   const damage = publicDamage(reduced);
   if (damage) results.append(damage);
   if (results.childElementCount) card.append(results);
-  if (reduced.targets.length) card.append(publicTargets(reduced));
+  card.append(publicTargets(reduced));
 }
 
 export function renderChatCard(message, html) {
@@ -835,19 +920,23 @@ export function renderChatCard(message, html) {
 function markChatMessage(_message, html) {
   html.classList.add("khhud-message");
   // Foundry may render a generic blind-roll placeholder as well as the public summary.
-  if (!_message.isContentVisible && _message.flags?.["khuzoe-hud"]?.reducedId) html.classList.add("khhud-reduced-duplicate");
+  if (!_message.isContentVisible && isHiddenChatCopy(_message)) html.classList.add("khhud-reduced-duplicate");
   // Foundry puts the viewer's message border color directly on the entry.
   const edge = html.style.borderLeftColor;
   if (html.style.getPropertyValue("--khhud-sender-color") !== edge) html.style.setProperty("--khhud-sender-color", edge);
 }
 
 // Midi forwards flagTags to both result cards. Store only the originating message ID.
-function linkDamageReceipt(_token, { workflow }) {
+function linkDamageReceipt(_token, { workflow, damageItem }) {
   const id = workflow?.itemCardId ?? /^ChatMessage\.([^.]+)$/.exec(workflow?.itemCardUuid)?.[1];
   if (!id) return;
   workflow.flagTags ??= {};
   workflow.flagTags["khuzoe-hud"] ??= {};
   workflow.flagTags["khuzoe-hud"].sourceMessageId = id;
+  if (damageItem) {
+    (damageItem.calcDamageOptions ??= {}).khuzoeConcentrationSource = id;
+    (damageItem.updateOptions ??= {}).khuzoeConcentrationSource = id;
+  }
 }
 
 function disableChatStyles() {
@@ -879,6 +968,9 @@ Hooks.once("init", () => {
 
   registerWikiBanners();
   registerChatHistory();
+  registerChatComposer();
+  registerCheckSpeakers();
+  registerConcentration();
   registerRollSummary();
   visibleDamage = new IntersectionObserver(updateVisibleDamage);
   visibleSources = new IntersectionObserver(updateVisibleSources, { rootMargin: "140px" });
@@ -888,14 +980,11 @@ Hooks.once("init", () => {
   Hooks.on("dnd5e.renderChatMessage", renderChatCard);
   Hooks.on("updateActor", syncReceiptState);
   Hooks.on("renderChatLog", watchReceiptGroups);
+  registerChatStartup();
+  Hooks.on("getChatMessageContextOptions", addCardDeleteOption);
   registerReducedCards(sharedWikiCover);
   registerAttackRetries();
   registerRollPresentation();
   Hooks.on("preCreateChatMessage", publishReceiptIcon);
   Hooks.on("midi-qol.preTargetDamageApplication", linkDamageReceipt);
-  Hooks.on("i18nInit", () => {
-    for (const key of ["Hit", "Miss", "SavePassed", "SaveFailed"]) {
-      document.documentElement.style.setProperty(`--khhud-label-${key}`, JSON.stringify(tr(key)));
-    }
-  });
 });

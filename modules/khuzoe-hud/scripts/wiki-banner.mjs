@@ -10,6 +10,9 @@ const cornerStyles = new Map();
 const replacingBanners = new WeakSet();
 const cornerWidth = .30;
 const cornerHeight = .20;
+// In an actor series only activity headings need the wiki artwork layout.
+// Markers attached directly to subsequent chat messages belong to the byline.
+const suppressedBanner = "[data-khhud-repeat-ability], [data-khhud-obsolete-attack], [data-khhud-roll-follow] > khhud-wiki-banner";
 const waiting = [];
 let running = 0;
 let preparingStorage;
@@ -96,7 +99,7 @@ async function decode(url) {
   const timer = url.startsWith("/") ? setTimeout(() => image.removeAttribute("src"), 15000) : undefined;
   try {
     await image.decode();
-    return url;
+    return image;
   } finally { clearTimeout(timer); }
 }
 
@@ -105,12 +108,17 @@ async function decode(url) {
 function verifyBanner(url) {
   const cached = verifiedBanners.get(url);
   if (cached && cached.until > Date.now()) return cached.request;
-  const request = decode(url).catch(error => {
+  const entry = { until: Date.now() + 30 * 60000 };
+  const request = decode(url).then(image => {
+    if (image.naturalHeight) entry.ratio = String(image.naturalWidth / image.naturalHeight);
+    return url;
+  }).catch(error => {
     if (verifiedBanners.get(url)?.request === request) verifiedBanners.delete(url);
     throw error;
   });
   if (!cached && verifiedBanners.size >= 256) verifiedBanners.delete(verifiedBanners.keys().next().value);
-  verifiedBanners.set(url, { request, until: Date.now() + 30 * 60000 });
+  entry.request = request;
+  verifiedBanners.set(url, entry);
   return request;
 }
 
@@ -172,13 +180,22 @@ export async function sharedWikiCover(actor) {
   return sharedCoverUrl(image);
 }
 
-let nearby;
+let nearby, compactNearby;
+class HistoryChevron extends HTMLElement {
+  connectedCallback() { compactNearby.observe(this); }
+  disconnectedCallback() { compactNearby.unobserve(this); }
+}
 function updateNearbyBanners(entries) {
   for (const { target, isIntersecting } of entries) {
+    if (target.localName === "khhud-history-chevron") {
+      // An activity's original artwork host is inside the folded body.
+      if (isIntersecting) target.closest(".chat-message")?.querySelector("khhud-wiki-banner")?.refresh();
+      continue;
+    }
     const marker = target.querySelector(":scope > khhud-wiki-banner");
     if (!marker) continue;
     marker.nearChat = isIntersecting;
-    if (isIntersecting) marker.refresh();
+    if (isIntersecting && !marker.closest("[data-khhud-folded]")) marker.refresh();
   }
 }
 
@@ -234,6 +251,7 @@ function styleCorner(texture, image) {
   if (texture.firstElementChild.getAttribute("src") !== src || texture.dataset.khhudFoot !== style.foot) {
     texture.firstElementChild.src = src;
     texture.dataset.khhudFoot = style.foot;
+    texture.parentElement.style.setProperty("--khhud-art-foot", style.foot);
     texture.dispatchEvent(new Event("khhud-roll-surface-changed", { bubbles: true }));
   }
 }
@@ -261,24 +279,41 @@ class WikiBanner extends HTMLElement {
     this.host.removeAttribute("data-khhud-wiki");
     this.cover?.remove();
     this.cover = null;
+    this.applyImage = null;
     const message = this.texture?.closest(".chat-message");
+    this.texture?.parentElement?.style.removeProperty("--khhud-art-foot");
     this.texture?.remove();
     this.texture = null;
     message?.dispatchEvent(new Event("khhud-roll-surface-changed", { bubbles: true }));
   }
   async refresh() {
     if (!this.allowed() || !this.isConnected) return this.reset();
+    if (this.closest(suppressedBanner)) return;
     const request = this.sharedCover
       ? (this.sharedRequest ??= verifyBanner(this.sharedCover).catch(() => this.actor && wikiBanner(this.actor)))
       : wikiBanner(this.actor);
     if (this.request === request) return;
     this.request = request;
     const url = await request;
-    if (this.request !== request || !this.isConnected || !this.allowed()) return;
+    if (this.request !== request || !this.isConnected) return;
+    if (this.closest(suppressedBanner) || !this.allowed()) {
+      this.request = null;
+      return;
+    }
     if (!url) return this.reset();
     const message = this.host.closest(".chat-message");
     const header = message?.querySelector(":scope > .message-header");
     if (!header || (this.host === message && message.querySelector(".khhud-banner"))) return this.reset();
+    const ratio = verifiedBanners.get(url)?.ratio;
+    if (ratio && message.style.getPropertyValue("--khhud-cover-ratio") !== ratio)
+      message.style.setProperty("--khhud-cover-ratio", ratio);
+    if (message.hasAttribute("data-khhud-roll-follow") && !this.cover) {
+      // Followers keep their activity art. Their actor cover and body texture
+      // belong to the group head. Recheck the cached URL if this row is promoted.
+      this.host.setAttribute("data-khhud-wiki", "");
+      this.request = null;
+      return;
+    }
     if (!this.cover?.isConnected) {
       header.querySelector(":scope > .khhud-wiki-cover")?.remove();
       this.cover = document.createElement("span");
@@ -288,9 +323,13 @@ class WikiBanner extends HTMLElement {
       image.decoding = "async";
       const applyImage = () => {
         if (image !== this.cover?.firstElementChild || !this.allowed() || !image.naturalHeight) return;
-        message.style.setProperty("--khhud-cover-ratio", String(image.naturalWidth / image.naturalHeight));
-        const content = this.host.closest(".message-content");
-        if (!content || !this.host.querySelector(":scope > .khhud-ability-image")) return;
+        // A folded card only paints the cover. Build the dice backdrop on disclosure.
+        if (message.hasAttribute("data-khhud-folded")) return;
+        if (!ratio) message.style.setProperty("--khhud-cover-ratio", String(image.naturalWidth / image.naturalHeight));
+        // A native roll's title lives in the message header, above its dice.
+        // Its backdrop therefore spans the message rather than the action body.
+        const surface = this.host === message ? message : this.host.closest(".message-content");
+        if (!surface || (surface !== message && !this.host.querySelector(":scope > .khhud-ability-image"))) return;
         if (!this.texture) {
           this.texture = document.createElement("span");
           this.texture.className = "khhud-banner-texture";
@@ -299,10 +338,11 @@ class WikiBanner extends HTMLElement {
           crop.alt = "";
           crop.decoding = "async";
           this.texture.append(crop);
-          content.append(this.texture);
+          surface.append(this.texture);
         }
         styleCorner(this.texture, image);
       };
+      this.applyImage = applyImage;
       image.addEventListener("load", applyImage);
       this.cover.append(image);
       if (this.authorName) {
@@ -360,6 +400,10 @@ function refreshSession() {
     nearby.unobserve(marker.host);
     nearby.observe(marker.host);
   }
+  for (const chevron of document.querySelectorAll("khhud-history-chevron")) {
+    compactNearby.unobserve(chevron);
+    compactNearby.observe(chevron);
+  }
 }
 
 async function cacheRequestedBanner(packet) {
@@ -372,8 +416,12 @@ async function cacheRequestedBanner(packet) {
 }
 
 export function registerWikiBanners() {
-  nearby = new IntersectionObserver(updateNearbyBanners, { rootMargin: "140px", scrollMargin: "140px" });
+  // Give tall open cards more lead time. The same distance in 58px banners
+  // would start a whole screenful of extra covers during a single gesture.
+  compactNearby = new IntersectionObserver(updateNearbyBanners, { rootMargin: "140px", scrollMargin: "140px" });
+  nearby = new IntersectionObserver(updateNearbyBanners, { rootMargin: "900px 140px 140px", scrollMargin: "900px 140px 140px" });
   customElements.define("khhud-wiki-banner", WikiBanner);
+  customElements.define("khhud-history-chevron", HistoryChevron);
   Hooks.on("khuzoeWikiSync.authChanged", refreshSession);
   Hooks.on("updateSetting", setting => { if (setting.key === `${wikiId}.campaignId`) refreshSession(); });
   // Wiki Sync registers its API on ready. History can already be in view at that point.

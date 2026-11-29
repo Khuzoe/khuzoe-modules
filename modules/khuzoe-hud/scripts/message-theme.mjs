@@ -1,5 +1,6 @@
 import { attachWikiBanner } from "./wiki-banner.mjs";
 import { cssImageUrl } from "./artwork.mjs";
+import { isActorAction } from "./roll-groups.mjs";
 
 // These are the NPC sheet illustrations shipped with D&D5e 5.3.
 const illustrations = new Set([
@@ -104,8 +105,9 @@ export function themeFromSpeaker(message, original, destination = original) {
     const canSeeActor = () => game.user.isGM || actor.testUserPermission?.(game.user, "OBSERVER");
     const stillPublished = () => message.isContentVisible && original.querySelector(senderSelector) === sender
       && sender.contains(avatar) && avatar.dataset.uuid === actor.uuid && avatar.querySelector("img, video") === media && isPublished(media);
+    if (destination === original && !message.flags?.["midi-qol"]?.undoDamage && !destination.querySelector(".khhud-banner")
+      && isActorAction(message, destination)) attachWikiBanner(destination, actor, message, stillPublished);
     if (useRollPortrait) {
-      if (!destination.querySelector(".khhud-banner")) attachWikiBanner(destination, actor, message, stillPublished);
       const portraitSrc = () => {
         if (avatar.classList.contains("token")) return canSeeActor() && actor.img;
         const published = media.currentSrc || media.src;

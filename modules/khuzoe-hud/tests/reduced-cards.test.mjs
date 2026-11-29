@@ -41,11 +41,14 @@ test("GM-only actions publish one allowlisted result and record only committed H
     docs.set(id, msg);
     return msg;
   };
-  const writes = [];
+  const writes = [], batches = [];
   globalThis.ChatMessage = { async create(payload, options) {
     writes.push(structuredClone(payload));
     assert.equal(options.messageMode, "public");
     return doc(payload._id, payload);
+  }, async updateDocuments(updates) {
+    batches.push(updates);
+    for (const { _id, ...changes } of updates) await docs.get(_id).update(changes);
   } };
   let coverLookups = 0;
   registerRollPresentation();
@@ -61,6 +64,7 @@ test("GM-only actions publish one allowlisted result and record only committed H
   });
   const source = make("attack", ["gm"], "attack");
   const m = source.flags["midi-qol"];
+  m.activityUuid = "Actor.a.Item.SECRET.Activity.first";
   m.attackRoll = { total: 24, isCritical: true, formula: "1d20 + SECRET", terms: ["SECRET DIE"] };
   m.isFumble = false;
   await Promise.all([emit("createChatMessage", source), emit("updateChatMessage", source)]);
@@ -124,11 +128,13 @@ test("GM-only actions publish one allowlisted result and record only committed H
   assert.deepEqual(view().targets[0].hp, [38, 38]);
 
   const save = make("save", ["gm"], "save");
+  save.flags["midi-qol"].activityUuid = "Actor.a.Item.SECRET.Activity.save";
   await emit("midi-qol.postCheckSaves", { chatCard: save, saveDisplayData: [
     { target: { document: a }, playerName: "Mena", rollTotal: "19", saveClass: "success", rollHTML: "SECRET" },
     { target: { document: b }, playerName: "Dona", rollTotal: "0", saveClass: "failure", rollDetail: "SECRET" }
   ] }); await tick();
   const saved = docs.get(save.flags[mod].reducedId).flags[mod].reduced;
+  assert.ok(saved.activityGroup && saved.activityGroup !== view().activityGroup && !saved.activityGroup.includes("SECRET"));
   assert.deepEqual(saved.targets.map(t => [t.name, t.save, t.passed]), [["Mena", 19, true], ["Dona", 0, false]]);
   const receipt = { flags: { [mod]: { sourceMessageId: save.id }, "midi-qol": { playerDamageCard: true, undoDamage: ["SECRET"] } } };
   assert.equal(emit("preCreateChatMessage", receipt), false);
@@ -150,6 +156,12 @@ test("GM-only actions publish one allowlisted result and record only committed H
   actor.type = "npc";
   game.actors = new Map([[actor.id, actor]]);
   delete view().title;
+  const actorGroup = view().actorGroup;
+  const activityGroup = view().activityGroup;
+  assert.ok(activityGroup && !activityGroup.includes("SECRET"));
+  delete view().activityGroup;
+  assert.ok(actorGroup && !actorGroup.includes("Token"));
+  delete view().actorGroup;
   delete view().rolledDamage;
   m.attackRoll.total = 99;
   const before = structuredClone(view().targets);
@@ -157,13 +169,20 @@ test("GM-only actions publish one allowlisted result and record only committed H
   assert.equal(view().title, null); // This fixture's activity has only a private name.
   assert.equal(view().speaker.wikiActorId, actor.id);
   assert.equal(view().speaker.wikiActorType, "npc");
+  assert.equal(view().actorGroup, actorGroup);
+  assert.equal(view().activityGroup, activityGroup);
   assert.equal(view().rolledDamage, 23);
   assert.deepEqual(copy.flags[mod].cover, { actorId: "a", image: "wiki-card-a-12ab.webp" });
   assert.deepEqual(view().attack, { total: 27, critical: true });
   assert.deepEqual(view().targets, before);
   assert.equal(JSON.stringify(copy.flags).includes("SECRET"), false);
   const previousLookups = coverLookups;
+  delete view().actorGroup;
+  delete view().activityGroup;
   await emit("ready"); await tick();
+  assert.deepEqual(batches[0], [{ _id: copy.id, [`flags.${mod}.reduced.actorGroup`]: actorGroup,
+    [`flags.${mod}.reduced.activityGroup`]: activityGroup }]);
+  assert.equal(view().actorGroup, actorGroup);
   assert.equal(coverLookups, previousLookups);
   assert.equal(writes.length, 2);
 
@@ -195,6 +214,35 @@ test("GM-only actions publish one allowlisted result and record only committed H
   await Promise.all([firstWrite, ...pending]);
   assert.deepEqual(seen, [33, 45]);
   assert.equal(view().rolledDamage, 45);
+  const retry = make("private-retry", ["gm"], "attack");
+  retry.flags["midi-qol"].attackRoll = { total: 12 };
+  retry.flags[mod] = { retryOf: source.id };
+  await emit("createChatMessage", retry); await tick();
+  assert.equal(docs.get(retry.flags[mod].reducedId).flags[mod].reduced.retryOf, copy.id);
   await source.delete(); await tick();
   assert.equal(docs.has(copy.id), false);
+
+  const attack = make("recorded-armor", ["gm"], "attack");
+  attack.flags.dnd5e = { roll: { type: "attack" }, targets: [{ uuid: a.uuid, ac: 19 }] };
+  attack.rolls = [{ total: 22 }];
+  attack.flags[mod] = { outcomes: { b: { uuid: b.uuid, ac: 77 } } };
+  game.settings.get = (ns, key) => key === "attackRollVisibility" ? "all" : false;
+  await emit("createChatMessage", attack); await tick();
+  const publicAttack = docs.get(attack.flags[mod].reducedId);
+  const targetArmor = () => publicAttack.flags[mod].reduced.targets.map(target => target.ac);
+  assert.deepEqual(targetArmor(), [19, undefined]);
+  // Simulate a pre-upgrade summary. The original recorded total must survive
+  // the repair, even if the source now has a different total.
+  delete publicAttack.flags[mod].reduced.targets[0].ac;
+  attack.rolls[0].total = 15;
+  await emit("ready"); await tick();
+  assert.deepEqual(targetArmor(), [19, undefined]);
+  assert.equal(publicAttack.flags[mod].reduced.attack.total, 22);
+  game.settings.get = (ns, key) => key === "attackRollVisibility" ? "hideAC" : false;
+  await emit("updateChatMessage", attack); await tick();
+  assert.deepEqual(targetArmor(), [undefined, undefined]);
+  game.settings.get = (ns, key) => key === "attackRollVisibility" ? "all" : false;
+  attack.blind = true;
+  await emit("updateChatMessage", attack); await tick();
+  assert.deepEqual(targetArmor(), [undefined, undefined]);
 });

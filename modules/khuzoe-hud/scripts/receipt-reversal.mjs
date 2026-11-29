@@ -113,9 +113,12 @@ export function bindReceiptReversal(message, row, entry, index, initialState) {
   function paint(undone) {
     row.closest(".chat-message")?.classList.add("khhud-managed-reversal");
     row.dataset.hpApplied = String(!undone);
-    row.classList.remove("khhud-controls-used");
-    const state = row.querySelector(".khhud-state") ?? row.previousElementSibling?.querySelector(".khhud-state");
-    if (state) state.textContent = game.i18n.localize(`KHUZOE_HUD.${undone ? "Reverted" : "Reapplied"}`);
+    const state = row.querySelector(".khhud-state");
+    if (state) {
+      state.textContent = game.i18n.localize(`KHUZOE_HUD.${undone ? "Reverted" : "Reapplied"}`);
+      state.hidden = !undone;
+      row.querySelector(".khhud-numbers").title = state.textContent;
+    }
     const shell = row.closest(".khhud-results");
     const header = game.user.isGM && shell?.querySelector(".midi-qol-dmg-header-text");
     if (header) {
@@ -144,7 +147,6 @@ export function bindReceiptReversal(message, row, entry, index, initialState) {
     const mode = multiplier?.value || "calc";
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    row.classList.remove("khhud-controls-used");
     if (!message.isContentVisible || !actor?.isOwner) return;
     const prior = queues.get(actor.uuid) ?? Promise.resolve();
     const task = prior.then(async () => {

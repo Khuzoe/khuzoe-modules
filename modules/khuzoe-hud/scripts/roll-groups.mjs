@@ -1,17 +1,16 @@
 import { cssImageUrl } from "./artwork.mjs";
+import { isCheckRollType } from "./check-speaker.mjs";
+import { damageByType } from "./damage.mjs";
 
-const checks = new Set(["ability", "check", "skill", "tool"]);
 const hidden = '[hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), .secret-roll, [style*="display: none"], [style*="display:none"]';
 
 function rollType(message) {
   return message?.flags?.dnd5e?.roll?.type ?? message?.rolls?.[0]?.options?.rollType;
 }
 
-function speakerKey(message, check) {
+function speakerKey(message) {
   const { scene, token, actor } = message.speaker ?? {};
-  if (scene && token) {
-    if (!check || !actor || game.scenes?.get(scene)?.tokens?.get(token)?.actorLink === false) return `Scene.${scene}.Token.${token}`;
-  }
+  if (scene && token) return `Scene.${scene}.Token.${token}`;
   const midi = message.flags?.["midi-qol"];
   return actor ? `Actor.${actor}` : midi?.attackingTokenUuid || midi?.sourceActorUuid;
 }
@@ -36,7 +35,7 @@ function audience(message) {
 
 // A public copy can compare two attacks without publishing any token UUIDs.
 export function reducedAttackGroup(message, placedTargets) {
-  const actor = speakerKey(message, false);
+  const actor = speakerKey(message);
   const recorded = recordedTargets(message);
   const placed = targetSet(placedTargets);
   const hasTokens = recorded?.every(id => id.startsWith("Scene."));
@@ -52,8 +51,49 @@ export function opaqueKey(value) {
   return hash.toString(36);
 }
 
-export function rollGroupKey(message, element) {
+// Public summaries carry only an opaque identity. Linked tokens can share a
+// character; two unlinked creatures created from one sheet remain distinct.
+export function actorSignature(message) {
+  let actor = message.flags?.["midi-qol"]?.attackingTokenUuid || speakerKey(message);
+  if (!actor) actor = message.getAssociatedActor?.()?.uuid;
+  if (!actor) return null;
+  const token = /^Scene\.([^.]+)\.Token\.([^.]+)(?:\.Actor\.[^.]+)?$/.exec(actor);
+  if (token) {
+    const doc = game.scenes?.get(token[1])?.tokens?.get(token[2]);
+    const id = doc?.actorId ?? message.speaker?.actor;
+    actor = doc?.actorLink && id ? `Actor.${id}` : `Scene.${token[1]}.Token.${token[2]}`;
+  }
+  return opaqueKey(actor);
+}
+
+export function isActorAction(message, element) {
+  const dnd = message.flags?.dnd5e;
+  const ic = globalThis.CONST?.CHAT_MESSAGE_STYLES?.IC;
+  return !!(rollType(message) || message.rolls?.length || dnd?.activity || dnd?.item
+    || message.flags?.["midi-qol"]?.attackRoll || (ic != null && message.style === ic)
+    || element.querySelector(".chat-card, .rest-card"));
+}
+
+export function actorGroupKey(message, element) {
   if (!message?.isContentVisible || message.visible === false || element.matches(hidden)) return;
+  const flags = message.flags ?? {};
+  if (flags["midi-qol"]?.undoDamage || (!game.user.isGM && element.matches(".gm-only"))) return;
+  const reduced = flags["khuzoe-hud"]?.reduced;
+  if (reduced && !message.author?.isGM) return;
+  if (!reduced && !isActorAction(message, element)) return;
+  const actor = reduced ? reduced.actorGroup || (reduced.attackGroup && `legacy:${reduced.attackGroup}`) : actorSignature(message);
+  if (actor) return JSON.stringify([actor, audience(message)]);
+}
+
+function isAttack(message, element) {
+  return !!message.flags?.["khuzoe-hud"]?.reduced?.attack || rollType(message) === "attack"
+    || ["attack", "midiAttack"].includes(message.flags?.dnd5e?.activity?.type) || !!message.flags?.["midi-qol"]?.attackRoll
+    || (!rollType(message) && !message.flags?.dnd5e?.activity?.type
+      && !!element.querySelector(".midi-qol-attack-roll .dice-total, .card-buttons button[data-action='rollAttack']"));
+}
+
+export function attackGroupKey(message, element) {
+  if (!message?.isContentVisible || message.visible === false || element.matches(hidden) || !isAttack(message, element)) return;
   const flags = message.flags ?? {};
   const reduced = flags["khuzoe-hud"]?.reduced;
   const viewers = audience(message);
@@ -61,13 +101,9 @@ export function rollGroupKey(message, element) {
     if (message.author?.isGM && reduced.attack && reduced.attackGroup) return JSON.stringify(["reduced", viewers, reduced.attackGroup]);
     return;
   }
-  const type = rollType(message);
-  const check = checks.has(type);
   const midi = flags["midi-qol"];
-  if (!check && type !== "attack" && flags.dnd5e?.activity?.type !== "attack" && !midi?.attackRoll) return;
-  const actor = speakerKey(message, check);
+  const actor = speakerKey(message);
   if (!actor || midi?.undoDamage) return;
-  if (check) return JSON.stringify(["check", viewers, actor]);
   const recorded = recordedTargets(message);
   if (game.user.isGM && recorded?.every(id => id.startsWith("Scene."))) return JSON.stringify(["attack", viewers, actor, recorded]);
   const rows = [...element.querySelectorAll(".targets-tray li.target[data-id], .targets-tray li.target[data-uuid]")];
@@ -82,28 +118,87 @@ const attackButton = '.card-buttons button[data-action="rollAttack"]';
 const damageButton = '.card-buttons button[data-action="rollDamage"]';
 const attackTargets = ".midi-qol-hits-display li.target, .targets-tray li.target[data-miss], .khhud-public-tray li.khhud-public-target";
 
-function attackParts(message, el) {
+export function activitySignature(message) {
   const flags = message.flags ?? {};
-  const reduced = flags["khuzoe-hud"]?.reduced;
   const activity = flags.dnd5e?.activity;
   const item = flags.dnd5e?.item;
-  const itemId = item?.uuid || item?.id;
-  const identity = reduced
-    ? reduced.title && JSON.stringify([reduced.title, reduced.icon])
-    : activity?.uuid || flags["midi-qol"]?.activityUuid || (itemId && activity?.id && JSON.stringify([itemId, activity.id]))
-      || message.getAssociatedActivity?.()?.uuid;
+  const itemId = item?.uuid || flags["midi-qol"]?.itemUuid || item?.id;
+  const id = activity?.uuid || flags["midi-qol"]?.activityUuid || message.getAssociatedActivity?.()?.uuid
+    || (itemId && activity?.id && JSON.stringify([itemId, activity.id]));
+  return id ? opaqueKey(id) : null;
+}
+
+function attackParts(message, el, ability) {
+  const state = message.flags?.["khuzoe-hud"];
+  const reduced = state?.reduced;
+  const identity = ability || (reduced?.title && JSON.stringify([reduced.title, reduced.icon]));
   const concealed = game.user.isGM ? hidden : `${hidden}, .gm-only`;
   const visible = node => node && !node.closest(concealed);
   const rows = [...el.querySelectorAll(attackTargets)];
   const ids = rows.map(row => row.dataset.id || row.dataset.uuid || row.querySelector(".name")?.textContent);
-  return { identity, attack: visible(el.querySelector(attackButton)), damage: visible(el.querySelector(damageButton)),
+  const result = el.querySelector(".midi-qol-attack-roll .dice-total, .midi-attack-roll .dice-total")
+    ?? (rollType(message) === "attack" && el.querySelector(".message-content > .dice-roll .dice-total"));
+  const attackRolled = reduced ? Number.isFinite(reduced.attack?.total) : visible(result) && !!result.textContent.trim();
+  const damage = el.querySelector(":is(.midi-qol-damage-roll, .midi-qol-other-damage-roll, .midi-qol-bonus-damage-roll) .dice-total");
+  const targets = reduced?.targets ?? Object.values(state?.outcomes ?? {});
+  const outcome = Number.isFinite(reduced?.rolledDamage) || !!damage?.textContent.trim()
+    || targets.some(t => t.hp || t.temp || Number.isFinite(t.save) || typeof t.passed === "boolean")
+    || !!el.querySelector(".midi-qol-saves-display li[data-id], .khhud-concentration")
+    || (!reduced && !!damageByType(message).size);
+  const rolled = attackRolled || visible(damage);
+  return { identity, group: attackGroupKey(message, el), attackRolled, outcome, rolled,
+    attack: visible(el.querySelector(attackButton)), damage: visible(el.querySelector(damageButton)),
     targets: rows.length && rows.every(visible) && ids.every(Boolean) ? JSON.stringify(ids.sort()) : null };
 }
 
-export function clearAttackPresentation(el) {
+function refreshNearbyBanner(el) {
+  const marker = el.querySelector("khhud-wiki-banner");
+  if (marker?.nearChat) queueMicrotask(() => marker.refresh());
+}
+
+function activitySections(members, kept, parts) {
+  // Native damage rolls sometimes carry only the originating message ID.
+  // Resolve it within this visible actor/audience run.
+  const abilities = new Map(members.map(el => [el.dataset.messageId, parts.get(el).ability]));
+  const sections = new Map();
+  const unresolved = new Set();
+  function add(el) {
+    const { ability, origin, banner } = parts.get(el);
+    if (!ability && origin && !abilities.has(origin)) unresolved.add(origin);
+    const id = ability || abilities.get(origin) || el;
+    const section = sections.get(id) ?? { rows: [], hasBanner: false };
+    // Map iteration follows insertion order. Reinsert the section at its latest use.
+    sections.delete(id);
+    sections.set(id, section);
+    if (banner && !section.hasBanner && el.hasAttribute("data-khhud-repeat-ability")) refreshNearbyBanner(el);
+    el.toggleAttribute("data-khhud-repeat-ability", section.hasBanner);
+    section.hasBanner ||= banner;
+    section.rows.push(el);
+    return section.rows;
+  }
+  for (const el of kept) add(el);
+  const ordered = Array.from(sections.values()).flatMap(section => section.rows);
+  function append(el) {
+    abilities.set(el.dataset.messageId, parts.get(el).ability);
+    const block = add(el);
+    let firstChanged = ordered.length;
+    if (block.length > 1 && ordered.at(-1) !== block.at(-2)) {
+      firstChanged = ordered.indexOf(block[0]);
+      ordered.splice(firstChanged, block.length - 1);
+      for (let i = 0; i < block.length - 1; i++) ordered.push(block[i]);
+    }
+    ordered.push(el);
+    return firstChanged;
+  }
+  return { ordered, unresolved, append };
+}
+
+export function clearSeriesPresentation(el) {
+  el.removeAttribute("data-khhud-obsolete-attack");
   el.removeAttribute("data-khhud-attack-series");
   el.removeAttribute("data-khhud-superseded");
   el.removeAttribute("data-khhud-series-light");
+  el.removeAttribute("data-khhud-series-outline");
   el.removeAttribute("data-khhud-series-crop");
   el.removeAttribute("data-khhud-repeat-ability");
   el.style.removeProperty("--khhud-series-art");
@@ -112,31 +207,264 @@ export function clearAttackPresentation(el) {
 
 // Keep every control attached to its own ChatMessage and show the latest copy
 // of each repeated action and target tray within a run of the same activity.
-export function rollGroups(log, attached, onAttackTail) {
+export function rollGroups(log, attached, setPosition, hasReceipt = () => false, moveLedgers = () => {}) {
   const keys = new WeakMap();
   const parts = new WeakMap();
-  function transparent(el) {
-    return attached.has(el) || el.matches(".dsn-hide, .khhud-reduced-duplicate, [hidden], .hidden, [aria-hidden='true'], [style*='display: none'], [style*='display:none']");
+  const checkSlots = new WeakMap();
+  const checkAtSlot = new WeakMap();
+  let active;
+
+  function readParts(el) {
+    const message = game.messages.get(el.dataset.messageId);
+    const reduced = message.flags?.["khuzoe-hud"]?.reduced;
+    const ability = reduced ? reduced.activityGroup : activitySignature(message);
+    const banner = el.querySelector(".chat-card > .description > .khhud-banner");
+    parts.set(el, { ability, origin: message.flags?.dnd5e?.originatingMessage,
+      banner: !!banner && !banner.closest(game.user.isGM ? hidden : `${hidden}, .gm-only`),
+      attack: isAttack(message, el) ? attackParts(message, el, ability) : null });
   }
-  function neighbor(el, direction) {
+  function transparent(el) {
+    return attached.has(el) || el.matches(".dsn-hide, .khhud-reduced-duplicate, .khhud-concentration-attached, [hidden], .hidden, [aria-hidden='true'], [style*='display: none'], [style*='display:none']");
+  }
+  function chronologicalNeighbor(el, direction) {
     let other = el?.[direction];
     while (other && transparent(other)) other = other[direction];
     return other;
   }
-  function key(el) {
+  function groupKeys(el) {
     if (!el || !el.dataset.messageId) return;
-    if (!keys.has(el)) keys.set(el, rollGroupKey(game.messages.get(el.dataset.messageId), el));
+    if (!keys.has(el)) {
+      const doc = game.messages.get(el.dataset.messageId);
+      const actor = actorGroupKey(doc, el);
+      const checkAudience = actor && isCheckRollType(rollType(doc)) && !doc.flags?.["khuzoe-hud"]?.reduced
+        ? JSON.stringify(audience(doc)) : null;
+      keys.set(el, { actor, checkAudience });
+    }
     return keys.get(el);
   }
-  return function update(changes) {
-    const rows = new Set();
-    const attacks = new Set();
+  const key = el => groupKeys(el)?.actor;
+  const slotOf = el => checkSlots.get(el) ?? el;
+  const atSlot = el => checkAtSlot.get(el) ?? el;
+  function neighbor(el, direction) {
+    return atSlot(chronologicalNeighbor(slotOf(el), direction));
+  }
+
+  // Reorder only uninterrupted checks with the same audience. The normal actor
+  // grouping then walks these visual slots, including the actions at either edge.
+  function orderChecks(candidates, dirty) {
+    const visited = new Set();
+    for (const candidate of candidates) {
+      if (!candidate || visited.has(candidate)) continue;
+      const viewers = !transparent(candidate) && groupKeys(candidate)?.checkAudience;
+      if (!viewers) {
+        if (checkSlots.delete(candidate)) dirty.add(candidate);
+        checkAtSlot.delete(candidate);
+        continue;
+      }
+      let first = candidate;
+      let prev = chronologicalNeighbor(first, "previousElementSibling");
+      while (groupKeys(prev)?.checkAudience === viewers) {
+        first = prev;
+        prev = chronologicalNeighbor(first, "previousElementSibling");
+      }
+      const slots = [];
+      const byActor = new Map();
+      for (let el = first; groupKeys(el)?.checkAudience === viewers; el = chronologicalNeighbor(el, "nextElementSibling")) {
+        visited.add(el);
+        slots.push(el);
+        const actor = key(el);
+        const checks = byActor.get(actor) ?? [];
+        checks.push(el);
+        // Move the entire actor group to its latest check, retaining roll order inside it.
+        byActor.delete(actor);
+        byActor.set(actor, checks);
+      }
+      let index = 0;
+      for (const checks of byActor.values()) {
+        for (const el of checks) {
+          const slot = slots[index++];
+          if (slotOf(el) !== slot) dirty.add(el);
+          if (el === slot) {
+            checkSlots.delete(el);
+            checkAtSlot.delete(slot);
+          } else {
+            checkSlots.set(el, slot);
+            checkAtSlot.set(slot, el);
+          }
+        }
+      }
+    }
+  }
+
+  function setSeams(el, before, after) {
+    const promoted = !before && el.hasAttribute("data-khhud-roll-follow");
+    el.toggleAttribute("data-khhud-roll-follow", before);
+    el.toggleAttribute("data-khhud-roll-next", after);
+    if (promoted) refreshNearbyBanner(el);
+  }
+
+  const leaves = new WeakMap(), pendingLeaves = new Map();
+  function syncLeaves() {
+    const changes = [];
+    for (const [head, series] of pendingLeaves) {
+      if (!head.isConnected || !head.hasAttribute("data-khhud-roll-next")) continue;
+      const fill = getComputedStyle(head).getPropertyValue("--khhud-leaf").trim();
+      leaves.set(head, fill);
+      if (series.fill !== fill) changes.push([series, fill]);
+    }
+    pendingLeaves.clear();
+    for (const [series, fill] of changes) {
+      series.fill = fill;
+      for (const row of series.sections.ordered) row.style.setProperty("--khhud-series-fill", fill);
+    }
+  }
+
+  function readSurface(series, deferLeaf = false) {
+    const head = series.sections.ordered[0];
+    const texture = head.querySelector(":scope > .khhud-banner-texture[data-khhud-foot], :scope > .message-content > .khhud-banner-texture[data-khhud-foot]");
+    // A historical page can contain many differently coloured heads. Resolve
+    // all CSS fallbacks together after grouping, before their first paint.
+    const fill = texture?.dataset.khhudFoot || (deferLeaf ? leaves.get(head) || "" : getComputedStyle(head).getPropertyValue("--khhud-leaf").trim());
+    const art = cssImageUrl(texture?.firstElementChild?.getAttribute("src"));
+    const light = !!texture?.hasAttribute("data-khhud-light-body");
+    const outline = !!texture?.hasAttribute("data-khhud-outline-body");
+    if (texture || !deferLeaf) pendingLeaves.delete(head);
+    else {
+      if (!pendingLeaves.size) queueMicrotask(syncLeaves);
+      pendingLeaves.set(head, series);
+    }
+    if (series.head !== head || series.fill !== fill || series.art !== art || series.light !== light || series.outline !== outline) {
+      series.head = head;
+      series.fill = fill;
+      series.art = art;
+      series.light = light;
+      series.outline = outline;
+      return true;
+    }
+    return false;
+  }
+
+  function paintSurface(series, el, index) {
+    if (series.art) {
+      const direction = index % 2 ? "up" : "down";
+      if (el.dataset.khhudSeriesCrop !== direction) el.dataset.khhudSeriesCrop = direction;
+    } else el.removeAttribute("data-khhud-series-crop");
+    if (el.style.getPropertyValue("--khhud-series-art") !== series.art) el.style.setProperty("--khhud-series-art", series.art);
+    if (el.style.getPropertyValue("--khhud-series-fill") !== series.fill) el.style.setProperty("--khhud-series-fill", series.fill);
+    el.toggleAttribute("data-khhud-series-light", series.light);
+    el.toggleAttribute("data-khhud-series-outline", series.outline);
+  }
+
+  function present(series, firstChanged = 0, deferLeaf = false) {
+    const { members, kept, sections: { ordered } } = series;
+    const tail = ordered.at(-1);
+    if (readSurface(series, deferLeaf)) firstChanged = 0;
+    if (series.anchor) {
+      moveLedgers(series.anchor.tail);
+      if (firstChanged && ordered[firstChanged - 1] === series.anchor.tail) firstChanged--;
+      series.anchor.tail = tail;
+    } else {
+      series.anchor = {
+        tail,
+        refreshSurface() {
+          if (readSurface(series)) series.sections.ordered.forEach((row, index) => paintSurface(series, row, index));
+        }
+      };
+    }
+    for (let i = firstChanged; i < ordered.length; i++) {
+      const el = ordered[i];
+      setPosition(el, tail, slotOf(kept[i]), i === 0 ? members : undefined, series.anchor);
+      setSeams(el, i > 0, el !== tail);
+      el.toggleAttribute("data-khhud-attack-series", !!parts.get(el).attack);
+      paintSurface(series, el, i);
+    }
+  }
+
+  function syncControls(kept, append = false) {
+    const seen = new Set();
+    let nextAttack;
+    for (let i = kept.length - 1; i >= 0; i--) {
+      const el = kept[i], current = parts.get(el).attack;
+      const superseded = [];
+      // Only consecutive attacks with the same activity and targets share controls.
+      if (!current?.identity || current.identity !== nextAttack?.identity || current.group !== nextAttack?.group) {
+        if (append && i < kept.length - 1) break;
+        seen.clear();
+      }
+      nextAttack = current;
+      if (current?.identity && current.group) {
+        for (const name of ["attack", "damage", "targets"]) {
+          if (!current[name]) continue;
+          const id = name === "targets" ? current.targets : name;
+          if (seen.has(id) && (name === "targets" || current.rolled)) superseded.push(name);
+          if (name === "targets" || current.rolled) seen.add(id);
+        }
+      }
+      const value = superseded.join(" ");
+      if (!value) el.removeAttribute("data-khhud-superseded");
+      else if (el.dataset.khhudSuperseded !== value) el.dataset.khhudSuperseded = value;
+    }
+  }
+
+  return function update(changes, appended) {
+    // Only the observer can distinguish a clean chronological append from a
+    // replacement, a page, a late result or a deletion in the same mutation batch.
+    if (active && appended?.parentElement === log && !appended.nextElementSibling
+      && appended.previousElementSibling === active.anchor.tail && !keys.has(appended) && !transparent(appended)
+      && !active.sections.unresolved.has(appended.dataset.messageId) && key(appended) === active.key) {
+      const state = game.messages.get(appended.dataset.messageId)?.flags?.["khuzoe-hud"];
+      if (!(state?.reduced ? state.reduced.retryOf : state?.retryOf)) {
+        readParts(appended);
+        active.members.push(appended);
+        const firstChanged = active.sections.append(appended);
+        present(active, firstChanged);
+        syncControls(active.kept, true);
+        return;
+      }
+    }
+    active = undefined;
+    const dirty = new Set();
+    const grouped = new Set();
+    // D&D5e can post damage as its own ChatMessage. Its registry supplies
+    // the ordered children without scanning chat history.
+    const linked = new Map();
+    function outcomes(id) {
+      if (!linked.has(id)) {
+        const attacks = new Set();
+        let lastAttack;
+        for (const child of globalThis.dnd5e?.registry?.messages?.get(id) ?? []) {
+          if (!child.isContentVisible || child.visible === false || !child.rolls?.some(roll => Number.isFinite(roll.total))) continue;
+          const type = rollType(child);
+          if (type === "attack") lastAttack = child.id;
+          else if (["damage", "healing", "save", "concentration"].includes(type)) attacks.add(lastAttack ?? id);
+        }
+        linked.set(id, attacks);
+      }
+      return linked.get(id);
+    }
     for (const el of changes) {
       if (el?.nodeType !== 1 || el.parentElement !== log) continue;
       keys.delete(el);
       parts.delete(el);
-      rows.add(el);
-      if (attached.has(el)) rows.add(attached.get(el));
+      dirty.add(el);
+      if (attached.has(el)) dirty.add(attached.get(el));
+    }
+    if (dirty.size === 1 && dirty.has(appended) && !appended.nextElementSibling) {
+      const viewers = !transparent(appended) && groupKeys(appended)?.checkAudience;
+      const prev = chronologicalNeighbor(appended, "previousElementSibling");
+      if (viewers && groupKeys(prev)?.checkAudience === viewers && key(prev) !== key(appended)) orderChecks([appended], dirty);
+    } else {
+      const candidates = new Set(dirty);
+      for (const el of dirty) {
+        candidates.add(chronologicalNeighbor(el, "previousElementSibling"));
+        candidates.add(chronologicalNeighbor(el, "nextElementSibling"));
+      }
+      orderChecks(candidates, dirty);
+    }
+    // A chronological boundary supplied by Foundry may be occupied by another check.
+    for (const el of changes) if (el?.parentElement === log) dirty.add(atSlot(el));
+    const rows = new Set(dirty);
+    for (const el of dirty) {
       rows.add(neighbor(el, "previousElementSibling"));
       rows.add(neighbor(el, "nextElementSibling"));
     }
@@ -145,19 +473,15 @@ export function rollGroups(log, attached, onAttackTail) {
       const own = !transparent(el) && key(el);
       const before = !!own && key(neighbor(el, "previousElementSibling")) === own;
       const after = !!own && key(neighbor(el, "nextElementSibling")) === own;
-      const message = game.messages.get(el.dataset.messageId);
-      const check = checks.has(rollType(message));
-      const kind = before && (check ? "check" : "attack");
-      if (!check && (before || after)) attacks.add(el);
+      if (before || after) grouped.add(el);
       else {
-        onAttackTail(el, null);
-        if (el.hasAttribute("data-khhud-attack-series")) clearAttackPresentation(el);
+        setPosition(el, null, slotOf(el));
+        if (el.hasAttribute("data-khhud-roll-follow") || el.hasAttribute("data-khhud-roll-next")
+          || el.hasAttribute("data-khhud-attack-series") || el.hasAttribute("data-khhud-obsolete-attack")) clearSeriesPresentation(el);
+        setSeams(el, false, false);
       }
-      if (!kind) el.removeAttribute("data-khhud-roll-follow");
-      else if (el.dataset.khhudRollFollow !== kind) el.dataset.khhudRollFollow = kind;
-      el.toggleAttribute("data-khhud-roll-next", after);
     }
-    for (const member of attacks) {
+    for (const member of grouped) {
       const group = key(member);
       let first = member;
       let previous = neighbor(first, "previousElementSibling");
@@ -165,47 +489,50 @@ export function rollGroups(log, attached, onAttackTail) {
         first = previous;
         previous = neighbor(first, "previousElementSibling");
       }
-      const texture = first.querySelector(":scope > .message-content > .khhud-banner-texture[data-khhud-foot]");
-      const fill = texture?.dataset.khhudFoot || getComputedStyle(first).getPropertyValue("--khhud-leaf").trim();
-      const image = texture?.firstElementChild?.getAttribute("src");
-      const art = cssImageUrl(image);
       const members = [];
-      let previousActivity;
       for (let el = first; el && key(el) === group; el = neighbor(el, "nextElementSibling")) {
-        attacks.delete(el);
-        el.toggleAttribute("data-khhud-attack-series", true);
-        if (!parts.has(el)) parts.set(el, attackParts(game.messages.get(el.dataset.messageId), el));
-        const activity = parts.get(el).identity;
-        el.toggleAttribute("data-khhud-repeat-ability", !!activity && previousActivity === activity);
-        previousActivity = activity;
-        if (art) {
-          const direction = members.length % 2 ? "up" : "down";
-          if (el.dataset.khhudSeriesCrop !== direction) el.dataset.khhudSeriesCrop = direction;
-        } else el.removeAttribute("data-khhud-series-crop");
+        grouped.delete(el);
         members.push(el);
-        if (el.style.getPropertyValue("--khhud-series-art") !== art) el.style.setProperty("--khhud-series-art", art);
-        if (el.style.getPropertyValue("--khhud-series-fill") !== fill) el.style.setProperty("--khhud-series-fill", fill);
-        el.toggleAttribute("data-khhud-series-light", !!texture?.hasAttribute("data-khhud-light-body"));
+        if (!parts.has(el)) readParts(el);
       }
-      let identity;
-      const seen = new Set();
-      const tail = members.at(-1);
-      for (const el of members.reverse()) {
-        onAttackTail(el, tail);
-        const current = parts.get(el);
-        if (!current.identity || current.identity !== identity) seen.clear();
-        identity = current.identity;
-        const superseded = [];
-        for (const name of ["attack", "damage", "targets"]) {
-          if (!current[name]) continue;
-          const id = name === "targets" ? current.targets : name;
-          if (seen.has(id)) superseded.push(name);
-          seen.add(id);
+
+      const retried = new Map();
+      const kept = [];
+      for (let i = members.length - 1; i >= 0; i--) {
+        const el = members[i], { ability, attack } = parts.get(el);
+        let obsolete = false;
+        if (ability && attack?.attackRolled) {
+          const doc = game.messages.get(el.dataset.messageId);
+          const id = el.dataset.messageId, origin = doc.flags?.dnd5e?.originatingMessage;
+          if (retried.get(id) === ability && !attack.outcome && !hasReceipt(el)) {
+            obsolete = !outcomes(id).size && !(origin && outcomes(origin).has(id));
+          }
+          const state = doc.flags?.["khuzoe-hud"];
+          const retryOf = state?.reduced ? state.reduced.retryOf : state?.retryOf;
+          if (retryOf) retried.set(retryOf, ability);
         }
-        const value = superseded.join(" ");
-        if (!value) el.removeAttribute("data-khhud-superseded");
-        else if (el.dataset.khhudSuperseded !== value) el.dataset.khhudSuperseded = value;
+        el.toggleAttribute("data-khhud-obsolete-attack", obsolete);
+        if (obsolete) {
+          setPosition(el, null, slotOf(el));
+          el.removeAttribute("data-khhud-superseded");
+          el.removeAttribute("data-khhud-repeat-ability");
+          el.toggleAttribute("data-khhud-roll-follow", true);
+          el.removeAttribute("data-khhud-roll-next");
+        } else kept.push(el);
       }
+      kept.reverse();
+      if (kept.length === 1) {
+        const head = kept[0];
+        clearSeriesPresentation(head);
+        setSeams(head, false, false);
+        setPosition(head, null, slotOf(head), members);
+        continue;
+      }
+      const canExtend = !members.at(-1).nextElementSibling && !retried.size && kept.length === members.length;
+      const series = { key: group, members, kept: canExtend ? members : kept, sections: activitySections(members, kept, parts) };
+      present(series, 0, changes.size > 3);
+      syncControls(series.kept);
+      if (canExtend) active = series;
     }
   };
 }

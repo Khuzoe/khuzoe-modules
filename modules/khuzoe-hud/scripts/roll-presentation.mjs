@@ -36,9 +36,19 @@ async function duringRoll(message, roll) {
   }
 }
 
+function trackWorkflowRoll(wrapped, ...args) {
+  const message = args[0]?.workflow?.chatCard;
+  if (!message) return wrapped(...args);
+  return duringRoll(message, () => wrapped(...args));
+}
+
 function wrapActions() {
-  const classes = new Set(Object.values(CONFIG.DND5E.activityTypes).map(type => type.documentClass).filter(Boolean));
-  const handlers = new Set([...classes].map(type => type.metadata?.usage?.actions));
+  // D&D5e and Midi can register the same document class under multiple IDs.
+  const classes = new Map();
+  for (const [id, { documentClass }] of Object.entries(CONFIG.DND5E.activityTypes)) {
+    if (documentClass && !classes.has(documentClass)) classes.set(documentClass, id);
+  }
+  const handlers = new Set(Array.from(classes.keys(), type => type.metadata?.usage?.actions));
   for (const handler of handlers) {
     if (!handler || Object.isFrozen(handler)) continue;
     for (const [name, action] of Object.entries(handler)) {
@@ -50,15 +60,19 @@ function wrapActions() {
   }
   // Auto-rolls initiated from a sheet also update an existing Midi usage card.
   if (!game.modules?.get("midi-qol")?.active) return;
-  for (const type of classes) {
+  for (const [type, id] of classes) {
+    const key = /^[\w$-]+$/.test(id) ? `.${id}` : `[${JSON.stringify(id)}]`;
     for (const name of ["rollAttack", "rollDamage", "rollFormula"]) {
       const roll = type.prototype?.[name];
       if (typeof roll !== "function") continue;
-      type.prototype[name] = function(...args) {
-        const message = args[0]?.workflow?.chatCard;
-        if (!message) return roll.apply(this, args);
-        return duringRoll(message, () => roll.apply(this, args));
-      };
+      if (globalThis.libWrapper?.register) {
+        const target = `CONFIG.DND5E.activityTypes${key}.documentClass.prototype.${name}`;
+        globalThis.libWrapper.register("khuzoe-hud", target, trackWorkflowRoll, "WRAPPER");
+      } else {
+        type.prototype[name] = function(...args) {
+          return trackWorkflowRoll(roll.bind(this), ...args);
+        };
+      }
     }
   }
 }

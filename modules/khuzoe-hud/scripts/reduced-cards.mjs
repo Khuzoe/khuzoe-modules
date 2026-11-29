@@ -1,6 +1,8 @@
-import { reducedAttackGroup } from "./roll-groups.mjs";
+import { damageByType } from "./damage.mjs";
+import { activitySignature, actorSignature, reducedAttackGroup } from "./roll-groups.mjs";
 import { missedAttack } from "./attack-retry.mjs";
 import { pendingRoll } from "./roll-presentation.mjs";
+import { concentrationLink } from "./concentration.mjs";
 
 const scope = "khuzoe-hud";
 const localize = key => game.i18n.localize(`KHUZOE_HUD.${key}`);
@@ -19,6 +21,15 @@ let historyIndexed = false;
 const concealedHeader = '[hidden], [aria-hidden="true"], [data-concealed], .gm-only, .secret:not(.revealed), .hidden, [style*="display: none"], [style*="display:none"]';
 let getSharedCover;
 const pendingCovers = new WeakMap();
+
+// A viewer may receive both the private roll (or its blind placeholder) and
+// the HUD's public summary. Only the displayed copy counts toward a screen.
+export function isHiddenChatCopy(message) {
+  const flags = message.flags?.[scope];
+  if (!flags) return false;
+  if (!message.isContentVisible) return !!flags.reducedId;
+  return !!(flags.reduced && message.author?.isGM && game.user.isGM && game.messages.get(flags.reducedFrom)?.isContentVisible);
+}
 
 function isPrivate(message) {
   return message?.whisper?.length > 0 && message.whisper.every(id => game.users.get(id)?.isGM);
@@ -46,6 +57,7 @@ function messageByRef(ref) {
 }
 
 function parentOf(message) {
+  if (data(message).concentrationRequest || data(message).concentrationSource) return;
   const ref = data(message).rollParent ?? message?.flags?.dnd5e?.originatingMessage ?? message?.rolls?.[0]?.options?.midiOptions?.itemCardUuid;
   const parent = messageByRef(ref);
   return parent !== message && isAction(parent) ? parent : undefined;
@@ -96,31 +108,6 @@ function nativeAttack(message) {
   return { total, critical: (m.isCritical ?? roll.isCritical) === true };
 }
 
-const damageParts = [
-  ["defaultDamage", "damageRolls", "damageTotal"],
-  ["otherDamage", "otherDamageRolls", "otherDamageTotal"],
-  ["bonusDamage", "bonusDamageRolls", "bonusDamageTotal"]
-];
-
-// Midi can publish the same dice in message.rolls and in flags. Take each
-// damage category from one representation only. An unrolled attack has no total.
-function damageByType(message) {
-  const m = midi(message);
-  const rolls = message.rolls ?? [];
-  const totals = new Map();
-  for (const [type, rollField, totalField] of damageParts) {
-    let parts = rolls.filter(r => r.options?.["midi-qol"]?.rollType === type);
-    if (!parts.length && Array.isArray(m[rollField])) parts = m[rollField];
-    if (parts.length && parts.every(r => Number.isFinite(r?.total))) {
-      totals.set(type, parts.reduce((sum, r) => sum + r.total, 0));
-    } else if (Number.isFinite(m[totalField]) && (m[totalField] !== 0 || parts.length)) totals.set(type, m[totalField]);
-  }
-  if (!totals.size && nativeType(message) === "damage" && rolls.length && rolls.every(r => Number.isFinite(r.total))) {
-    totals.set("defaultDamage", rolls.reduce((sum, r) => sum + r.total, 0));
-  }
-  return totals;
-}
-
 function indexChildDamage(parent, message) {
   let children = childDamageRolls.get(parent);
   const parts = damageByType(message);
@@ -164,8 +151,8 @@ function pool(value) {
 function publishedMarkup(source) {
   const cached = markupCache.get(source);
   if (cached && cached.content === source.content) return cached;
-  const result = { content: source.content, icon: null, title: null, rows: [], placedTargets: [] };
-  if (source.content?.includes("card-header") || source.content?.includes("midi-qol-saves-display")) {
+  const result = { content: source.content, icon: null, title: null, rows: [], armor: [], placedTargets: [] };
+  if (source.content?.includes("card-header") || source.content?.includes("midi-qol-saves-display") || source.content?.includes("midi-qol-hits-display")) {
     const el = document.createElement("template");
     el.innerHTML = source.content;
     const icon = el.content.querySelector(".card-header .summary img.gold-icon");
@@ -176,13 +163,38 @@ function publishedMarkup(source) {
     if (title && !title.closest(concealedHeader) && !title.querySelector(concealedHeader)) result.title = title.textContent.trim() || null;
     result.rows = saveRows(el.content, source.speaker?.scene);
     if (source.speaker?.scene) {
-      for (const target of el.content.querySelectorAll(".midi-qol-hits-display .targets-tray li.target[data-id]")) {
-        if (target.dataset.id) result.placedTargets.push(`Scene.${source.speaker.scene}.Token.${target.dataset.id}`);
+      for (const target of el.content.querySelectorAll(".midi-qol-hits-display li.target[data-id]")) {
+        if (!target.dataset.id) continue;
+        const uuid = `Scene.${source.speaker.scene}.Token.${target.dataset.id}`;
+        result.placedTargets.push(uuid);
+        const badge = target.querySelector(".midi-qol-ac .midi-qol-ac-value");
+        const value = badge?.textContent.trim();
+        if (badge && !badge.closest(concealedHeader) && !badge.childElementCount && /^(?:\d+|∞)$/.test(value)) {
+          result.armor.push({ uuid, value, npc: !!badge.closest(".midi-qol-npc-ac") });
+        }
       }
     }
   }
   markupCache.set(source, result);
   return result;
+}
+
+function publicArmor(source, markup) {
+  const armor = new Map();
+  if (source.blind) return armor;
+  if (markup.armor.length) {
+    const hitMode = globalThis.MidiQOL?.configSettings?.().autoCheckHit;
+    const visibility = game.settings.get("dnd5e", "attackRollVisibility");
+    for (const { uuid, value, npc } of markup.armor) {
+      if (hitMode && hitMode !== "gmOnly" && (!npc || (hitMode === "all" && visibility === "all"))) armor.set(uuid, value);
+    }
+  } else if (nativeType(source) === "attack" && !midi(source).attackRoll && source.flags?.dnd5e?.targets?.length
+    && game.settings.get("dnd5e", "attackRollVisibility") === "all") {
+    for (const target of source.flags.dnd5e.targets) {
+      if (Number.isFinite(target.ac) || target.ac === null) armor.set(target.uuid, target.ac ?? "∞");
+    }
+  }
+  return armor;
 }
 
 function nativeSave(message) {
@@ -204,6 +216,7 @@ function presentation(source, speaker, markup) {
 function buildSummary(source) {
   const m = midi(source), state = data(source), markup = publishedMarkup(source);
   const speaker = resolve(m.attackingTokenUuid) ?? speakerOf(source);
+  const armor = publicArmor(source, markup);
   const rows = new Map();
   function put(uuid, values = {}) {
     if (!uuid) return;
@@ -212,6 +225,7 @@ function buildSummary(source) {
   }
   for (const t of m.targets ?? []) put(t.uuid);
   for (const uuid of m.targetUuids ?? []) put(uuid);
+  for (const uuid of markup.placedTargets) if (armor.has(uuid)) put(uuid);
   for (const row of markup.rows) put(row.uuid, row);
   for (const row of Object.values(state.outcomes ?? {})) {
     // Midi's player-facing alias takes precedence over a damage event's token name.
@@ -226,6 +240,7 @@ function buildSummary(source) {
     if (actor) actorTokens.set(actor.uuid, actorTokens.has(actor.uuid) ? null : uuid);
   }
   for (const [actor, token] of actorTokens) {
+    if (token && armor.has(actor) && !armor.has(token)) armor.set(token, armor.get(actor));
     if (!token || !rows.has(actor)) continue;
     rows.set(token, { ...rows.get(actor), ...rows.get(token) });
     rows.delete(actor);
@@ -235,7 +250,7 @@ function buildSummary(source) {
   }
   const targets = [];
   for (const [uuid, row] of rows) {
-    targets.push({ ...identity(resolve(uuid), row.name, row.img), save: num(row.save),
+    targets.push({ ...identity(resolve(uuid), row.name, row.img), ...(armor.has(uuid) && { ac: armor.get(uuid) }), save: num(row.save),
       passed: typeof row.passed === "boolean" ? row.passed : null, hp: pool(row.hp), temp: pool(row.temp) });
   }
   const attack = nativeAttack(source) ?? (Number.isFinite(state.childAttack?.total)
@@ -249,7 +264,11 @@ function buildSummary(source) {
     author.wikiActorId = actor.id;
     author.wikiActorType = actor.type;
   }
-  return { speaker: author, title, icon: iconOf(source, markup.icon), attack,
+  const concentrationSource = selfSave && concentrationLink(source);
+  const publicRetryOf = state.retryOf && data(game.messages.get(state.retryOf)).reducedId;
+  return { speaker: author, actorGroup: actorSignature(source), activityGroup: activitySignature(source), title, icon: iconOf(source, markup.icon), attack,
+    ...(concentrationSource && { concentrationSource }),
+    ...(publicRetryOf && { retryOf: publicRetryOf }),
     ...(attack && { attackGroup: reducedAttackGroup(source, markup.placedTargets), ...attackDamageFields(source) }), saves, targets };
 }
 
@@ -331,6 +350,22 @@ function shareCover(source, copy) {
   });
 }
 
+// Old public targets have no document IDs. Match only unique portraits and
+// names, keeping the hit points and saves that were published at roll time.
+function restoreRecordedArmor(saved, source) {
+  const latest = buildSummary(source)?.targets ?? [];
+  let changed = false;
+  const targets = saved.map(target => {
+    if (target.ac != null) return target;
+    const same = other => other.name === target.name && other.img === target.img;
+    const matches = latest.filter(same);
+    if (matches.length !== 1 || matches[0].ac == null || saved.filter(same).length !== 1) return target;
+    changed = true;
+    return { ...target, ac: matches[0].ac };
+  });
+  return changed ? targets : null;
+}
+
 async function refreshPublishedCards() {
   if (!game.user.isGM) return;
   if (!historyIndexed) {
@@ -342,13 +377,17 @@ async function refreshPublishedCards() {
     }
     historyIndexed = true;
   }
+  const missingGroups = [];
   for (const id of publishedIds) {
     const copy = game.messages.get(id);
     const { reduced, reducedFrom } = data(copy);
     if (!reduced || !copy.author?.isGM) continue;
     const source = game.messages.get(reducedFrom);
     if (!canPublish(source) || data(source).reducedId !== copy.id) continue;
-    if (!Object.hasOwn(reduced, "title") || !reduced.speaker.wikiActorType
+    const missingArmor = reduced.attack && reduced.targets?.some(target => target.ac == null)
+      && (source.content?.includes("midi-qol-ac-value") || source.flags?.dnd5e?.targets?.some(target => Object.hasOwn(target, "ac")))
+      && publicArmor(source, publishedMarkup(source)).size > 0;
+    if (missingArmor || !Object.hasOwn(reduced, "title") || !reduced.speaker.wikiActorType
       || (reduced.attack && (!Object.hasOwn(reduced, "attackGroup") || !Object.hasOwn(reduced, "rolledDamage")))) {
       await schedule(source, async current => {
         if (!canPublish(current) || data(current).reducedId !== copy.id || game.messages.get(copy.id) !== copy) return;
@@ -356,6 +395,11 @@ async function refreshPublishedCards() {
         const markup = publishedMarkup(current);
         const { title, actor } = presentation(current, speaker, markup);
         const changes = {};
+        Object.assign(changes, missingGroupFields(reduced, current));
+        if (missingArmor) {
+          const targets = restoreRecordedArmor(data(copy).reduced.targets, current);
+          if (targets) changes[`flags.${scope}.reduced.targets`] = targets;
+        }
         if (reduced.attack && !Object.hasOwn(reduced, "rolledDamage")) {
           const fields = attackDamageFields(current);
           changes[`flags.${scope}.reduced.rolledDamage`] = fields.rolledDamage;
@@ -367,8 +411,35 @@ async function refreshPublishedCards() {
         if (actor && actor.type !== reduced.speaker.wikiActorType) changes[`flags.${scope}.reduced.speaker.wikiActorType`] = actor.type;
         if (Object.keys(changes).length) await copy.update(changes);
       });
-    }
+    } else if (!Object.hasOwn(reduced, "actorGroup") || !Object.hasOwn(reduced, "activityGroup")) missingGroups.push(id);
     shareCover(source, copy);
+  }
+  // Batch the opaque identities needed by existing public summaries.
+  function missingGroupFields(reduced, source) {
+    const fields = {};
+    if (!Object.hasOwn(reduced, "actorGroup")) fields[`flags.${scope}.reduced.actorGroup`] = actorSignature(source);
+    if (!Object.hasOwn(reduced, "activityGroup")) fields[`flags.${scope}.reduced.activityGroup`] = activitySignature(source);
+    return fields;
+  }
+  function groupUpdate(id) {
+    const copy = game.messages.get(id);
+    const { reduced, reducedFrom } = data(copy);
+    const source = game.messages.get(reducedFrom);
+    if (!reduced || !copy.author?.isGM || !canPublish(source) || data(source).reducedId !== id) return;
+    const fields = missingGroupFields(reduced, source);
+    if (Object.keys(fields).length) return { _id: id, ...fields };
+  }
+  for (let start = 0; start < missingGroups.length; start += 50) {
+    const updates = missingGroups.slice(start, start + 50).map(groupUpdate).filter(Boolean);
+    if (!updates.length) continue;
+    try { await ChatMessage.updateDocuments(updates); }
+    catch {
+      // A deletion in flight can invalidate an entire batch.
+      for (const { _id } of updates) {
+        const change = groupUpdate(_id);
+        if (change) await game.messages.get(_id).update(change).catch(error => console.warn("Khuzoe HUD | Chat history", error));
+      }
+    }
   }
 }
 

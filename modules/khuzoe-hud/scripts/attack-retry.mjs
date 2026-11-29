@@ -68,6 +68,7 @@ export function registerAttackRetries() {
     if (!operation || !operation.source.isContentVisible || game.messages.get(operation.source.id) !== operation.source) return false;
     // An activity can override rollMode. Preserve the original recipient list
     // after the system has applied that setting and before the message is sent.
-    message.updateSource({ whisper: [...operation.whisper], blind: operation.blind, [`flags.${scope}.-=retryNonce`]: null });
+    message.updateSource({ whisper: [...operation.whisper], blind: operation.blind,
+      [`flags.${scope}.retryOf`]: operation.source.id, [`flags.${scope}.-=retryNonce`]: null });
   });
 }

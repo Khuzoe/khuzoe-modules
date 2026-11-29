@@ -37,3 +37,28 @@ export function hpChange(before, after) {
   if (!Number.isFinite(before) || !Number.isFinite(after)) return null;
   return { before, after, delta: after - before };
 }
+
+const damageParts = [
+  ["defaultDamage", "damageRolls", "damageTotal"],
+  ["otherDamage", "otherDamageRolls", "otherDamageTotal"],
+  ["bonusDamage", "bonusDamageRolls", "bonusDamageTotal"]
+];
+
+// Midi can publish the same dice in message.rolls and in flags. Take each
+// damage category from one representation only. An unrolled attack has no total.
+export function damageByType(message) {
+  const m = message.flags?.["midi-qol"] ?? {};
+  const rolls = message.rolls ?? [];
+  const totals = new Map();
+  for (const [type, rollField, totalField] of damageParts) {
+    let parts = rolls.filter(r => r.options?.["midi-qol"]?.rollType === type);
+    if (!parts.length && Array.isArray(m[rollField])) parts = m[rollField];
+    if (parts.length && parts.every(r => Number.isFinite(r?.total))) {
+      totals.set(type, parts.reduce((sum, r) => sum + r.total, 0));
+    } else if (Number.isFinite(m[totalField]) && (m[totalField] !== 0 || parts.length)) totals.set(type, m[totalField]);
+  }
+  if (!totals.size && (message.flags?.dnd5e?.roll?.type ?? rolls[0]?.options?.rollType) === "damage" && rolls.length && rolls.every(r => Number.isFinite(r.total))) {
+    totals.set("defaultDamage", rolls.reduce((sum, r) => sum + r.total, 0));
+  }
+  return totals;
+}

@@ -1,3 +1,95 @@
+.chat-sidebar:has(.khhud-composer-dock) {
+  anchor-name: --khhud-chat-edge;
+  anchor-scope: --khhud-chat-edge;
+}
+.chat-sidebar .khhud-composer-dock {
+  position: relative;
+  display: flex;
+  align-self: flex-end;
+  flex: none;
+  height: 0;
+  width: min(100%, var(--sidebar-width));
+  padding-inline: var(--chat-message-spacing, 4px);
+  pointer-events: none;
+  > button { pointer-events: auto; }
+  > .khhud-composer-toggle:popover-open {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0;
+    border: 1px solid #a38b66;
+    border-radius: .55rem;
+    background: linear-gradient(155deg, #383238, #1d1a20 70%);
+    color: #f8e9cd;
+    box-shadow: 0 2px 5px #0005;
+    transition: border-color 120ms, color 120ms;
+    font-size: 1.12rem;
+    line-height: 1;
+    &::before {
+      content: "\f6cf" / "";
+      display: block;
+      margin: 0;
+      font: 900 1.12rem/1 var(--font-awesome);
+    }
+    &::after { content: none; }
+    &:is(:hover, :focus-visible) { color: #fff5df; border-color: #f3d29b; }
+    position: fixed;
+    position-anchor: --khhud-chat-edge;
+    inset: auto calc(anchor(left) + 4px) max(4px, calc(anchor(bottom) + 4px)) auto;
+    position-try-fallbacks: --khhud-die-right, --khhud-die-above, --khhud-die-below, --khhud-die-inside;
+    position-visibility: anchors-visible;
+    margin: 0;
+  }
+  > .khhud-composer-toggle:popover-open[aria-expanded="true"] {
+    background: #453b36;
+    border-color: #e7c68e;
+  }
+  &:not(:has(+ .khhud-composer-panel .chat-input)) > .khhud-composer-toggle { display: none; }
+}
+#sidebar-content:not(.expanded) .khhud-composer-toggle,
+.sidebar-popout.minimized .khhud-composer-toggle,
+#sidebar-content .chat-sidebar.tab:not(.active) .khhud-composer-toggle { display: none; }
+@position-try --khhud-die-right {
+  right: auto;
+  left: calc(anchor(right) + 4px);
+}
+@position-try --khhud-die-above {
+  right: auto;
+  left: max(4px, anchor(left));
+  bottom: calc(anchor(top) + 4px);
+}
+@position-try --khhud-die-below {
+  right: auto;
+  left: max(4px, anchor(left));
+  bottom: auto;
+  top: calc(anchor(bottom) + 4px);
+}
+@position-try --khhud-die-inside {
+  right: calc(anchor(right) + 4px);
+}
+.chat-sidebar .chat-form.khhud-composer-panel:not(:popover-open) { display: none; }
+.chat-sidebar .chat-form.khhud-composer-panel:popover-open {
+  position: fixed;
+  inset: auto auto var(--khhud-panel-bottom) var(--khhud-panel-left);
+  box-sizing: border-box;
+  width: var(--khhud-panel-width);
+  max-width: none;
+  max-height: var(--khhud-panel-max-height);
+  transform: scale(var(--khhud-panel-scale));
+  transform-origin: bottom left;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  pointer-events: auto;
+  background: var(--sidebar-background, var(--color-cool-5));
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-light-2, #574c49);
+  border-radius: 6px;
+  box-shadow: 0 3px 12px #0008;
+}
+
 .khhud-message {
   --khhud-ivory: #fff2d9;
   --khhud-ink: #f6efdf;
@@ -178,10 +270,12 @@
     --color-text-tertiary: var(--khhud-print-soft);
     --color-text-emphatic: var(--khhud-print-accent);
     --dnd5e-color-card: var(--khhud-foil);
-    --khhud-cloth: var(--khhud-binding);
     background: var(--khhud-field) var(--khhud-leaf);
   }
   .chat-card > .description:has(> .khhud-source) { margin-inline: calc(0px - var(--khhud-gutter)); }
+  .khhud-source[data-khhud-ability-art]:not([data-khhud-wiki]) {
+    --khhud-art-height: clamp(8.5rem, 49cqi, 11.65rem);
+  }
   :is(.chat-card > .description, .khhud-results) > .khhud-source {
     display: grid;
     grid-template: var(--khhud-art-height) auto / minmax(0, 1fr);
@@ -201,7 +295,7 @@
       mask-image: var(--khhud-fade);
       border-start-end-radius: 6px;
     }
-    &:has(> .gold-icon[hidden])::before { background-image: none; }
+    &:not(:has(> .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed), [style*="display: none"], [style*="display:none"])))::before { background-image: none; }
     > .khhud-portrait-band {
       /* Use the visible area below the byline for the crop, while painting all the way to the edge. */
       padding-block-start: var(--khhud-overlap);
@@ -217,7 +311,7 @@
     }
     :is(.title, .khhud-source-name) {
       color: var(--khhud-binding);
-      font: 700 clamp(1.63rem, 11cqi, 2.65rem)/1 var(--khhud-display);
+      font: 700 clamp(1.55rem, 10.5cqi, 2.52rem)/1 var(--khhud-display);
       letter-spacing: -.035em;
       text-shadow: none;
     }
@@ -245,32 +339,13 @@
     z-index: 2;
     overflow: visible;
     isolation: isolate;
-    anchor-scope: --khhud-ability;
     /* Transparent artwork uses the same backing as the banner above. */
     --khhud-seam-mid: calc(var(--khhud-seam-height) * .72);
     --khhud-art-entry: transparent var(--khhud-seam-mid), black var(--khhud-seam-height);
     background: linear-gradient(transparent var(--khhud-seam-mid), var(--khhud-binding) var(--khhud-seam-height));
     > .khhud-banner-texture {
       display: block;
-      position: absolute;
-      inset: 0;
-      /* Reach full colour before the icon starts to fade into this crop. */
-      --khhud-corner-fade: 1rem;
-      top: max(0px, calc(anchor(--khhud-ability top, 0px) + .8 * anchor-size(--khhud-ability height, 0px) - var(--khhud-corner-fade)));
-      z-index: -1;
-      overflow: clip;
-      border-radius: 0 0 6px 3px;
-      pointer-events: none;
-      mask-image: linear-gradient(transparent, black var(--khhud-corner-fade));
-      > img {
-        display: block;
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        object-position: left top;
-        border: 0;
-        border-radius: 0;
-      }
+      mask-image: linear-gradient(var(--khhud-art-entry));
     }
     &:has(> .khhud-banner-texture[data-khhud-outline-body]) {
       :is(.dice-total, .dice-formula, .midi-roll-label, .targets-tray > label,
@@ -281,9 +356,12 @@
     }
     .khhud-card-wash { display: none; }
   }
-  .khhud-source[data-khhud-wiki][data-khhud-ability-art]:has(> .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [style*="display: none"], [style*="display:none"])) {
-    --khhud-art-span: min(100%, 23rem, calc(23rem * var(--khhud-icon-ratio, 1)));
-    --khhud-cover-seventh: min(calc((100cqi + 2 * var(--khhud-gutter)) / var(--khhud-cover-ratio, 2.45) / 7), calc(16rem / 7));
+  .khhud-source[data-khhud-wiki][data-khhud-ability-art]:has(> .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed), [style*="display: none"], [style*="display:none"])) {
+    --khhud-card-span: calc(100cqi + 2 * var(--khhud-gutter));
+    --khhud-art-span: min(var(--khhud-card-span), 23rem, calc(23rem * var(--khhud-icon-ratio, 1)));
+    --khhud-cover-height: min(calc(var(--khhud-card-span) / var(--khhud-cover-ratio, 2.45)), var(--khhud-cover-max-height));
+    /* The original crop shows the top four fifths of the ability artwork. */
+    --khhud-cropped-height: calc(.8 * var(--khhud-art-span) / var(--khhud-icon-ratio, 1));
     grid-template: auto / minmax(0, 1fr);
     overflow: visible;
     background: transparent;
@@ -302,19 +380,18 @@
       mask-image: none;
     }
     > .khhud-ability-image {
-      anchor-name: --khhud-ability;
       display: block;
       grid-area: 1 / 1;
       place-self: start center;
       width: var(--khhud-art-span);
-      height: auto;
+      height: calc(.53 * (var(--khhud-cover-height) + var(--khhud-cropped-height)));
       aspect-ratio: auto;
       padding: 0;
       margin: 0;
       border: 0;
       border-radius: 0;
       box-shadow: none;
-      object-fit: contain;
+      object-fit: cover;
       object-view-box: inset(0 0 20%);
       opacity: 1;
       background: transparent;
@@ -328,7 +405,7 @@
       width: var(--khhud-art-span);
       margin: calc(var(--khhud-seam-height) + .25rem) 0 0;
       padding: 0 var(--khhud-gutter);
-      translate: 0 max(calc(-50% - .35rem), calc(0px - var(--khhud-cover-seventh)));
+      translate: 0 max(calc(-50% - .35rem), calc(var(--khhud-cover-height) / -7));
       scale: 1 1.12;
       transform-origin: left center;
       text-align: start;
@@ -336,7 +413,7 @@
     }
     :is(.title, .khhud-source-name) {
       color: var(--khhud-ivory);
-      font: 400 clamp(1.35rem, 8.2cqi, 2.1rem)/1.08 "Amiri", "Times New Roman", serif;
+      font: 400 clamp(1.29rem, 7.8cqi, 2rem)/1.08 "Amiri", "Times New Roman", serif;
       letter-spacing: -.02em;
       paint-order: stroke fill;
       -webkit-text-stroke: .5px #160f0c99;
@@ -433,7 +510,7 @@
     &:has(.dice-roll.expanded) > .khhud-card-wash { opacity: .25; }
   }
 
-  /* A standalone check has only its token. Keep its existing edge treatment. */
+  /* Checks without a wiki cover use the token along the edge of the roll. */
   &.khhud-has-portrait:not(:has(.khhud-banner)) .dice-roll:not(.secret-roll, .midi-results .dice-roll) > .dice-result {
     position: relative;
     isolation: isolate;
@@ -534,7 +611,7 @@
       display: block;
       width: 100%;
       height: auto;
-      max-height: 16rem;
+      max-height: var(--khhud-cover-max-height);
       object-fit: contain;
       padding: 0;
       border: 0;
@@ -648,13 +725,13 @@
 
 .khhud-results .khhud-target-art img.midi-qol-target-name {
   box-sizing: border-box;
-  width: 48px;
-  height: 48px;
+  width: 30px;
+  height: 30px;
   padding: 1px;
   margin: 0;
   object-fit: contain;
   border-radius: 50%;
-  border: 1px solid #a49a87;
+  border: 1px solid var(--khhud-print-rule);
   background: var(--khhud-panel);
 }
 .khhud-target-art {
@@ -731,7 +808,7 @@
 }
 .khhud-message .khhud-banner :is(.title, .khhud-source-name) {
   color: #fff3d8;
-  font: 700 clamp(1.4rem, 8.4cqi, 2.2rem)/1 var(--khhud-title-font);
+  font: 700 clamp(1.33rem, 8cqi, 2.09rem)/1 var(--khhud-title-font);
   letter-spacing: -.04em;
   overflow-wrap: anywhere;
   text-shadow: 0 2px 3px #090a0d, 0 0 10px #080a0e;
@@ -762,7 +839,7 @@
 }
 
 .khhud-results .midi-qol-dmg-row {
-  padding: 6px 0;
+  padding: 3px 0;
   column-gap: 6px;
   border-top: 1px solid #ffffff16;
 }
@@ -782,7 +859,7 @@
   color: var(--khhud-ink);
 }
 
-.khhud-results .midi-qol-dmg-row[data-khhud]:not(.khhud-controls-used)
+.khhud-results .midi-qol-dmg-row[data-khhud]
   > :is(.midi-qol-dmg-total, .midi-qol-dmg-hp, .midi-qol-dmg-temp, .midi-qol-dmg-nochange) {
   display: none;
 }
@@ -797,56 +874,47 @@
 }
 
 .khhud-results .khhud-target {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
   flex: 1 0 100%;
   min-width: 0;
   max-width: 100%;
-  margin: 0 0 3px;
-  border-radius: 5px;
+  margin: 0;
+  padding: 3px 2px;
   text-align: start;
   white-space: normal;
 }
 
-.khhud-summary {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 8px;
+.khhud-target > .khhud-target-art {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  margin-inline-end: 7px;
+}
+.khhud-summary, .khhud-record-line {
+  grid-column: 2;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 3px;
-  line-height: 1.2;
-  list-style: none;
-  cursor: pointer;
+  gap: 7px;
+  min-width: 0;
+  line-height: 1.15;
 }
-
-.khhud-summary::-webkit-details-marker { display: none; }
-.khhud-summary:has(> .khhud-target-art) {
-  grid-template-columns: auto minmax(0, 1fr) 8px;
-  grid-template-areas: "art heading chevron" "numbers numbers numbers";
-  gap: 6px 9px;
-}
-.khhud-summary > .khhud-target-art { grid-area: art; }
-.khhud-summary:has(> .khhud-target-art) > .khhud-heading { grid-area: heading; }
-.khhud-summary:has(> .khhud-target-art) > .khhud-chevron { grid-area: chevron; }
-.khhud-summary:has(> .khhud-target-art) > .khhud-numbers {
-  grid-area: numbers;
-  flex-direction: row;
-  align-items: baseline;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 2px 8px;
-  text-align: start;
-}
-.khhud-summary:focus-visible { outline: 2px solid var(--khhud-gold); outline-offset: 1px; }
+.khhud-record-line { padding-block: 1px; }
+.khhud-record-line .midi-qol-dmg-controls { flex: none; margin: 0; }
+.khhud-record-line select[hidden], .khhud-body[hidden] { display: none; }
 .khhud-heading, .khhud-numbers { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.khhud-name { color: var(--khhud-ink); font-size: 1.05em; overflow-wrap: anywhere; }
+.khhud-heading { flex: 1; }
+.khhud-name { color: var(--khhud-ink); font-size: .92rem; overflow-wrap: anywhere; }
 .khhud-state, .khhud-pools { color: var(--khhud-muted); font-size: .83em; }
-.khhud-numbers { text-align: end; }
-.khhud-loss, .khhud-gain { font-size: 1.48em; font-weight: 750; line-height: 1.1; }
+.khhud-numbers { font-variant-numeric: tabular-nums; }
+.khhud-loss, .khhud-gain { font-size: 1.25rem; font-weight: 750; line-height: 1.1; }
 .khhud-loss { color: #ffb0a5; }
 .khhud-gain { color: #a6dfb9; }
 .khhud-temp { color: #acd7ef; font-size: .87em; }
 .khhud-unchanged { color: var(--khhud-ink); font-size: .95em; }
 
 .khhud-chevron {
+  flex: none;
   width: 6px;
   height: 6px;
   border: solid var(--khhud-gold);
@@ -854,10 +922,37 @@
   transform: rotate(-45deg);
 }
 
-.khhud-target[open] .khhud-chevron { transform: rotate(45deg); }
-.khhud-body { display: grid; gap: 6px; padding: 3px 3px 6px; }
-.khhud-types { display: grid; gap: 4px; min-width: 0; }
-.khhud-pools { display: flex; flex-wrap: wrap; gap: 3px 12px; padding-top: 5px; border-top: 1px solid #ffffff20; }
+.khhud-summary[aria-expanded="true"] .khhud-chevron { transform: rotate(45deg); }
+.khhud-body { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 3px 0 1px; }
+.khhud-types { display: flex; flex-wrap: wrap; gap: 3px 8px; min-width: 0; }
+.khhud-pools { display: flex; flex-wrap: wrap; gap: 2px 9px; font-variant-numeric: tabular-nums; }
+.khhud-pools i { margin-inline-end: .25em; }
+.khhud-results .khhud-types > .khhud-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 3px;
+  color: var(--khhud-ink);
+  background: color-mix(in srgb, var(--khhud-ink) 7%, transparent);
+  .khhud-emblem { width: 16px; height: 16px; border-radius: 3px; clip-path: none; }
+  .khhud-type-icon { width: 12px; height: 12px; margin: 0; }
+  .khhud-type-name, .khhud-amount { font-size: .78rem; color: inherit; }
+  .khhud-type-name { font-weight: 500; }
+  .khhud-value { min-inline-size: 0; padding-inline-start: 0; border: 0; }
+  :is(.khhud-before, .khhud-reasons) { color: var(--khhud-muted); }
+  &::before { content: none !important; }
+}
+.khhud-compact-record {
+  > .midi-qol-dmg-header, > .flexrow > table > thead { display: none; }
+  &.collapsible.collapsed > .collapsible-content { grid-template-rows: 1fr; }
+}
+.khhud-results tr.midi-qol-dmg-row-classic[data-khhud] > td:first-child > .midi-qol-tooltip {
+  display: none;
+}
+.khhud-results tr:has(.khhud-target) > td { padding: 0; }
 .khhud-ward { padding-inline-start: 6px; border-inline-start: 2px solid #a997e2; color: #d9cef9; font-size: .92em; }
 
 .khhud-badge {
@@ -1020,6 +1115,12 @@
 }
 .khhud-message .midi-results .dice-roll { margin: 0; padding: 0; }
 .khhud-message .midi-results .dice-roll:not(.expanded) .dice-tooltip-collapser { margin-block: 0; }
+.khhud-message .midi-results .dice-roll:not(.expanded) > .dice-result {
+  row-gap: 0;
+  margin-block-end: 0;
+  /* Some Midi templates insert the tooltip directly, without the D&D5e collapser. */
+  > :is(.dice-tooltip, .midi-dice-tooltip) { max-block-size: 0; margin-block: 0; overflow: clip; }
+}
 .khhud-message .midi-results .dice-result > :is(.dice-formula, .dice-total) {
   box-sizing: border-box;
   width: 100%;
@@ -1273,12 +1374,14 @@
 }
 .khhud-message .midi-results > :is(.midi-qol-hits-display, .midi-qol-saves-display):has(.midi-qol-target-select) {
   order: 1;
-  margin-block-start: 7px;
+  margin-block-start: 0;
+  padding-block-start: 0;
 }
+.khhud-message .targets-tray:has(ul.evaluation > .target) { margin-block-start: 0; }
 .khhud-message .targets-tray:has(ul.evaluation > .target) > label {
   justify-content: flex-start;
   gap: 6px;
-  padding-block: 4px;
+  padding-block: 0 2px;
   color: var(--khhud-gold);
   font-size: .69rem;
   letter-spacing: .075em;
@@ -1288,158 +1391,197 @@
   flex: 1;
   border-top: 1px solid var(--khhud-line);
 }
+.khhud-message .targets-tray[data-khhud-empty-targets] {
+  > label { cursor: default; }
+  > label > :not(.khhud-no-targets), > .collapsible-content { display: none; }
+}
 
 :is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body) .khhud-message
 ul.evaluation.wrapper:has(> .midi-qol-target-select, > .target[data-miss], > .khhud-public-target):not([hidden], [aria-hidden="true"]) {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 5.4rem), 1fr));
-  gap: 6px;
-  align-items: stretch;
-  margin: 0;
+  --khhud-target-size: 2.75rem;
+  --khhud-target-gap: 4px;
+  display: flex;
+  flex-flow: row wrap;
+  justify-content: center;
+  align-items: center;
+  gap: var(--khhud-target-gap);
+  width: min(100%, calc(6 * var(--khhud-target-size) + 5 * var(--khhud-target-gap)));
+  margin: 0 auto;
   padding: 0;
   list-style: none;
 
-  &:has(> .target:only-child) {
-    grid-template-columns: minmax(0, min(100%, 6.25rem));
-    justify-content: center;
-    background: linear-gradient(90deg, transparent, var(--khhud-metal) 30%, var(--khhud-metal-end) 70%, transparent) center / 100% 1px no-repeat;
-  }
-  &:has(> .target:nth-child(2):last-child) {
-    grid-template-columns: repeat(2, minmax(0, min(46%, 7rem)));
-    justify-content: center;
-  }
-  > .target:not([hidden], [aria-hidden="true"]) {
-    --khhud-result-color: #c2ab83;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-rows: minmax(24px, auto) 50px 1fr auto;
+  > .target {
     position: relative;
-    isolation: isolate;
-    align-content: stretch;
-    align-items: start;
-    gap: 0;
-    min-width: 0;
-    padding: 4px 2px 12px;
-    border: 0 solid color-mix(in srgb, var(--khhud-result-color) 68%, #19232d);
-    border-radius: 0;
+    flex: none;
+    box-sizing: border-box;
+    width: var(--khhud-target-size);
+    height: var(--khhud-target-size);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  > .target > img {
+    object-fit: contain;
+    object-position: center;
+    border-radius: 50%;
     background: transparent;
-    color: var(--khhud-ink);
   }
-  > .target:is(.hit, .success) { --khhud-result-color: #97d9bb; }
-  > .target:is(.miss, .failure) { --khhud-result-color: #efaaa1; }
-  > .target:is(:hover, :focus-within) { border-color: var(--khhud-result-color); }
-
-  > .target::before,
-  > .target::after,
-  > .target > img {
-    grid-area: 1 / 1 / 3 / -1;
-    align-self: stretch;
-    border-radius: 0;
-  }
-  > .target::before {
-    content: "";
+  > .target:not(:has(> img[src]:not([src=""])))::before {
+    content: "\f007";
+    display: grid;
     position: absolute;
-    grid-area: auto;
     inset: 0;
-    border-top: 3px solid var(--khhud-result-color);
-    background:
-      linear-gradient(90deg, #05060855, transparent 11% 88%, #05060860),
-      linear-gradient(168deg, color-mix(in srgb, var(--khhud-result-color) 35%, var(--khhud-cloth, #1d2732)), var(--khhud-cloth, #171f29) 74%);
-    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), 50% 100%, 0 calc(100% - 10px));
-    z-index: -2;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--khhud-binding);
+    color: var(--khhud-ivory);
+    font: 900 1rem var(--font-awesome);
   }
-  > .target:is(:hover, :focus-within)::before { border-top-color: #fff0c8; }
-  > .target > img {
-    z-index: -1;
-    object-fit: cover;
-    object-position: center 30%;
-    background: radial-gradient(ellipse at 50% 30%, color-mix(in srgb, var(--khhud-result-color) 31%, var(--khhud-cloth, #19232c)), var(--khhud-cloth, #1b2530) 85%);
-  }
-  > .target::after {
-    content: "";
+  /* Leave the native name and results available to assistive technology.
+     Midi still controls which of a target's details this viewer may read. */
+  > .target > :not(img) {
+    position: absolute;
+    max-width: 100%;
+    clip-path: inset(50%);
     pointer-events: none;
-    background: linear-gradient(to bottom, #07101960, transparent 24%, transparent 60%, color-mix(in srgb, var(--khhud-cloth, #1a232d) 91%, transparent));
   }
-  > .target > i {
-    grid-area: 4 / 1 / 5 / -1;
-    z-index: 1;
-    justify-self: start;
-    margin: 0 6px 3px;
-    color: var(--khhud-result-color);
+  > .target:is(:hover, :focus-within) > i:not(.midi-qol-save-symbol, .fa-xmark, .fa-times, .fa-xmarks-lines, .fa-x) {
+    clip-path: none;
+    inset: auto auto 0 0;
+    border-radius: 50%;
+    background: #17151c;
+  }
+  > .target > :is(.ac, .midi-qol-ac, .khhud-public-save, .midi-qol-save-indicators) {
+    clip-path: none;
+    inset: 0 0 auto auto;
+    pointer-events: auto;
+  }
+  > .target > :is(.ac, .midi-qol-ac, .khhud-public-save),
+  > .target > .midi-qol-save-indicators > .midi-qol-save-total {
+    padding-inline: 3px;
+    border-radius: 3px;
+    background: #17151c;
+    color: #fff2d9;
     font-size: .72rem;
-    line-height: 1.15;
-    height: auto;
   }
-  > .target > i:not(:is(.fa-check, .fa-tick, .fa-check-double, .fa-xmark, .fa-times, .fa-xmarks-lines)) {
-    margin-block: 0;
+  > .target:not(:hover, :focus-within) > .midi-qol-save-indicators > :not(.midi-qol-save-total) { visibility: hidden; }
+  > .target.success, > .target:has(> .midi-qol-save-symbol.fa-check:not([hidden], .hidden, [aria-hidden="true"], [style*="display: none"])) {
+    --khhud-save-number: #9ce8b6;
+    --khhud-save-outcome: var(--khhud-save-pass, #215139);
   }
-  > .target > i::after {
-    content: var(--khhud-outcome, none);
-    margin-inline-start: 3px;
-    font: 600 .69rem/1.2 var(--font-body, var(--font-sans, sans-serif));
-    letter-spacing: .015em;
+  > .target.failure, > .target:has(> .midi-qol-save-symbol.fa-xmark:not([hidden], .hidden, [aria-hidden="true"], [style*="display: none"])) {
+    --khhud-save-number: #ffada5;
+    --khhud-save-outcome: var(--khhud-save-fail, #852e2a);
   }
-  > .target > i:is(.fa-check, .fa-check-double, .fa-tick) {
-    --khhud-outcome: var(--khhud-label-Hit);
+  > .target > .khhud-public-save, > .target > .midi-qol-save-indicators > .midi-qol-save-total {
+    color: var(--khhud-save-number, #fff2d9);
   }
-  > .target > i:is(.fa-times, .fa-xmark, .fa-xmarks-lines) {
-    --khhud-outcome: var(--khhud-label-Miss);
+  > .target > .midi-qol-save-indicators > .midi-qol-save-total:has(> .khhud-save-toggle) {
+    padding-inline: 0;
+    > .khhud-save-toggle {
+      all: unset;
+      display: block;
+      padding-inline: 3px;
+      border-radius: inherit;
+      cursor: pointer;
+      &:focus-visible { outline: 1px solid currentColor; }
+    }
   }
-  > .midi-qol-save-class > i.fa-check {
-    --khhud-outcome: var(--khhud-label-SavePassed);
+  > .target:has(> .khhud-public-save, > .midi-qol-save-indicators > .midi-qol-save-total) > :is(.ac, .midi-qol-ac) {
+    top: auto;
+    bottom: 0;
   }
-  > .midi-qol-save-class > i.fa-xmark {
-    --khhud-outcome: var(--khhud-label-SaveFailed);
-  }
-  > .target > :is(.ac, .midi-qol-ac, .midi-qol-save-indicators, .khhud-public-save) {
-    grid-area: 1 / 2 / 2 / 4;
+}
+
+.khhud-message .midi-qol-save-total > .midi-qol-save-tooltip:not(:popover-open) { display: none; }
+:is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body) .chat-message.khhud-message
+.midi-qol-save-total > .midi-qol-save-tooltip:popover-open {
+  --khhud-save-surface: color-mix(in srgb, var(--khhud-save-base, var(--khhud-leaf)) 65%,
+    var(--khhud-series-fill, var(--khhud-art-foot, var(--khhud-leaf))));
+  --color-text-primary: var(--khhud-print);
+  --color-text-secondary: var(--khhud-print-soft);
+  --color-text-tertiary: var(--khhud-print-soft);
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 4px;
+  padding: 6px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--khhud-print-rule);
+  border-radius: 6px;
+  background: var(--khhud-save-surface);
+  box-shadow: 0 3px 10px #0005;
+  color: var(--khhud-print);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  visibility: visible;
+  > * { grid-column: 1 / -1; }
+  > .khhud-save-comparison { grid-area: 1 / 1; align-self: center; color: var(--khhud-print-soft); }
+  > .khhud-save-close {
+    grid-area: 1 / 2;
+    position: sticky;
+    top: 0;
     z-index: 1;
-    justify-self: end;
-    max-width: 100%;
-    margin: 2px 3px;
-    padding: 1px 4px;
-    border-radius: 4px;
-    background: #111b24e8;
-    color: #f0f4f5;
-    font-size: .72rem;
-    line-height: 1.3;
-    opacity: 1;
-  }
-  > .target .midi-qol-save-indicators:not(:has(> *)) { padding: 0; }
-  > .target > .midi-qol-ac-icons {
-    grid-area: 2 / 1 / 3 / -1;
-    z-index: 1;
-    align-self: end;
-    justify-self: end;
-    display: flex;
-    flex-wrap: wrap;
-    max-width: 100%;
-    padding: 1px 3px;
-    background: #151f29e8;
-    border-radius: 4px;
-  }
-  > .target > :is(.name, .name-stacked, .midi-qol-save-name) {
-    grid-area: 3 / 1 / 4 / -1;
+    display: grid;
+    place-items: center;
+    width: 1.4rem;
+    height: 1.4rem;
     min-width: 0;
     min-height: 0;
-    padding: 3px 6px 5px;
-    text-align: start;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: var(--khhud-save-surface);
+    color: var(--khhud-print-soft);
+    font: 600 1rem/1 var(--font-body, sans-serif);
+    cursor: pointer;
+    &:is(:hover, :focus-visible) { outline: 1px solid currentColor; color: var(--khhud-print); }
   }
-  > .target :is(.name, .name-stacked .title) {
-    margin: 0;
-    color: #f3f3ee;
-    font: 650 .8rem/1.2 var(--font-body, var(--font-sans, sans-serif));
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-shadow: none;
+  .dice-result > :is(.dice-formula, .dice-total) {
+    border-color: var(--khhud-print-rule);
+    background: color-mix(in srgb, var(--khhud-print) 6%, var(--khhud-save-surface));
+    -webkit-text-stroke: 0;
   }
-  > .target .name-stacked { min-height: 0; }
+  .dice-result > .dice-formula { color: var(--khhud-print-soft); }
+  .dice-roll .dice-result > .dice-total { color: var(--khhud-save-outcome, var(--khhud-print)); }
+  .dice-total::before, .tooltip-part, .part-header { border-color: var(--khhud-print-rule); }
+  .dice-result .dice-total::after, .dice .total .label, .dice .sign { color: var(--khhud-print-soft); }
+  .dice .total .value { color: var(--khhud-print); }
+  :is(.dice-roll, .dice-result, .dice-tooltip-collapser, .dice, .dice-rolls, .total) { min-width: 0; }
+  .dice-formula { white-space: normal; overflow-wrap: anywhere; }
+  .dice-roll .dice-total::after { width: 1em; height: 1em; margin-block: auto; }
+  .dice-rolls { flex-wrap: wrap; }
 }
 
 .khhud-message > .khhud-roll-avatar { display: none; }
 
 khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-texture { display: none; }
-.khhud-message { --khhud-seam-height: 1rem; }
+.khhud-message .khhud-banner-texture {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: clip;
+  border-radius: 0 0 6px 3px;
+  pointer-events: none;
+  > img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: left top;
+    border: 0;
+    border-radius: 0;
+  }
+}
+.khhud-message { --khhud-seam-height: 1rem; --khhud-cover-max-height: 16rem; }
 .khhud-message:has(.khhud-banner[data-khhud-wiki][data-khhud-ability-art] > .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden)) {
   --khhud-seam-height: 1.4rem;
   > .message-header { --khhud-cover-fade: none; }
@@ -1457,9 +1599,34 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   --khhud-wiki-sides: -12px;
   --khhud-wiki-after: 0px;
   .khhud-token-layer, > .khhud-roll-avatar { visibility: hidden; }
+  &:not([data-khhud-roll-follow]):has(> .khhud-banner-texture) {
+    anchor-scope: --khhud-roll-cover;
+    /* D&D5e normally overlays the message with its parchment texture. */
+    &::before { content: none; }
+    > .message-content { color: var(--khhud-print); }
+    > .message-header .khhud-wiki-cover > img { anchor-name: --khhud-roll-cover; }
+    > .khhud-banner-texture {
+      display: block;
+      top: max(0px, calc(anchor(--khhud-roll-cover bottom, 0px) - var(--khhud-seam-height)));
+      background-color: var(--khhud-art-foot);
+    }
+  }
 }
 
 .chat-message.khhud-reduced-duplicate { display: none !important; }
+.chat-message.khhud-concentration-attached { display: none !important; }
+.khhud-message .khhud-concentration {
+  margin-top: 4px;
+  border-top: 1px solid var(--khhud-print-rule);
+  color: var(--khhud-print);
+  > div { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .35rem; padding-block: 4px; }
+  dnd5e-icon { --icon-fill: currentColor; --icon-size: 1rem; }
+  span { font-size: .8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  strong { display: inline-flex; align-items: center; gap: .35rem; font-variant-numeric: tabular-nums; }
+  strong[data-khhud-passed="true"] { color: var(--khhud-save-pass, #215139); }
+  strong[data-khhud-passed="false"] { color: var(--khhud-save-fail, #852e2a); }
+  button { width: auto; min-height: 24px; background: var(--khhud-ivory); color: #30241d; }
+}
 .khhud-message .khhud-reduced-card {
   color: var(--khhud-print);
   .khhud-public-results {
@@ -1505,9 +1672,11 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   }
   .khhud-public-damage[open] > summary::after { transform: rotate(45deg); }
   .khhud-public-pools { display: grid; gap: 2px; padding-block: 4px; border-top: 1px solid var(--khhud-print-rule); font-size: .8rem; overflow-wrap: anywhere; }
-  .khhud-public-tray { margin-block-start: 7px; }
-  .khhud-public-tray > summary { display: list-item; border-top: 1px solid var(--khhud-print-rule); padding-block: 6px; }
-  .khhud-public-outcome { grid-area: 4 / 1 / 5 / -1; margin: 0 6px 3px; color: var(--khhud-result-color); font: 700 .72rem/1.15 var(--font-body, sans-serif); }
+  &:has(> .khhud-public-tray) { row-gap: 0; }
+  .khhud-public-results:has(+ .khhud-public-tray) { padding-block-end: 0; margin-block-end: 0; }
+  .khhud-public-tray { margin-block-start: 0; }
+  .khhud-public-tray > summary { display: list-item; }
+  .khhud-public-tray > summary, .khhud-public-tray.khhud-public-label { border-top: 1px solid var(--khhud-print-rule); padding-block: 1px 3px; }
 }
 
 /* Checks, saves and /roll use Foundry's dice template, even with no item or actor.
@@ -1601,8 +1770,8 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
       padding: 1px 24px 2px 0;
       color: var(--khhud-print);
       font: 700 2.15rem/1.05 var(--khhud-display);
-      &:is(.success, .critical) { color: #215139; }
-      &:is(.failure, .fumble) { color: #852e2a; }
+      &:is(.success, .critical) { color: var(--khhud-save-pass, #215139); }
+      &:is(.failure, .fumble) { color: var(--khhud-save-fail, #852e2a); }
       &:is(.critical, .fumble) { text-decoration: underline double; text-decoration-thickness: 1px; }
       &:not([data-khhud-label])::before { border: 0; }
       &[data-khhud-label]::before { color: var(--khhud-print-soft); }
@@ -1623,43 +1792,66 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
 }
 
 :is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body) .chat-message.khhud-hp-message {
+  --khhud-record-base: var(--khhud-record-fill, #eee7dc);
+  --khhud-record-loss: #8b302c;
+  --khhud-record-gain: #20583f;
+  --khhud-record-temp: #245a72;
   --khhud-ink: var(--khhud-print);
   --khhud-muted: var(--khhud-print-soft);
-  --khhud-gold: #654822;
-  --khhud-border: #977a4c;
-  --khhud-panel: var(--khhud-paper);
-  --khhud-surface: var(--khhud-leaf);
+  --khhud-gold: var(--khhud-ink);
+  --khhud-border: var(--khhud-print-rule);
+  --khhud-panel: var(--khhud-record-base);
+  --khhud-surface: color-mix(in srgb, var(--khhud-ink) 7%, var(--khhud-record-base));
   --khhud-line: var(--khhud-print-rule);
   --color-text-tertiary: var(--khhud-muted);
   --color-text-emphatic: var(--khhud-ink);
-  background: color-mix(in srgb, var(--khhud-leaf) 84%, #ab9572);
+  background: var(--khhud-record-base);
   box-shadow: inset 0 1px var(--khhud-print-rule);
-  .whisper-to { color: var(--khhud-muted); }
-  :is(.khhud-loss, .midi-qol-disable-damage-button, .midi-qol-dmg-hp .fa-heart) { color: #842f29; }
-  :is(.khhud-gain, .midi-qol-enable-damage-button, .midi-qol-dmg-healing) { color: #255530; }
-  :is(.khhud-temp, .midi-qol-dmg-temp .fa-shield-alt) { color: #21506a; }
-  .khhud-ward { color: #57406a; border-color: currentColor; }
-  .khhud-results table select {
-    color: var(--khhud-ink);
-    background-color: var(--khhud-surface);
-    border-color: var(--khhud-border);
+  &[data-khhud-record-dark] {
+    --khhud-record-base: color-mix(in srgb, var(--khhud-record-fill) 80%, #160f13);
+    --khhud-print: #fff5ea;
+    --khhud-print-soft: #d6c8bd;
+    --khhud-print-rule: #fff3dd38;
+    --khhud-record-loss: #ffb6ac;
+    --khhud-record-gain: #b5ebcb;
+    --khhud-record-temp: #b6dff2;
+    color-scheme: dark;
   }
-  :is(.khhud-pools, .midi-qol-dmg-row) { border-block-start-color: var(--khhud-print-rule); }
+  .whisper-to { color: var(--khhud-muted); }
+  :is(.khhud-loss, .midi-qol-dmg-hp .fa-heart) { color: var(--khhud-record-loss); }
+  :is(.khhud-gain, .midi-qol-enable-damage-button, .midi-qol-dmg-healing) { color: var(--khhud-record-gain); }
+  .midi-qol-disable-damage-button { color: var(--khhud-muted); }
+  :is(.khhud-temp, .midi-qol-dmg-temp .fa-shield-alt) { color: var(--khhud-record-temp); }
+  .khhud-ward { color: var(--khhud-muted); border-color: currentColor; }
+  .khhud-results :is(select, .midi-qol-dmg-btn, button[id^="apply-"], button[id^="reverse-"]) {
+    color: var(--khhud-ink);
+    background: var(--khhud-surface);
+    border-color: var(--khhud-border);
+    min-height: 0;
+    text-shadow: none;
+    &:focus-visible { outline: 2px solid currentColor; }
+  }
+  .khhud-target > button.khhud-summary {
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    padding: 0 2px 0 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    &:hover { box-shadow: none; }
+    &:focus-visible { outline: 1px solid currentColor; }
+  }
+  .midi-qol-dmg-row { border-block-start-color: var(--khhud-print-rule); }
 }
 
-/* Both audiences use the DM record's parchment. A standalone player receipt
-   can derive its tint from the breakdown visible to that player. */
+/* Use the parent card's footer for the record, across all its applications. */
 :is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body)
 .chat-message:is(.khhud-player-receipt, .khhud-grouped-receipt) {
   --khhud-tone: var(--khhud-record-tone, var(--khhud-neutral));
   --khhud-element-end: var(--khhud-record-end, var(--khhud-tone));
-  --khhud-record-base: color-mix(in srgb, var(--khhud-leaf) 90%, var(--khhud-binding));
-  --khhud-record-start: color-mix(in srgb, var(--khhud-bloom) 34%, var(--khhud-record-base));
-  --khhud-record-field: linear-gradient(110deg, var(--khhud-record-start), var(--khhud-record-base) 80%) var(--khhud-record-base);
-  --khhud-panel: var(--khhud-record-base);
-  --khhud-surface: var(--khhud-leaf);
-  --khhud-gold: var(--khhud-print-accent);
-  background: var(--khhud-record-field);
   &.khhud-player-receipt:not(.khhud-grouped-receipt) {
     --khhud-tone: var(--khhud-record-tone, var(--khhud-receipt-tone, var(--khhud-sender-color, var(--khhud-neutral))));
     --khhud-element-end: var(--khhud-record-end, var(--khhud-receipt-end, var(--khhud-tone)));
@@ -1687,12 +1879,14 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   > .chat-message.khhud-grouped-receipt {
     margin-block-start: 0;
     padding: 0;
+    box-shadow: none;
     /* The standalone message has Foundry's inline author border-color. */
     border-inline-start-color: var(--khhud-record-edge, var(--khhud-dye)) !important;
     border-inline-start-style: solid;
     border-start-start-radius: 0;
     border-start-end-radius: 0;
     &::before, .khhud-results > .khhud-banner { display: none; }
+    &::after { border-color: var(--khhud-print-rule); border-block-start: 0; }
     > .message-header {
       display: flex;
       align-items: center;
@@ -1705,7 +1899,7 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
     > .message-header > :is(.message-sender, .whisper-to),
     > .message-header .message-timestamp { display: none; }
     > .message-header > .message-metadata { flex: none; }
-    > .message-content { padding: 2px 10px 8px; }
+    > .message-content { padding: 0 10px 2px; background: transparent; }
     &:has(> .message-header > [aria-expanded="false"]) > .message-content { display: none; }
     &[data-khhud-ledger-follow] > .message-header { display: none; }
     &:is([data-khhud-ledger-row], .khhud-managed-reversal) :is(.midi-qol-dmg-all-row, tr:has(#all-reverse)) { display: none; }
@@ -1716,29 +1910,27 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
       overflow: clip;
       border: 0;
     }
-    .khhud-ledger-entry {
-      display: block;
-      padding: 6px 0 3px;
-      color: var(--khhud-print-accent);
-      font: 600 .85rem/1.2 var(--khhud-title-font);
-    }
-    .khhud-receipt-toggle {
+    &.khhud-message > .message-header > .khhud-receipt-toggle {
       display: flex;
       align-items: center;
       flex: 1;
       gap: 8px;
       min-width: 0;
       height: auto;
-      min-height: 34px;
-      padding: 4px;
+      min-height: 26px;
+      padding: 2px;
       border: 0;
+      background: transparent;
+      color: var(--khhud-ink);
       box-shadow: none;
-      font: 650 .9rem/1.2 var(--font-body, var(--font-sans, sans-serif));
+      font: 700 .75rem/1.2 var(--khhud-display);
       text-align: start;
-      text-transform: none;
-      i { margin: 0; font-size: .65rem; color: var(--khhud-gold); }
-      .khhud-receipt-audience { margin-inline-start: auto; color: var(--khhud-muted); font-size: .72rem; }
-      .khhud-receipt-title + .fa-chevron-down { margin-inline-start: auto; }
+      text-transform: uppercase;
+      letter-spacing: .055em;
+      &:hover { background: color-mix(in srgb, currentColor 6%, transparent); box-shadow: none; }
+      &:focus-visible { outline: 2px solid currentColor; }
+      i { margin: 0; font-size: .65rem; color: inherit; }
+      .fa-chevron-down { margin-inline-start: auto; }
       &[aria-expanded="true"] .fa-chevron-down { rotate: 180deg; }
     }
   }
@@ -1786,13 +1978,14 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   }
 }
 
-/* A series shares its first banner and byline. Roll controls remain with their message. */
+/* Actor cover and byline appear once. Each activity keeps its own artwork. */
 :is(#chat-log, .chat-log) > .chat-message.khhud-message[data-khhud-roll-next] {
   margin-block-end: 0 !important;
   border-end-start-radius: 0;
   border-end-end-radius: 0;
   &::after { border-block-end: 0; }
-  &:not(.khhud-grouped-receipt) > .message-content > .khhud-banner-texture {
+  &:not(.khhud-grouped-receipt) > .message-content > .khhud-banner-texture,
+  > .khhud-banner-texture {
     border-end-start-radius: 0 !important;
     border-end-end-radius: 0 !important;
     background-color: var(--khhud-series-fill);
@@ -1806,6 +1999,8 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   padding-block-start: 0;
   --khhud-art-height: 0px;
   --khhud-overlap: 0px;
+  background: var(--khhud-series-fill, var(--khhud-leaf)) !important;
+  > .message-content { background: transparent !important; }
   /* D&D5e paints its parchment on .message::before, above the row's own fill. */
   &::before { content: none; }
   &::after { border-block-start: 0; }
@@ -1839,9 +2034,7 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   &:has(.chat-card > .description > .khhud-banner) > .message-header {
     padding-inline: var(--khhud-gutter) !important;
   }
-  &[data-khhud-roll-follow="check"] {
-    /* Continue the parchment at the foot of the first roll, even while its wiki cover loads. */
-    background: var(--khhud-leaf) !important;
+  &:not(:has(.chat-card > .description > .khhud-banner)) {
     > .message-header {
       position: relative;
       grid-template: auto / minmax(0, 1fr) !important;
@@ -1858,9 +2051,7 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
       &:is(:hover, :focus-within) > .message-metadata { opacity: 1; }
     }
   }
-  &[data-khhud-roll-follow="attack"] {
-    background: var(--khhud-series-fill, var(--khhud-leaf)) !important;
-    > .message-content { background: transparent !important; }
+  &:has(.chat-card > .description > .khhud-banner) {
     > .message-header {
       position: absolute !important;
       min-height: 0 !important;
@@ -1872,22 +2063,23 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
     }
     &:is(:hover, :focus-within) > .message-header > .message-metadata { opacity: 1; }
     &[data-khhud-repeat-ability] .chat-card > .description:has(> .khhud-banner) { display: none; }
-    &[data-khhud-series-crop]::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      pointer-events: none;
-      border-radius: inherit;
-      /* The same top-left 30% by 20% used by the first banner texture. */
-      background: var(--khhud-series-art) left top / calc(100% / .30) 500% no-repeat;
-      filter: none;
-      mix-blend-mode: normal;
-    }
-    &[data-khhud-series-crop="up"]::before { transform: scaleY(-1); }
   }
-  .chat-card > .description:has(> .khhud-banner) { margin-inline: 0 !important; }
-  .chat-card > .description > .khhud-banner {
+  &[data-khhud-series-crop]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    border-radius: inherit;
+    /* The same top-left 30% by 20% used by the first banner texture. */
+    background: var(--khhud-series-art) left top / calc(100% / .30) 500% no-repeat;
+    filter: none;
+    mix-blend-mode: normal;
+  }
+  &[data-khhud-series-crop="up"]::before { transform: scaleY(-1); }
+  /* Banners with artwork use the same grid, crop and title as the first one. */
+  .chat-card > .description:has(> .khhud-banner:not([data-khhud-ability-art])) { margin-inline: 0 !important; }
+  .chat-card > .description > .khhud-banner:not([data-khhud-ability-art]) {
     grid-template: auto / minmax(0, 1fr) !important;
     min-height: 0;
     &::before, &::after, > .khhud-portrait-band, > .khhud-ability-image { display: none !important; }
@@ -1921,6 +2113,7 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
     padding-block: 3px;
   }
   .midi-results .dice-result { margin-block: 0; }
+  .khhud-public-results:has(+ .khhud-public-tray) { padding-block-end: 0; }
   .midi-results .dice-result > .dice-total,
   .khhud-public-result > strong { font-size: var(--khhud-total-size); }
   .midi-results .dice-result > .dice-total, .khhud-public-result {
@@ -1954,17 +2147,29 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
 
 /* Text follows the surface actually painted beneath this message. */
 :is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body)
-.chat-message.khhud-message:not([data-khhud-roll-follow="attack"]) > .message-content:has(> .khhud-banner-texture[data-khhud-light-body]),
-:is(#chat-log, .chat-log) > .chat-message.khhud-message[data-khhud-roll-follow="attack"][data-khhud-series-light] > .message-content {
+.chat-message.khhud-message:not([data-khhud-roll-follow]):has(> .khhud-banner-texture[data-khhud-light-body]),
+:is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body)
+.chat-message.khhud-message:not([data-khhud-roll-follow]) > .message-content:has(> .khhud-banner-texture[data-khhud-light-body]),
+:is(#chat-log, .chat-log) > .chat-message.khhud-message[data-khhud-roll-follow][data-khhud-series-light] > :is(.message-header, .message-content) {
+  --khhud-save-base: #191318;
   --khhud-text-halo: #181217;
+  --khhud-save-pass: #c3f5d9;
+  --khhud-save-fail: #ffcec6;
   --khhud-print: #fff8ef;
   --khhud-print-soft: #f1e8df;
   --khhud-print-accent: #fff4e8;
   --khhud-print-rule: #fff3dd64;
-  .midi-results .dice-total { color: var(--khhud-print); }
+  .midi-results .dice-total { color: var(--khhud-save-outcome, var(--khhud-print)); }
   .midi-results :is(.midi-roll-label, .dice-formula), .dice-total::after { color: var(--khhud-print-soft); }
   .dice-total:is(.success, .critical), .khhud-public-crit, .khhud-gain { color: #c3f5d9; }
   .dice-total:is(.failure, .fumble), .khhud-loss { color: #ffcec6; }
+}
+.khhud-message:not([data-khhud-roll-follow]):has(> .khhud-banner-texture[data-khhud-outline-body]),
+.khhud-message[data-khhud-roll-follow][data-khhud-series-outline] {
+  > .message-header .flavor-text, .dice-roll:not(.midi-results .dice-roll) > .dice-result > :is(.dice-formula, .dice-total) {
+    paint-order: stroke fill;
+    -webkit-text-stroke: 2px var(--khhud-text-halo, #fff6e8);
+  }
 }
 
 .khhud-message[data-khhud-superseded~="attack"] .card-buttons > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]),
@@ -1973,6 +2178,198 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   :is(.midi-qol-hits-display, .targets-tray:has(li.target[data-miss])),
 .khhud-message[data-khhud-superseded~="targets"] .khhud-public-tray:not(:has(.khhud-public-save, .khhud-public-outcome)) {
   display: none !important;
+}
+
+/* Keep the message root available for late Midi receipts and concentration
+   results. Its former row occupies no space in the chat. */
+:is(#chat-log, .chat-log) > .chat-message.khhud-message[data-khhud-obsolete-attack] {
+  display: block;
+  block-size: 0 !important;
+  min-block-size: 0 !important;
+  max-block-size: 0 !important;
+  margin-block: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  overflow: clip;
+  transition: none;
+  box-shadow: none;
+  &::before, &::after, > * { display: none !important; }
+}
+
+/* The original action and its result share a column. Once rolled, the same
+   controls are reachable by opening that total, including retries on a miss. */
+:is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body)
+.chat-message.khhud-message .chat-card .card-buttons[data-khhud-roll-controls]:not([hidden], [aria-hidden="true"], .hidden) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 0 6px;
+  padding-block: 0;
+  > *, .midi-results > *, .midi-results > .flexrow > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  > .midi-results:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed)),
+  > .midi-results > .flexrow:has(> .midi-qol-attack-roll):not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed)) { display: contents; }
+  .midi-results .midi-qol-attack-roll,
+  > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]) { grid-area: 1 / 1; }
+  .midi-results .midi-qol-damage-roll,
+  > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { grid-area: 1 / 2; }
+  .midi-results :is(.midi-qol-attack-roll, .midi-qol-damage-roll):has(.dice-total) {
+    margin-block: 2px 0;
+    padding-block: 3px 0;
+    border-top: 0;
+  }
+  > :is(.midi-qol-attack-buttons, .midi-qol-damage-buttons, button[data-action="rollAttack"], button[data-action="rollDamage"]) {
+    align-self: center;
+    justify-self: stretch;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    gap: 2px;
+    z-index: 1;
+  }
+  &:has(.midi-qol-damage-roll .dice-total:not(:where([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret-roll,
+    .secret:not(.revealed), [style*="display: none"], [style*="display:none"]) *)) {
+    > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { grid-row: 2; }
+    &:not(:has(.midi-qol-damage-roll .dice-roll.expanded)) > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { display: none; }
+  }
+  &:has(.midi-qol-attack-roll .dice-total:not(:where([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret-roll,
+    .secret:not(.revealed), [style*="display: none"], [style*="display:none"]) *)) {
+    > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]) { grid-row: 2; justify-self: start; width: fit-content; }
+    > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { justify-self: center; width: fit-content; }
+    &:not(:has(.midi-qol-attack-roll .dice-roll.expanded)) > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]) { display: none; }
+    &:not(:has(.midi-qol-damage-roll .dice-total)) {
+      position: relative;
+      anchor-scope: --khhud-attack-total;
+      .midi-qol-attack-roll .dice-result > .dice-total { anchor-name: --khhud-attack-total; }
+      @supports (anchor-scope: --khhud-attack-total) and (top: anchor(center)) {
+        > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) {
+          position: absolute;
+          position-anchor: --khhud-attack-total;
+          top: anchor(center);
+          translate: 0 -50%;
+          transition-property: background-color, border-color, color, box-shadow;
+        }
+      }
+    }
+    :is(.midi-qol-attack-buttons, .midi-qol-damage-buttons) > button,
+    > button:is([data-action="rollAttack"], [data-action="rollDamage"]) {
+      box-sizing: border-box;
+      width: 1.75rem;
+      min-width: 0;
+      height: 1.75rem;
+      min-height: 0;
+      flex: none;
+      padding: 0;
+      border-radius: 4px;
+      line-height: 1;
+    }
+    button:is([data-action="rollAttack"], [data-action="rollDamage"]) {
+      font-size: 0;
+      gap: 0;
+      > * { font-size: 0; width: 0; overflow: hidden; }
+      &::before {
+        content: "\f6cf" / "";
+        font: 900 .95rem/1 var(--font-awesome);
+      }
+    }
+    button[data-action="rollDamage"] {
+      background: #8c322e;
+      color: #fff2dc;
+      border: 1px solid #b65b4d;
+      &::before { content: "\f71c" / ""; }
+      &:is(:hover, :focus-visible):enabled { background: #a23d35; }
+    }
+  }
+}
+
+/* The original wiki cover stays behind the disclosure, so permission changes
+   and late artwork use precisely the same image as the expanded card. */
+:is(#chat-log, .chat-log) > .chat-message.khhud-message[data-khhud-fold-member]:not([data-khhud-fold-inspect]) {
+  display: none !important;
+  /* Retain only the old page boundary's offset for Foundry's scroll restore. */
+  &[data-khhud-page-anchor] {
+    display: block !important;
+    visibility: hidden !important;
+    content-visibility: hidden;
+    contain: strict;
+    pointer-events: none;
+    flex: 0 0 0;
+    height: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    padding: 0 !important;
+    inset-block-start: calc(-3.625rem - 3px);
+  }
+}
+:is(#chat-log, .chat-log) > .chat-message.khhud-message[data-khhud-folded]:not([data-khhud-fold-inspect]) {
+  height: 3.625rem;
+  min-height: 0;
+  padding: 0;
+  margin-block: 3px !important;
+  overflow: clip;
+  border-radius: 4px;
+  /* Its explicit height reserves the scroll space even before its image loads. */
+  content-visibility: auto;
+  background: #21191e var(--khhud-speaker-art, none) right 35% / auto 160% no-repeat;
+  &::before, &::after, > :not(.khhud-history-toggle, .message-header) { display: none !important; }
+  > .message-header {
+    position: absolute !important;
+    inset: 0;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    pointer-events: none;
+    border: 0;
+    background: transparent;
+    &::before, > :not(.message-sender, .khhud-wiki-cover), > .khhud-wiki-cover > span { display: none !important; }
+    > .message-sender { display: block !important; position: absolute; inset: 0; clip-path: inset(50%); }
+    > .khhud-wiki-cover > img {
+      position: absolute; inset: 0; width: 100%; height: 100% !important; max-height: none !important;
+      border: 0; border-radius: 0; object-fit: cover !important; object-position: right 33%; mask-image: none !important;
+    }
+  }
+}
+:is(#chat-log, .chat-log) > .chat-message.khhud-message > .khhud-history-toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  align-items: center;
+  justify-items: start;
+  gap: 3px 8px;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 3px;
+  color: #fff1df;
+  font: inherit;
+  text-align: start;
+  text-transform: none;
+  cursor: pointer;
+  &:focus-visible { outline: 2px solid #f4d199; outline-offset: -3px; }
+  &[aria-expanded="false"] {
+    position: absolute; inset: 0; z-index: 3; height: 100%; padding: 3px 12px;
+    background: linear-gradient(90deg, #151016 18%, #1b141bf2 46%, #18121840 90%);
+    small { display: none; }
+  }
+  strong, span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  strong { grid-area: 1 / 1; font: 700 1.06rem/1.1 var(--khhud-title-font); }
+  &[data-private] strong::before { content: "\f023" / ""; margin-inline-end: .45em; font: 900 .65rem var(--font-awesome); }
+  span { grid-area: 2 / 1; color: #dfd1c3; font: 500 .8rem/1.15 var(--font-sans, sans-serif); }
+  > khhud-history-chevron {
+    grid-area: 1 / 2 / 3; justify-self: end; width: .48rem; height: .48rem;
+    border: solid currentColor; border-width: 2px 2px 0 0; rotate: 45deg;
+    filter: drop-shadow(0 1px 2px #151016);
+  }
+  &[aria-expanded="true"] {
+    position: relative; z-index: 3; height: 1.5rem; padding: 0 8px; background: #21191e;
+    strong, span { display: none; }
+    small { font: 600 .75rem/1 var(--font-sans, sans-serif); }
+    > khhud-history-chevron { grid-row: 1; rotate: -45deg; }
+  }
 }
 
 /* Midi sizes its original thumbnails with !important in this cascade layer. */
