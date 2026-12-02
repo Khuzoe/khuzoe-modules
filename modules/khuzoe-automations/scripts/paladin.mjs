@@ -4,6 +4,7 @@ import {reserveResources, refundResources} from "./resource-transactions.mjs";
 import {runSyntheticActivityData} from "./activity-compat.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {isAuraCreature} from "./aura-targeting.mjs";
+import {addDivineSmiteDamage} from "./radiant-verdict.mjs";
 
 const MODULE_ID = "khuzoe-automations";
 const RULES = "2014";
@@ -320,35 +321,26 @@ function isMeleeWeaponAttack(workflow) {
   return !UNARMED_IDENTIFIERS.has(identifier(workflow?.item));
 }
 
-async function useDivineSmite({workflow, document}) {
+const offeredSmites = new WeakSet();
+
+export async function useDivineSmite({workflow, document}) {
   if (!workflow || !document?.actor || !isMeleeWeaponAttack(workflow)) return;
   const targets = targetDocuments(workflow, "hitTargets");
-  if (targets.length !== 1) return;
+  if (targets.length !== 1 || offeredSmites.has(workflow)) return;
   const actor = document.actor;
   if (!globalThis.cat.utils.actorUtils.hasSpellSlots(actor, 1)) return;
+  // Both the Boon and Divine Smite can provide this prompt on the same actor.
+  offeredSmites.add(workflow);
 
   const selection = await globalThis.cat.utils.dialogUtils.selectSpellSlot(
     actor,
-    document.name,
-    `<p>Usare <strong>${escapeHtml(document.name)}</strong> contro <strong>${escapeHtml(targets[0].name)}</strong>?</p>`,
+    "Divine Smite",
+    `<p>Usare <strong>Divine Smite</strong> contro <strong>${escapeHtml(targets[0].name)}</strong>?</p>`,
     {minLevel: 1, no: true, userId: ownerUserId(actor)}
   );
   if (!selection) return;
 
-  const slotLevel = selection === "pact"
-    ? Number(actor.system?.spells?.pact?.level ?? 0)
-    : Number(selection);
-  if (!Number.isFinite(slotLevel) || slotLevel < 1) return;
-
-  let dice = Math.min(slotLevel + 1, 5);
-  const targetType = globalThis.cat.utils.actorUtils.typeOrRace(targets[0].actor);
-  if (["fiend", "undead"].includes(targetType)) dice += 1;
-
-  const receipt = await reserveResources(actor, {slot: selection});
-  if (!receipt) return;
-  try {
-    await globalThis.cat.utils.workflowUtils.bonusDamage(workflow, `${dice}d8`, {damageType: "radiant"});
-  } catch (error) { await refundResources(receipt); throw error; }
+  await addDivineSmiteDamage(workflow, actor, targets[0], selection);
 }
 
 function holyNimbusEffects(actor) {

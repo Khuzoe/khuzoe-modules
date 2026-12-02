@@ -1,5 +1,6 @@
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {artificerLevel} from "./armorer.mjs";
+export {spellPools} from "./resource-transactions.mjs";
 
 export const MODULE = "khuzoe-automations";
 export const VERSION = "0.28.20";
@@ -81,12 +82,6 @@ export function cannonPool(actor, fallback) {
 }
 export const thunderPool = actor => feature(actor, "Cariche Tonanti");
 export const remaining = item => Math.max(0, Number(item?.system?.uses?.value ?? (Number(item?.system?.uses?.max || 0) - Number(item?.system?.uses?.spent ?? 0))));
-export function spellPools(actor, minimum) {
-  return Object.entries(actor.system?.spells ?? {}).flatMap(([key, pool]) => {
-    const level = key === "pact" ? Number(pool.level) : Number(/^spell([1-9])$/.exec(key)?.[1]);
-    return level >= minimum && pool.value > 0 ? [{key: key === "pact" ? "pact" : String(level), level, available: Number(pool.value)}] : [];
-  });
-}
 export function woodlandMaximum(level, base) {
   return [1, 2, 4, 8].includes(base) ? base * (level >= 8 ? 3 : level >= 6 ? 2 : 1) : 0;
 }

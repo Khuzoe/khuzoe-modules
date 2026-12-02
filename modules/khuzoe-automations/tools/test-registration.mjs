@@ -79,8 +79,9 @@ onHooks.get("dnd5e.activityConsumption")(area, usage);
 assert.deepEqual(area.range, original.range);
 assert.deepEqual(area.target.template, {type: "cone", size: "15"});
 
-assert.equal(automations.length, 176);
-assert.equal(macros.length, 181);
+assert.equal(automations.length, 177);
+assert.equal(macros.length, 182);
+assert.equal(typeof onHooks.get("dnd5e.preRollAttackV2"), "function");
 assert.ok(automations.some(data => data.identifier === "abbraccio-di-ginevra" && data.rules === "2024"));
 assert.ok(!automations.some(data => data.identifier === "shield" && data.type === "feat"));
 assert.ok(automations.some(data => data.identifier === "shield" && data.type === "spell"));

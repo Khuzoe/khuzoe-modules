@@ -4,6 +4,14 @@ let socket;
 const receipts = new Map();
 const reactionOwners = new Map();
 
+export function spellPools(actor, minimum = 1) {
+  return Object.entries(actor.system?.spells ?? {}).flatMap(([key, pool]) => {
+    const level = key === "pact" ? Number(pool?.level) : Number(/^spell([1-9])$/.exec(key)?.[1]);
+    return level >= minimum && pool?.value > 0
+      ? [{key: key === "pact" ? key : String(level), level, available: Number(pool.value)}] : [];
+  });
+}
+
 function prune() {
   const now = Date.now();
   for (const [id, receipt] of receipts) {
@@ -13,7 +21,7 @@ function prune() {
   }
 }
 
-async function charge({actorUuid, itemUuid, slot, amount = 1, reaction = false, id}) {
+async function charge({actorUuid, itemUuid, slot, amount = 1, reaction = false, verdictTargetUuid, id}) {
   const actor = await fromUuid(actorUuid);
   if (!actor || !Number.isInteger(amount) || amount < 1) return null;
   return withDocumentLock(actor, "resources", async () => {
@@ -30,6 +38,11 @@ async function charge({actorUuid, itemUuid, slot, amount = 1, reaction = false, 
     if (item && !(remaining >= amount)) return null;
     if (reaction && cat.utils.actorUtils.hasUsedReaction(actor)) return null;
     const receipt = {actorUuid, itemUuid, key, amount, reaction, created: Date.now(), slotPaid: false, usePaid: false, reactionPaid: false};
+    if (verdictTargetUuid && (key === "pact" ? Number(pool?.level) : Number(slot)) >= 4
+      && Array.from(actor.items?.values?.() ?? []).some(feat => feat.flags?.["khuzoe-automations"]?.campaignFeature === "verdict"
+        && feat.flags?.cat?.automation?.source === "khuzoe-automations" && !feat.disabled && !feat.isSuppressed)) {
+      receipt.verdictTargetUuid = verdictTargetUuid;
+    }
     receipts.set(id, receipt);
     try {
       if (reaction) {
@@ -95,12 +108,40 @@ async function recoverUse({actorUuid, itemUuid, id}) {
   });
 }
 
+async function drainSlots({actorUuid, amount, id}) {
+  if (!id || !Number.isInteger(amount) || amount < 1 || amount > 4) return null;
+  const actor = await fromUuid(actorUuid);
+  if (!actor) return null;
+  return withDocumentLock(actor, "resources", async () => {
+    prune();
+    const payment = receipts.get(id);
+    if (!payment?.slotPaid || payment.refunded || payment.verdictTargetUuid !== actorUuid) return null;
+    if (payment.lost) return payment.lost;
+    const pools = spellPools(actor).sort((a, b) => a.level - b.level || Number(a.key === "pact") - Number(b.key === "pact"));
+    const updates = {};
+    const lost = [];
+    let remaining = amount;
+    for (const pool of pools) {
+      if (!remaining) break;
+      const count = Math.min(remaining, pool.available);
+      const slot = pool.key === "pact" ? "pact" : `spell${pool.level}`;
+      updates[`system.spells.${slot}.value`] = pool.available - count;
+      lost.push({level: pool.level, pact: pool.key === "pact", count});
+      remaining -= count;
+    }
+    if (lost.length) await actor.update(updates);
+    payment.lost = lost;
+    return lost;
+  });
+}
+
 function setup() {
   if (socket || !globalThis.socketlib) return;
   socket = socketlib.registerModule("khuzoe-automations");
   socket.register("khuzoeChargeResources", charge);
   socket.register("khuzoeRefundResources", refund);
   socket.register("khuzoeRecoverResourceUse", recoverUse);
+  socket.register("khuzoeVerdictDrainSlots", drainSlots);
 }
 
 async function dispatch(action, payload) {
@@ -110,12 +151,13 @@ async function dispatch(action, payload) {
   if (!game.user.isGM && gm && !socket) throw new Error("Connessione al GM non disponibile per riservare le risorse.");
   if (action === "khuzoeChargeResources") return charge(payload);
   if (action === "khuzoeRecoverResourceUse") return recoverUse(payload);
+  if (action === "khuzoeVerdictDrainSlots") return drainSlots(payload);
   return refund(payload);
 }
 
-export function reserveResources(actor, {item, slot, amount = 1, reaction = false} = {}) {
+export function reserveResources(actor, {item, slot, amount = 1, reaction = false, verdictTargetUuid} = {}) {
   const id = globalThis.crypto?.randomUUID?.() ?? `${game.user.id}-${Date.now()}-${Math.random()}`;
-  return dispatch("khuzoeChargeResources", {id, actorUuid: actor.uuid, itemUuid: item?.uuid, slot, amount, reaction});
+  return dispatch("khuzoeChargeResources", {id, actorUuid: actor.uuid, itemUuid: item?.uuid, slot, amount, reaction, verdictTargetUuid});
 }
 
 export function refundResources(receipt) {
@@ -124,6 +166,10 @@ export function refundResources(receipt) {
 
 export function recoverResourceUse(actor, item, id) {
   return dispatch("khuzoeRecoverResourceUse", {actorUuid: actor.uuid, itemUuid: item.uuid, id});
+}
+
+export function drainVerdictSlots(actor, amount, receipt) {
+  return dispatch("khuzoeVerdictDrainSlots", {actorUuid: actor.uuid, amount, id: receipt});
 }
 
 globalThis.Hooks?.once?.("socketlib.ready", setup);

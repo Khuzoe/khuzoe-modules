@@ -1,5 +1,6 @@
 import {RELEASE_VERSION} from "./release.mjs";
 import {SUMMONS, VERSION as SUMMON_VERSION} from "./summon-profiles.mjs";
+import {VERDICT_ID, VERDICT_VERSION} from "./radiant-verdict.mjs";
 export const FOLLOW_UP_ACTIVITIES = new Set([
   "farStepTeleport", "fireShieldDismiss", "flameBladeScimitar", "flameBladeEvoke",
   "hexMove", "huntersMarkMove", "investitureOfFlameFire", "investitureOfIceCone",
@@ -11,6 +12,7 @@ export const FOLLOW_UP_ACTIVITIES = new Set([
 export function normalizeAutomationData(item) {
   if (item?.flags?.cat?.automation?.source === "khuzoe-automations") {
     item.flags.cat.automation.version = ({
+      [VERDICT_ID]: VERDICT_VERSION,
       "crown-of-stars": "0.28.0",
       "difesa-impenetrabile": "0.28.4",
       "abbraccio-di-ginevra": "0.28.8"

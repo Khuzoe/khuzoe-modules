@@ -3,6 +3,8 @@ import {withDocumentLock} from "./operation-locks.mjs";
 import {reserveResources, refundResources, recoverResourceUse} from "./resource-transactions.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {healActor} from "./healing.mjs";
+import {VERDICT_ID, VERDICT_VERSION, finishVerdictSmite, useManualVerdictSmite} from "./radiant-verdict.mjs";
+import {useDivineSmite} from "./paladin.mjs";
 
 const MODULE = "khuzoe-automations";
 const STATE = "khuzoeCampaignRoll";
@@ -13,9 +15,10 @@ const NPC_PACK = "Compendium.khuzoe-automations.KhuzoeNpcFeatures2014.Item";
 export const CAMPAIGN_IDS = Object.freeze({
   defense: "difesa-impenetrabile", premonition: "premonizione-ripetuta",
   reasoning: "ragionamento-preciso", lucky: "salvaculo-ragionato",
-  regeneration: "regeneration"
+  regeneration: "regeneration", verdict: VERDICT_ID
 });
 const definitions = [
+  ["verdict", "KhzRadVerdict001", "Boon del Verdetto Radiante", "2014", "Riduce di uno la soglia di critico. Potenzia Divine Smite e, dagli slot di 4° livello, risolve il TS di Costituzione e la perdita di slot."],
   ["defense", "KhzCampDefense01", "Difesa Impenetrabile", "2024", "Attivazione manuale o proposta automatica a inizio turno prima del primo attacco: tutti i propri attacchi hanno svantaggio non annullabile; tutti gli attacchi contro di sé hanno svantaggio fino all'inizio del turno seguente."],
   ["premonition", "KhzCampPremon001", "Premonizione Ripetuta", "2024", "+1 CA dopo ogni attacco ostile che colpisce, fino al modificatore di Saggezza; termina all'inizio del turno successivo."],
   ["reasoning", "KhzCampReason01x", "Ragionamento Preciso", "2024", "Propone 1d6 prima dei tiri per colpire, prove e TS; usi pari a Intelligenza (minimo 1), recupero al riposo lungo e di un uso con 20 naturale su attacchi o TS."],
@@ -24,7 +27,7 @@ const definitions = [
 ];
 export const CAMPAIGN_AUTOMATIONS = definitions.map(([key, id, name, rules, notes]) => Object.freeze({
   source: MODULE, type: "feat", identifier: CAMPAIGN_IDS[key], key, name, rules,
-  version: key === "defense" ? "0.28.4" : RELEASE_VERSION,
+  version: ({defense: "0.28.4", verdict: VERDICT_VERSION})[key] ?? RELEASE_VERSION,
   uuid: `${key === "regeneration" ? NPC_PACK : CLASS_PACK}.${id}`, notes
 }));
 const values = collection => Array.from(collection?.contents ?? collection?.values?.() ?? (Array.isArray(collection) ? collection : Object.values(collection ?? {})));
@@ -43,6 +46,7 @@ export function getCampaignAutomation(item) {
   if (item?.type !== "feat") return null;
   let identifier = item.system?.identifier;
   const name = slug(item.name);
+  if (identifier === VERDICT_ID || name === VERDICT_ID) return CAMPAIGN_AUTOMATIONS.find(data => data.key === "verdict");
   if (name === CAMPAIGN_IDS.defense && ["reckless-attack", CAMPAIGN_IDS.defense, ""].includes(identifier ?? "")) identifier = CAMPAIGN_IDS.defense;
   if (name === CAMPAIGN_IDS.reasoning && ["new-item", CAMPAIGN_IDS.reasoning, ""].includes(identifier ?? "")) identifier = CAMPAIGN_IDS.reasoning;
   const result = CAMPAIGN_AUTOMATIONS.find(data => data.identifier === identifier && data.rules === item.system?.source?.rules);
@@ -61,6 +65,7 @@ export function prepareCampaignItemUpdate(item, changes) {
   const automation = getCampaignAutomation({...item, type: item.type, name: item.name, system: changes.system ?? item.system});
   if (!automation) return;
   changes.flags[MODULE] = {...(item.flags?.[MODULE] ?? {}), ...(changes.flags[MODULE] ?? {}), campaignFeature: automation.key};
+  if (automation.key === "verdict" && item.img) changes.img = item.img;
   if (automation.key === "reasoning") {
     changes.system.uses = {max: "max(1, @abilities.int.mod)", spent: Number(item.system?.uses?.spent ?? 0), recovery: [{period: "lr", type: "recoverAll"}]};
   }
@@ -69,14 +74,21 @@ export function prepareCampaignItemUpdate(item, changes) {
 /** Normalize an audited alias only during the user's explicit Apply action. */
 export async function applyCampaignAlias(item, automation, apply) {
   const oldIdentifier = item.system?.identifier;
-  if (!automation?.key || oldIdentifier === automation.identifier) return apply();
-  await updateDocumentSafely(item, {"system.identifier": automation.identifier});
+  const normalizeRules = automation?.key === "verdict" && item.system?.source?.rules !== automation.rules;
+  if (!automation?.key || (oldIdentifier === automation.identifier && !normalizeRules)) return apply();
+  const original = {"system.identifier": oldIdentifier ?? ""};
+  const normalized = {"system.identifier": automation.identifier};
+  if (normalizeRules) {
+    original["system.source.rules"] = item.system?.source?.rules ?? "";
+    normalized["system.source.rules"] = automation.rules;
+  }
+  await updateDocumentSafely(item, normalized);
   try {
     const result = await apply();
     if (item.flags?.cat?.automation?.source !== MODULE || item.flags.cat.automation.version !== automation.version) throw new Error("CAT non ha applicato la sorgente Khuzoe aggiornata.");
     return result;
   } catch (error) {
-    await updateDocumentSafely(item, {"system.identifier": oldIdentifier});
+    await updateDocumentSafely(item, original);
     throw error;
   }
 }
@@ -316,6 +328,7 @@ export function registerCampaignFeatures(api) {
   const pass = (pass, macro, priority = 100) => ({pass, macro, priority});
   const reasoningD20 = [pass("actorSituational", reasoningSituational), pass("actorPost", reasoningPost)];
   const macros = [
+    macro(VERDICT_ID, {roll: [pass("actorDamageRollBonuses", useDivineSmite, 60), pass("actorRollFinished", finishVerdictSmite), pass("itemRollFinished", useManualVerdictSmite)]}, "2014"),
     macro(CAMPAIGN_IDS.defense, {roll: [pass("itemRollFinished", activateGuard), pass("actorAttackRollConfig", guardAttackConfig, 200), pass("targetAttackRollConfig", guardedTarget, 240), pass("actorAttackRollBonuses", recordFirstAttack, 1)], combat: [pass("actorTurnStart", guardTurnStart)]}),
     macro(CAMPAIGN_IDS.premonition, {roll: [pass("targetAttackRollComplete", repeatedPremonition, 500)]}),
     macro(CAMPAIGN_IDS.reasoning, {roll: [pass("actorAttackRollConfig", reasoningAttackConfig), pass("actorAttackRollBonuses", reasoningAttackBonus), pass("actorAttackRollComplete", reasoningAttackPost)], save: reasoningD20, check: reasoningD20, skill: reasoningD20, tool: reasoningD20}),

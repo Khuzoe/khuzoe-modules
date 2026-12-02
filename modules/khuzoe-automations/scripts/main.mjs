@@ -6,6 +6,7 @@ import {exposeNpcRulesApi, healFromNpcRule} from "./npc-rules.mjs";
 import {createAutomationToolbar} from "./automation-toolbar.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {getCampaignAutomation, prepareCampaignItemUpdate, applyCampaignAlias, registerCampaignFeatures, registerCampaignHooks} from "./campaign-features.mjs";
+import {abortVerdictSmite, prepareVerdictCritical} from "./radiant-verdict.mjs";
 import {GINEVRA_AUTOMATION, getGinevraAutomation, prepareGinevraItemUpdate, applyGinevraAlias, registerGinevra} from "./ginevra.mjs";
 import {registerGinevraChargesApi, registerGinevraChargesSocket} from "./ginevra-charges.mjs";
 import {ARCANE_WARD_AUTOMATION, prepareArcaneWardUpdate, registerArcaneWard, registerArcaneWardHooks} from "./arcane-ward.mjs";
@@ -246,6 +247,8 @@ Hooks.once("init", () => {
   registerRuneKnightSettings();
 });
 Hooks.once("setup", registerSpellTerrainType);
+Hooks.on("dnd5e.preRollAttackV2", prepareVerdictCritical);
+Hooks.on("midi-qol.preAbort", abortVerdictSmite);
 Hooks.once("socketlib.ready", registerGinevraChargesSocket);
 
 function timedEffectDuration(seconds, expiry = "turnStart") {

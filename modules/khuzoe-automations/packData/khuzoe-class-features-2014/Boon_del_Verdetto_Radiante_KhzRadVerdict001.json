@@ -1,0 +1,239 @@
+{
+  "_id": "KhzRadVerdict001",
+  "_key": "!items!KhzRadVerdict001",
+  "name": "Boon del Verdetto Radiante",
+  "type": "feat",
+  "img": "icons/magic/holy/projectiles-blades-salvo-yellow.webp",
+  "system": {
+    "identifier": "boon-del-verdetto-radiante",
+    "source": {
+      "rules": "2014",
+      "custom": "Mago Folle"
+    },
+    "description": {
+      "value": "<p><strong>Sfruttare i punti deboli.</strong> La soglia di critico dei tuoi attacchi si riduce di 1.</p><p><strong>Empowered Smite.</strong> Il massimo di Divine Smite sale a 7d8, oppure 8d8 contro i non morti.</p><p><strong>Taglio nella trama.</strong> Quando spendi uno slot di 4° livello o superiore per Divine Smite, il bersaglio effettua un tiro salvezza di Costituzione con CD 8 + il tuo bonus di competenza + il tuo modificatore di Carisma. Se fallisce, perde 1d4 slot ancora disponibili, partendo dal livello più basso.</p><p>Dopo un colpo in mischia con un’arma, scegli lo slot nella proposta di Divine Smite. Per tirare separatamente, seleziona il bersaglio e usa Divine Smite dal Boon. Scegli lo slot e indica se il colpo era critico. Puoi usare anche Magia del Patto.</p>",
+      "chat": ""
+    },
+    "type": {
+      "value": "supernaturalGift",
+      "subtype": "epicBoon"
+    },
+    "activities": {
+      "KhzVerdictUse001": {
+        "_id": "KhzVerdictUse001",
+        "type": "utility",
+        "name": "Divine Smite",
+        "activation": {
+          "type": "special",
+          "value": null,
+          "override": true
+        },
+        "consumption": {
+          "targets": [],
+          "scaling": {
+            "allowed": false
+          },
+          "spellSlot": false
+        },
+        "duration": {
+          "units": "inst",
+          "concentration": false,
+          "override": true
+        },
+        "effects": [],
+        "target": {
+          "override": true,
+          "prompt": false,
+          "affects": {
+            "type": "creature",
+            "count": "1"
+          },
+          "template": {
+            "units": "ft"
+          }
+        },
+        "range": {
+          "units": "any",
+          "override": true
+        },
+        "roll": {
+          "formula": "",
+          "prompt": false,
+          "visible": false
+        },
+        "midiProperties": {
+          "confirmTargets": "never"
+        },
+        "uses": {
+          "max": "",
+          "spent": 0,
+          "recovery": []
+        }
+      },
+      "KhzVerdictPact01": {
+        "_id": "KhzVerdictPact01",
+        "type": "utility",
+        "name": "Divine Smite (slot del Patto)",
+        "activation": {
+          "type": "special",
+          "value": null,
+          "override": true
+        },
+        "consumption": {
+          "targets": [],
+          "scaling": {
+            "allowed": false
+          },
+          "spellSlot": false
+        },
+        "duration": {
+          "units": "inst",
+          "concentration": false,
+          "override": true
+        },
+        "effects": [],
+        "target": {
+          "override": true,
+          "prompt": false,
+          "affects": {
+            "type": "creature",
+            "count": "1"
+          },
+          "template": {
+            "units": "ft"
+          }
+        },
+        "range": {
+          "units": "any",
+          "override": true
+        },
+        "roll": {
+          "formula": "",
+          "prompt": false,
+          "visible": false
+        },
+        "midiProperties": {
+          "confirmTargets": "never"
+        },
+        "uses": {
+          "max": "",
+          "spent": 0,
+          "recovery": []
+        }
+      },
+      "KhzVerdictDmg001": {
+        "_id": "KhzVerdictDmg001",
+        "type": "damage",
+        "name": "Divine Smite · danni radianti",
+        "activation": {
+          "type": "special",
+          "value": null,
+          "override": true
+        },
+        "consumption": {
+          "targets": [],
+          "scaling": {
+            "allowed": false
+          },
+          "spellSlot": false
+        },
+        "duration": {
+          "units": "inst",
+          "concentration": false,
+          "override": true
+        },
+        "effects": [],
+        "target": {
+          "override": true,
+          "prompt": false,
+          "affects": {
+            "type": "creature",
+            "count": "1"
+          },
+          "template": {
+            "units": "ft"
+          }
+        },
+        "range": {
+          "units": "any",
+          "override": true
+        },
+        "midiProperties": {
+          "confirmTargets": "never",
+          "automationOnly": true,
+          "magicDamage": true,
+          "magicEffect": true
+        },
+        "uses": {
+          "max": "",
+          "spent": 0,
+          "recovery": []
+        },
+        "damage": {
+          "critical": {
+            "allow": false
+          },
+          "parts": [
+            {
+              "custom": {
+                "enabled": true,
+                "formula": "2d8"
+              },
+              "types": [
+                "radiant"
+              ]
+            }
+          ]
+        },
+        "flags": {
+          "cat": {
+            "hidden": true
+          }
+        }
+      }
+    },
+    "uses": {
+      "max": "",
+      "spent": 0,
+      "recovery": []
+    },
+    "properties": [],
+    "requirements": ""
+  },
+  "effects": [],
+  "folder": null,
+  "sort": 0,
+  "ownership": {
+    "default": 0
+  },
+  "flags": {
+    "cat": {
+      "automation": {
+        "source": "khuzoe-automations",
+        "version": "0.28.24"
+      },
+      "macros": {
+        "roll": [
+          {
+            "source": "khuzoe-automations",
+            "rules": "2014",
+            "identifier": "boon-del-verdetto-radiante"
+          }
+        ]
+      }
+    },
+    "khuzoe-automations": {
+      "campaignFeature": "verdict"
+    },
+    "midi-qol": {
+      "forceCEOff": true
+    },
+    "dnd5e": {
+      "riders": {
+        "activity": [
+          "KhzVerdictDmg001"
+        ]
+      }
+    }
+  }
+}

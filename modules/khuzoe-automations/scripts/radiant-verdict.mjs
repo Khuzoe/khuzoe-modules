@@ -1,0 +1,134 @@
+import {runSyntheticActivityData} from "./activity-compat.mjs";
+import {drainVerdictSlots, refundResources, reserveResources, spellPools} from "./resource-transactions.mjs";
+import {rollTargetSavingThrow} from "./target-saves.mjs";
+
+export const VERDICT_ID = "boon-del-verdetto-radiante";
+export const VERDICT_VERSION = "0.28.24";
+export const VERDICT_ACTIVITIES = Object.freeze({use: "KhzVerdictUse001", pact: "KhzVerdictPact01", damage: "KhzVerdictDmg001"});
+const pendingSmites = new WeakMap();
+const manualSmites = new WeakSet();
+const adjustedRolls = new WeakSet();
+
+function activeBoon(actor) {
+  return Array.from(actor?.items?.values?.() ?? actor?.items ?? []).find(item =>
+    item.type === "feat" && item.system?.identifier === VERDICT_ID && item.flags?.cat?.automation?.source === "khuzoe-automations"
+    && !item.disabled && !item.isSuppressed);
+}
+
+export function prepareVerdictCritical(config) {
+  const activity = config?.subject;
+  if (!activeBoon(activity?.actor ?? activity?.item?.actor)) return;
+  for (const roll of config.rolls ?? []) {
+    const options = roll.options ??= {};
+    if (adjustedRolls.has(options)) continue;
+    adjustedRolls.add(options);
+    const threshold = Number(options.criticalSuccess ?? activity.criticalThreshold ?? 20);
+    options.criticalSuccess = Math.max(2, (Number.isFinite(threshold) ? threshold : 20) - 1);
+  }
+}
+
+function smiteDice(level, type, empowered) {
+  const bonus = Number(type === "undead" || type === "fiend");
+  const maximum = empowered ? 7 + Number(type === "undead") : 5 + bonus;
+  return Math.min(level + 1 + bonus, maximum);
+}
+
+async function payForSmite(actor, target, selection, boon, dealDamage) {
+  const pool = spellPools(actor).find(option => option.key === String(selection));
+  const receipt = pool && await reserveResources(actor, {
+    slot: pool.key, verdictTargetUuid: boon && pool.level >= 4 ? target.actor.uuid : undefined
+  });
+  if (!receipt) {
+    ui.notifications.warn("Divine Smite · Lo slot scelto è esaurito.");
+    return null;
+  }
+  try {
+    const type = cat.utils.actorUtils.typeOrRace(target.actor);
+    const applied = await dealDamage(`${smiteDice(pool.level, type, Boolean(boon))}d8`);
+    if (applied) return {actor, target, level: pool.level, receipt, boon};
+  } catch (error) {
+    await refundResources(receipt);
+    throw error;
+  }
+  await refundResources(receipt);
+  return null;
+}
+
+async function cutTheWeave({actor, target, level, receipt, boon}) {
+  if (level < 4) return;
+  const dc = 8 + Number(actor.system.attributes.prof) + Number(actor.system.abilities.cha.mod);
+  const save = await rollTargetSavingThrow(target, "con", dc, {isMagicSave: true, saveItemUuid: boon.uuid});
+  if (!save || save.success) return;
+  const roll = await new Roll("1d4").evaluate();
+  const lost = await drainVerdictSlots(target.actor, roll.total, receipt);
+  if (!lost) throw new Error("Taglio nella trama · Impossibile aggiornare gli slot del bersaglio.");
+  const details = lost.map(pool => `${pool.count} di ${pool.level}°${pool.pact ? " del Patto" : ""}`);
+  const flavor = details.length ? `Taglio nella trama · Slot persi: ${details.join(", ")}` : "Taglio nella trama · Nessuno slot disponibile";
+  await roll.toMessage({speaker: ChatMessage.getSpeaker({actor: target.actor, token: target}), flavor});
+}
+
+export async function addDivineSmiteDamage(workflow, actor, target, selection) {
+  const boon = activeBoon(actor);
+  const paid = await payForSmite(actor, target, selection, boon, async formula => {
+    await cat.utils.workflowUtils.bonusDamage(workflow, formula, {damageType: "radiant"});
+    return true;
+  });
+  if (!paid || !boon) return;
+  if (workflow.aborted) await refundResources(paid.receipt);
+  else pendingSmites.set(workflow, paid);
+}
+
+export async function finishVerdictSmite({workflow}) {
+  const paid = pendingSmites.get(workflow);
+  if (!paid) return;
+  pendingSmites.delete(workflow);
+  if (workflow.aborted) await refundResources(paid.receipt);
+  else await cutTheWeave(paid);
+}
+
+export async function abortVerdictSmite(workflow) {
+  const paid = pendingSmites.get(workflow);
+  if (!paid) return;
+  pendingSmites.delete(workflow);
+  await refundResources(paid.receipt);
+}
+
+async function chooseManualSmite(pools) {
+  const options = pools.map(pool => `<option value="${pool.key}">${pool.level}° livello${pool.key === "pact" ? " · Patto" : ""} (${pool.available})</option>`).join("");
+  return foundry.applications.api.DialogV2.wait({
+    window: {title: "Divine Smite"},
+    content: `<label class="form-group"><span>Slot da spendere</span><select name="slot">${options}</select></label>
+      <label class="form-group"><span>Il colpo era critico</span><input type="checkbox" name="critical"></label>`,
+    buttons: [
+      {action: "smite", label: "Usa Divine Smite", default: true, callback: (_event, button) => ({
+        slot: button.form.elements.slot.value, critical: button.form.elements.critical.checked
+      })},
+      {action: "cancel", label: "Annulla", callback: () => false}
+    ],
+    rejectClose: false
+  });
+}
+
+export async function useManualVerdictSmite({workflow, document: item}) {
+  const id = workflow?.activity?.id;
+  if (!item?.actor || ![VERDICT_ACTIVITIES.use, VERDICT_ACTIVITIES.pact].includes(id)
+    || workflow.aborted || manualSmites.has(workflow)) return;
+  manualSmites.add(workflow);
+  const targets = Array.from(workflow.targets ?? [], token => token.document ?? token);
+  if (targets.length !== 1 || !targets[0].actor) return ui.notifications.warn("Divine Smite · Seleziona un bersaglio.");
+  const pools = spellPools(item.actor).filter(pool => id !== VERDICT_ACTIVITIES.pact || pool.key === "pact");
+  if (!pools.length) return ui.notifications.warn("Divine Smite · Nessuno slot disponibile.");
+  const choice = await chooseManualSmite(pools);
+  if (!choice || !pools.some(pool => pool.key === choice.slot)) return;
+  const [target] = targets;
+  const activity = item.system.activities.get(VERDICT_ACTIVITIES.damage);
+  const paid = await payForSmite(item.actor, target, choice.slot, item, async formula => {
+    const data = activity.toObject();
+    data.damage.parts[0].custom.formula = choice.critical ? cat.utils.rollUtils.getCriticalFormula(formula, activity) : formula;
+    const result = await runSyntheticActivityData(data, item, [target], {
+      userId: game.user.id, options: {workflowOptions: {khuzoeManualTarget: true}}
+    });
+    return Boolean(result && !result.aborted && (result.damageRoll || result.damageRolls?.length));
+  });
+  if (paid) await cutTheWeave(paid);
+}

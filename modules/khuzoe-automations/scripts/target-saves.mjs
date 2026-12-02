@@ -22,7 +22,7 @@ function saveOwner(actor) {
  * Never reroll locally after a remote cancellation or error: a roll may already
  * have completed on that client, and retrying would grant an extra save.
  */
-export async function rollTargetSavingThrow(target, ability, dc) {
+export async function rollTargetSavingThrow(target, ability, dc, {isMagicSave = false, saveItemUuid = ""} = {}) {
   const actor = (target?.document ?? target)?.actor;
   if (!actor) return null;
   const owner = saveOwner(actor);
@@ -31,7 +31,7 @@ export async function rollTargetSavingThrow(target, ability, dc) {
     if (!owner) throw new Error("Nessun proprietario o GM disponibile per il tiro salvezza.");
     if (owner.id === game.user.id) {
       rolls = await actor.rollSavingThrow(
-        {ability, midiOptions: {target: dc}},
+        {ability, midiOptions: {target: dc, ...(isMagicSave ? {isMagicSave, saveItemUuid} : {})}},
         {configure: true, target: dc},
         {create: true}
       );
@@ -41,8 +41,8 @@ export async function rollTargetSavingThrow(target, ability, dc) {
       rolls = await socket.executeAsUser("rollAbilityV2", owner.id, {
         saveDetails: {
           actorUuid: actor.uuid, rollType: "save", rollAbilities: [ability],
-          rollSkills: [], rollTools: [], rollDC: dc, isMagicSave: false,
-          isFriendly: false, saveItemUuid: "", workflowOptions: {},
+          rollSkills: [], rollTools: [], rollDC: dc, isMagicSave,
+          isFriendly: false, saveItemUuid, workflowOptions: {},
           workflowId: "", itemCardUuid: "", itemId: ""
         },
         displayOptions: {fastForward: false, chatMessage: true, showTargetDC: true}

@@ -1,8 +1,16 @@
 # Khuzoe Automations
 
-Versione **0.28.23** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
+Versione **0.28.24** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
 
 Automazioni D&D 5e per Foundry VTT v14 basate su Coven's Automation Toolkit, Midi-QOL e DAE.
+
+## Boon del Verdetto Radiante nella 0.28.24
+
+Dalla scheda di Sir Elric Cavalcavento usa la bacchetta Khuzoe per aggiornare il talento esistente. La soglia di critico si abbassa di uno per ogni tiro per colpire, anche quando l’arma ha già una soglia migliorata.
+
+Dopo un colpo in mischia con un’arma, scegli lo slot nella proposta **Divine Smite**. Per un tiro separato, seleziona il bersaglio, apri **Divine Smite** dal Boon e indica lo slot e se il colpo era critico. Entrambi i percorsi spendono uno slot disponibile, anche del Patto. Il danno radiante arriva a 7d8, o 8d8 contro i non morti, prima del critico. Gli immondi ricevono il d8 aggiuntivo della Punizione fino al limite di 7d8.
+
+Con uno slot di 4° livello o superiore **Taglio nella trama** chiede al bersaglio un TS di Costituzione con CD 8 + competenza + modificatore di Carisma di Elric. Se fallisce, perde 1d4 slot a partire dal livello disponibile più basso. Gli slot del Patto partecipano al loro livello effettivo. A parità di livello il modulo consuma prima quelli ordinari. Il risultato in chat mostra quanti slot il bersaglio ha effettivamente perso. [Scheda di Sir Elric](https://khuzoe.github.io/sigillo-del-male/pages/characters/character.html?id=sir-elric&type=player&campaign=mago-folle)
 
 ## Piazzamento delle evocazioni nella 0.28.23
 
