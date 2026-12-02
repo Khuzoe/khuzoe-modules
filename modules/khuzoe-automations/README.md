@@ -1,8 +1,18 @@
 # Khuzoe Automations
 
-Versione **0.28.21** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
+Versione **0.28.23** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
 
 Automazioni D&D 5e per Foundry VTT v14 basate su Coven's Automation Toolkit, Midi-QOL e DAE.
+
+## Piazzamento delle evocazioni nella 0.28.23
+
+Ogni clic lascia sulla mappa un’anteprima numerata, visibile al giocatore che sta piazzando. Puoi usarla come riferimento per il punto successivo. Dopo l’ultimo clic le evocazioni vengono preparate fino a quattro per volta e ogni token prende il posto della sua anteprima. Annullando durante la scelta recuperi la mappa libera e conservi tutte le risorse.
+
+Le quattro modalità di T.R.O.I.A. occupano **0,5 × 0,5 caselle**. Al primo accesso del GM la stessa misura viene applicata alle torrette delle versioni precedenti, mantenendole centrate sul punto che occupavano.
+
+## Iniziativa di Conjure Woodland Beings nella 0.28.22
+
+Quando le fate entrano in un combattimento, Foundry tira una volta l’iniziativa usando la prima creatura del lancio presente in scena. Il tiro appare in chat e tutte le creature di quel lancio agiscono allo stesso valore per l’intero combattimento. Se ritiri l’iniziativa di una di loro dal tracker, il nuovo risultato vale per il gruppo. Ogni altro lancio e ogni nuovo combattimento hanno un tiro proprio.
 
 ## Tiro per colpire di T.R.O.I.A. nella 0.28.21
 

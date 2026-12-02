@@ -2,13 +2,24 @@ import {isCombatExecutor} from "./combat-events.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {ACTIONS, MODULE, SUMMONS, summonDefinition, summonState, values} from "./summon-profiles.mjs";
 import {configureSummon, planSummon, summonDialog} from "./summon-dialog.mjs";
-import {concentrationEnded, dismiss, groupInitiative, sendSummon, setupSummonSocket, summonsOf, summonToken} from "./summon-service.mjs";
+import {concentrationEnded, dismiss, groupInitiative, resizeExistingCannons, sendSummon, setupSummonSocket, summonsOf, summonToken, woodlandTokens} from "./summon-service.mjs";
 import {controlSummon, manageSummons} from "./summon-commands.mjs";
+import {SummonPlacementPreview} from "./summon-placement.mjs";
 import {linkedBallistaAttackData} from "./summon-models.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 
 const warn = e => { console.error("Khuzoe Automations | Evocazione", e); ui.notifications.warn(e.message ?? String(e)); };
 const running = new Set();
+async function placeFromSheet(item, def, requestId) {
+  const preview = new SummonPlacementPreview(canvas.scene, item.uuid, requestId);
+  try {
+    const plan = await planSummon(item, def, summonsOf(item.actor, def.key).length, preview);
+    if (!plan) return;
+    const created = await sendSummon(item, "cast", {plan, requestId});
+    if (created?.length) preview.finish();
+    return created;
+  } finally { if (!preview.finished) preview.clear(); }
+}
 async function use(item, def, action) {
   const key = item.uuid + "/" + action;
   if (running.has(key)) return;
@@ -16,10 +27,8 @@ async function use(item, def, action) {
   try {
     if (action === "config") return await configureSummon(item, def);
     if (action === "command") return await manageSummons(item, def);
-    const plan = await planSummon(item, def, summonsOf(item.actor, def.key).length);
-    if (!plan) return;
     const requestId = foundry.utils.randomID();
-    const created = await sendSummon(item, "cast", {plan, requestId});
+    const created = await placeFromSheet(item, def, requestId);
     if (created?.length) {
       ui.notifications.info(`${item.name} · ${created.length === 1 ? "token piazzato" : created.length + " token piazzati"}.`);
       if (def.key === "hand") await manageSummons(item, def, {readyHand: created[0], castRequest: requestId});
@@ -77,15 +86,16 @@ async function finishSummonDamage(w) {
   }
 }
 async function finishCombatUpdate(combat) {
-  if (!combat?.started || !isCombatExecutor()) return;
+  if (!combat || !isCombatExecutor()) return;
+  const batches = new Set(woodlandTokens(combat).map(t => summonState(t.actor).batch));
+  for (const batch of batches) await groupInitiative(combat, batch);
+  if (!combat.started) return;
   const restore = values(combat.combatants).flatMap(c => {
     const tie = c.flags?.[MODULE]?.extraTie;
     return tie && tie.round < combat.round ? [{_id: c.id, ...(c.initiative === tie.temporary ? {initiative: tie.original} : {}),
       [`flags.${MODULE}.-=extraTie`]: null}] : [];
   });
   if (restore.length) await combat.updateEmbeddedDocuments("Combatant", restore);
-  const batches = new Set(values(combat.scene?.tokens).map(t => summonState(t.actor)).filter(s => s?.key === "woodland").map(s => s.batch));
-  for (const batch of batches) await groupInitiative(combat,batch);
   const expired = values(combat.combatants).filter(c => c.flags?.[MODULE]?.extraRound != null && c.flags[MODULE].extraRound < combat.round);
   if (expired.length) await combat.deleteEmbeddedDocuments("Combatant", expired.map(c => c.id));
 }
@@ -105,6 +115,9 @@ async function offerNythera(actor) {
 export function registerSummonHooks() {
   setupSummonSocket(controlSummon);
   globalThis.libWrapper?.register(MODULE, "CONFIG.DND5E.activityTypes.attack.documentClass.prototype.getAttackData", linkedBallistaAttackData, "MIXED");
+  Hooks.on("dnd5e.preConfigureInitiative", (actor, config) => {
+    if (summonState(actor)?.key === "woodland") delete config.options.fixed;
+  });
   Hooks.on("dnd5e.preUseActivity", interceptSummon);
   Hooks.on("midi-qol.preTargetingV2", data => interceptSummon(data?.workflow?.activity, data?.usage));
   Hooks.on("renderApplicationV2", (app, html) => {
@@ -138,7 +151,13 @@ export function registerSummonHooks() {
   });
   Hooks.on("combatStart", combat => { void finishCombatUpdate(combat).catch(warn); });
   Hooks.on("updateCombat", (combat,c) => { if ("turn" in c || "round" in c) void finishCombatUpdate(combat).catch(warn); });
-  Hooks.on("createCombatant", c => { if (!summonState(c.actor)) void finishCombatUpdate(c.parent).catch(warn); });
+  Hooks.on("createCombatant", c => {
+    const state = summonState(c.actor);
+    if (!state) void finishCombatUpdate(c.parent).catch(warn);
+    else if (state.key === "woodland" && c.flags?.[MODULE]?.extraRound == null && c._source.group !== state.batch && isCombatExecutor()) {
+      void groupInitiative(c.parent, state.batch).catch(warn);
+    }
+  });
   Hooks.on("deleteToken", (t, options) => {
     if (options?.cat?.summonRemove || !isCombatExecutor()) return;
     const actor = game.actors.get(t.actorId);
@@ -153,5 +172,7 @@ export function registerSummonHooks() {
   };
   Hooks.on("updateWorldTime", expire);
   expire();
+  if (isCombatExecutor()) void resizeExistingCannons().catch(warn);
+  for (const combat of values(game.combats)) if (combat.started || combat.active) void finishCombatUpdate(combat).catch(warn);
 }
 export function registerSummonAutomations(api) { return SUMMONS.map(d => api.registerAutomation(d)); }

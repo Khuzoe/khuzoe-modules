@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
+import {existsSync} from "node:fs";
 import {readFile, mkdtemp, rm} from "node:fs/promises";
 import {createServer} from "node:http";
 import {tmpdir} from "node:os";
@@ -9,8 +10,10 @@ import path from "node:path";
 async function exercise() {
   const check = (v, message) => { if (!v) throw Error(message); };
   try {
-    const {configureSummon} = await import("/scripts/summon-dialog.mjs");
-    const {MODULE} = await import("/scripts/summon-profiles.mjs");
+    const {configureSummon, planSummon} = await import("/scripts/summon-dialog.mjs");
+    const {ACTIONS, MODULE} = await import("/scripts/summon-profiles.mjs");
+    const {SummonPlacementPreview} = await import("/scripts/summon-placement.mjs");
+    const {interceptSummon} = await import("/scripts/campaign-summons.mjs");
     const a = {name:"Driade",uuid:"Actor.dryad",documentName:"Actor",visible:true};
     const b = {name:"Spirito",uuid:"Compendium.fey.test.Actor.spirit",documentName:"Actor",visible:true};
     const t = {uuid:"Scene.cast.Token.flame",documentName:"Token",texture:{src:"tokens/fire.webm"}};
@@ -74,13 +77,89 @@ async function exercise() {
     };
     await configureSummon(item,{key:"cannon"});
     check(item.flags[MODULE].summonConfig.images.flame===t.texture.src && item.flags[MODULE].summonConfig.images.ballista==="tokens/ballista.webp","Immagini distinte");
+    const scene = {id:"map", grid:{size:100, sizeX:100, sizeY:100}};
+    Object.assign(canvas,{scene, controls:new PIXI.Container(), stage:{pivot:{x:0,y:0}}, dimensions:{distance:5}});
+    const events = new Map();
+    window.Hooks = {
+      on(name, fn) { if (!events.has(name)) events.set(name,new Set()); events.get(name).add(fn); return fn; },
+      off(name, fn) { events.get(name)?.delete(fn); },
+      callAll(name, ...args) { for (const fn of events.get(name) ?? []) fn(...args); }
+    };
+    const images = [];
+    foundry.canvas = {loadTexture: async src => { images.push(src); return PIXI.Texture.WHITE; }};
+    foundry.utils = {randomID: () => "preview-test"};
+    const owner = {uuid:"Actor.caster", isOwner:true, system:{spells:{}}, items:new Map(), getActiveTokens:()=>[]};
+    for (const name of ["Fortified Position","Sistema Elettrico Ridondante"]) owner.items.set(name,{name});
+    Object.assign(item,{id:"cannon", type:"feat", actor:owner, name:"T.R.O.I.A.", system:{identifier:"create-eldritch-cannon", uses:{spent:0,max:"2"}}});
+    item.flags.cat = {automation:{source:MODULE}}; owner.items.set(item.id,item); game.actors = new Map([[owner.uuid,owner]]);
+    interact = async el => {
+      el.querySelector('[name="mode"]').value = "ballista";
+      el.querySelector('[name="second"]').value = "flame";
+      return "ok";
+    };
+    let points;
+    window.cat = {utils:{crosshairUtils:{aimCrosshair: async options => {
+      check(options.crosshairsConfig.size===1.25 && options.crosshairsConfig.resolution===4 && options.crosshairsConfig.shape==="rect","Mirino da mezza casella");
+      return points.shift()();
+    }}}};
+    const firstPoint = () => ({x:125,y:175});
+    function checkFirstMarker() {
+      const marker=canvas.controls.children[0], outline=marker.children[0].geometry.graphicsData[0].shape;
+      check(canvas.controls.children.length===1 && marker.x===100 && marker.y===150,"Prima torretta visibile durante il secondo mirino");
+      check(outline.width===50 && outline.height===50 && marker.eventMode==="none","Sagoma fisica da 50 px su griglia da 100 px");
+      check(marker.children.some(c=>c instanceof PIXI.Text && c.text==="1"),"Numero di piazzamento");
+    }
+    points = [firstPoint, () => { checkFirstMarker(); return {x:275,y:325}; }];
+    const previews = new SummonPlacementPreview(scene,item.uuid,"cast-a");
+    const plan = await planSummon(item,{key:"cannon"},0,previews);
+    check(plan.placements.length===2 && canvas.controls.children.length===2 && images[0]==="tokens/ballista.webp","Entrambe le immagini al posto scelto");
+    check(canvas.controls.children[1].children.some(c=>c instanceof PIXI.Sprite && !(c instanceof PIXI.Text)),"Illustrazione della torretta");
+    const drawn = (index, request) => Hooks.callAll("drawToken",{document:{parent:scene},actor:{flags:{[MODULE]:{campaignSummon:{item:item.uuid,placement:{index,request}}}}}});
+    drawn(0,"another-cast");
+    check(canvas.controls.children.length===2,"Indipendenza tra lanci");
+    drawn(1,"cast-a");
+    previews.finish();
+    checkFirstMarker();
+    drawn(0,"cast-a");
+    check(!canvas.controls.children.length && !events.get("drawToken").size,"Sostituzione individuale anche dopo la risposta del GM");
+
+    let cancelled = false;
+    points = [firstPoint, () => { checkFirstMarker(); cancelled=true; return {cancelled:true}; }];
+    interceptSummon({id:ACTIONS.cast,item},{});
+    for (let i=0;i<30 && (!cancelled || canvas.controls.children.length);i++) await new Promise(resolve=>setTimeout(resolve,5));
+    check(cancelled && !canvas.controls.children.length && !events.get("drawToken").size && item.system.uses.spent===0,"Annullamento dalla scheda senza token o risorse spese");
+    const reply = Promise.withResolvers(), warnings = [];
+    let sent = false;
+    game.user = {id:"player",isGM:false};
+    game.users = new Map(); game.users.activeGM = {id:"gm",isGM:true};
+    ui.notifications.warn = message => warnings.push(message);
+    window.socketlib = {registerModule: () => ({register() {}, executeAsUser: () => {sent=true; return reply.promise;}})};
+    points = [firstPoint,()=>({x:275,y:325})];
+    interceptSummon({id:ACTIONS.cast,item},{});
+    for (let i=0;i<30 && !sent;i++) await new Promise(resolve=>setTimeout(resolve,5));
+    check(sent && canvas.controls.children.length===2,"Anteprime durante l’attesa del GM");
+    reply.resolve({error:"Usi esauriti"});
+    for (let i=0;i<30 && !warnings.length;i++) await new Promise(resolve=>setTimeout(resolve,5));
+    check(warnings.includes("Usi esauriti") && !canvas.controls.children.length && !events.get("drawToken").size,"Pulizia dopo il rifiuto della risorsa");
+    let load;
+    foundry.canvas.loadTexture=()=>new Promise(resolve=>{load=resolve;});
+    const pending = new SummonPlacementPreview(scene,item.uuid,"cast-b");
+    pending.add(0,firstPoint(),"slow.webp",{width:2,height:1});
+    const marker=canvas.controls.children[0];
+    check(marker.x===25 && marker.y===125,"Anteprima rettangolare centrata");
+    Hooks.callAll("canvasTearDown");
+    load(PIXI.Texture.WHITE); await Promise.resolve();
+    check(marker.destroyed && !canvas.controls.children.length && !events.get("canvasTearDown").size,"Cambio scena durante il caricamento");
     document.documentElement.dataset.result="passed";
   } catch(e) { document.documentElement.dataset.result="failed"; document.body.append(e.stack); }
 }
 
+const pixi = ["../../../../","../../../../../"].map(base => new URL(base+"App/resources/app/node_modules/pixi.js/dist/pixi.min.js",import.meta.url)).find(existsSync);
+assert.ok(pixi,"Serve PixiJS dell'installazione di Foundry.");
 const server = createServer(async (req,res) => {
   const url = new URL(req.url,"http://127.0.0.1").pathname;
-  if (url === "/") { res.setHeader("Content-Type","text/html; charset=utf-8"); res.end(`<!doctype html><body><script type="module">(${exercise})()</script></body>`); return; }
+  if (url === "/") { res.setHeader("Content-Type","text/html; charset=utf-8"); res.end(`<!doctype html><body><script src="/pixi.js"></script><script type="module">(${exercise})()</script></body>`); return; }
+  if (url === "/pixi.js") { res.setHeader("Content-Type","text/javascript"); res.end(await readFile(pixi)); return; }
   if (!/^\/scripts\/[a-z\d-]+\.mjs$/.test(url)) {res.writeHead(404).end();return;}
   try { const file=await readFile(new URL(".."+url,import.meta.url)); res.setHeader("Content-Type","text/javascript");res.end(file); }
   catch {res.writeHead(404).end();}
@@ -97,7 +176,7 @@ try {
   try {
     const exit=await new Promise((resolve,reject)=>{browser.on("error",reject);browser.on("exit",resolve);});
     assert.equal(exit,0,log.slice(-900));assert.match(html,/<html[^>]+data-result="passed"/,html.slice(-1300));
-    console.log("Interfaccia evocazioni: selezione dal mondo, trascinamento da compendio, temperamenti, annullamento e immagini per variante verificati in Edge.");
+    console.log("Interfaccia evocazioni: associazioni, immagini, anteprime PixiJS durante il secondo piazzamento, annullamento e cambio scena verificati in Edge.");
   } finally {clearTimeout(timeout);}
 } finally {
   await new Promise(resolve=>server.close(resolve));

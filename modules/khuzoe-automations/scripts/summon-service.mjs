@@ -1,7 +1,8 @@
 import {withDocumentLock} from "./operation-locks.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
-import {ACTIONS, MODULE, PROP_UUID, associations, cannonFreeMax, cannonLimit, cannonModes, cannonPool, isProp, moods, spellPools, summonDefinition, summonState, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
+import {ACTIONS, CANNON_SIZE, MODULE, PROP_UUID, associations, cannonFreeMax, cannonLimit, cannonModes, cannonPool, isProp, moods, spellPools, summonDefinition, summonState, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
 import {summonOptions} from "./summon-models.mjs";
+import {tokenFootprint} from "./summon-placement.mjs";
 
 export const manager = () => globalThis.cat?.lib?.constants?.summons;
 export const summonsOf = (actor, key) => values(game.actors).filter(a => {
@@ -18,6 +19,28 @@ export function actorTurn(actor) {
 }
 export function summonToken(actor, scene = canvas.scene) {
   return values(scene?.tokens).find(t => t.actorId === actor.id || t.actor?.uuid === actor.uuid);
+}
+export async function resizeExistingCannons() {
+  const cannons = values(game.actors).filter(a => {
+    const state = summonState(a);
+    return state?.key === "cannon" && state.tokenSize !== CANNON_SIZE;
+  });
+  if (!cannons.length) return;
+  const ids = new Set(cannons.map(a => a.id));
+  const size = {width: CANNON_SIZE, height: CANNON_SIZE};
+  for (const scene of values(game.scenes)) {
+    const updates = values(scene.tokens)
+      .filter(t => ids.has(t.actorId) && (t.width !== size.width || t.height !== size.height))
+      .map(t => {
+        const center = t.getCenterPoint();
+        const offset = t.getCenterPoint({...size, x: 0, y: 0});
+        return {_id: t.id, ...size, x: Math.round(center.x - offset.x), y: Math.round(center.y - offset.y)};
+      });
+    if (updates.length) await scene.updateEmbeddedDocuments("Token", updates, {animate: false});
+  }
+  // Mark the actor after resizing its scene tokens so an interrupted migration can retry.
+  await CONFIG.Actor.documentClass.updateDocuments(cannons.map(a => ({_id: a.id,
+    "prototypeToken.width": size.width, "prototypeToken.height": size.height, [`flags.${MODULE}.campaignSummon.tokenSize`]: CANNON_SIZE})));
 }
 export async function markCasterAction(owner) {
   if (game.combat?.started && game.combat.combatant?.actor?.uuid === owner.uuid) {
@@ -41,6 +64,11 @@ export async function dismiss(actor, {endConcentration = true} = {}) {
   await withDocumentLock(actor, "remove-summon", async () => {
     if (game.actors.has(actor.id)) await removeSummon(actor);
   });
+  if (state.key === "woodland" && !values(game.actors).some(a => summonState(a)?.batch === state.batch)) {
+    for (const combat of values(game.combats)) if (combat.groups.get(state.batch)) {
+      await withDocumentLock(combat, "woodland-" + state.batch, () => combat.groups.get(state.batch)?.delete());
+    }
+  }
   if (endConcentration && !state.hostile && ["fey", "spirit", "woodland"].includes(state.key)) {
     const owner = await fromUuid(state.owner);
     if (!owner || summonsOf(owner).some(a => summonState(a).batch === state.batch)) return;
@@ -65,21 +93,56 @@ async function pay(item, def, plan) {
   return reserveResources(owner, {slot: plan.payment});
 }
 
+export function woodlandTokens(combat) {
+  const scenes = combat.scene ? [combat.scene] : [...new Set(values(combat.combatants).map(c => c.token?.parent).filter(Boolean))];
+  return scenes.flatMap(s => values(s.tokens)).filter(t => summonState(t.actor)?.key === "woodland");
+}
+
+// Older versions stored the result on each combatant. Keep an ongoing encounter's
+// common score unless it matches the passive initiative used by that world.
+function previousWoodlandInitiative(combat, tokens, byToken) {
+  const score = byToken.get(tokens[0].uuid)?.initiative;
+  if (!combat.started || !Number.isFinite(score) || !tokens.every(t => byToken.get(t.uuid)?.initiative === score)) return null;
+  const actor = tokens[0].actor;
+  const mode = game.settings.get("dnd5e", "initiativeScore");
+  const passive = mode === "all" || (mode === "npcs" && actor.system.isNPC);
+  return passive && score === actor.system.attributes.init?.score ? null : score;
+}
+
 export async function groupInitiative(combat, batch) {
-  if (!combat?.started || !batch) return;
+  if (!combat || !batch) return;
   return withDocumentLock(combat, "woodland-" + batch, async () => {
-    const tokens = values(combat.scene?.tokens).filter(t => summonState(t.actor)?.batch === batch);
+    const tokens = woodlandTokens(combat).filter(t => summonState(t.actor).batch === batch)
+      .sort((a, b) => (summonState(a.actor).placement?.index ?? 0) - (summonState(b.actor).placement?.index ?? 0));
     if (!tokens.length) return;
-    const source = summonState(tokens[0].actor);
-    if (!values(combat.combatants).some(c => c.actor?.uuid === source.owner)) return;
-    const existing = values(combat.combatants).filter(c => c.flags?.[MODULE]?.extraRound == null);
-    const byToken = new Map(existing.map(c => [c.tokenId, c]));
-    const set = tokens.map(t => byToken.get(t.id)).find(c => c?.initiative != null);
-    const initiative = set?.initiative ?? (await tokens[0].actor.getInitiativeRoll().evaluate()).total;
-    const adds = tokens.filter(t => !byToken.has(t.id)).map(t => ({actorId: t.actorId, sceneId: combat.scene.id, tokenId: t.id, initiative}));
-    if (adds.length) await combat.createEmbeddedDocuments("Combatant", adds);
-    const updates = tokens.map(t => byToken.get(t.id)).filter(c => c && c.initiative !== initiative).map(c => ({_id: c.id, initiative}));
+    const owner = summonState(tokens[0].actor).owner;
+    const regular = values(combat.combatants).filter(c => c.flags?.[MODULE]?.extraRound == null);
+    const byToken = new Map(regular.map(c => [c.token?.uuid, c]));
+    if (!regular.some(c => c.actor?.uuid === owner) && !tokens.some(t => byToken.has(t.uuid))) return;
+
+    // Foundry stores the shared score on the group. D&D5e also routes tracker rerolls to it.
+    let group = combat.groups.get(batch);
+    if (!group) {
+      const leader = tokens[0].actor;
+      [group] = await combat.createEmbeddedDocuments("CombatantGroup", [{
+        _id: batch, name: "Conjure Woodland Beings", initiative: previousWoodlandInitiative(combat, tokens, byToken),
+        img: leader.img, ownership: leader.ownership
+      }], {keepId: true});
+    }
+    const memberData = {group: group.id, initiative: group.initiative ?? null};
+    const adds = tokens.filter(t => !byToken.has(t.uuid)).map(t => ({
+      actorId: t.actorId, sceneId: t.parent.id, tokenId: t.id, hidden: t.hidden, ...memberData
+    }));
+    const updates = tokens.map(t => byToken.get(t.uuid)).filter(c => c && c._source.group !== group.id)
+      .map(c => ({_id: c.id, ...memberData}));
     if (updates.length) await combat.updateEmbeddedDocuments("Combatant", updates);
+    if (adds.length) {
+      const created = await combat.createEmbeddedDocuments("Combatant", adds);
+      for (const c of created) byToken.set(c.token.uuid, c);
+    }
+    if (group.initiative == null) await combat.rollInitiative([byToken.get(tokens[0].uuid).id], {
+      messageOptions: {flavor: "Conjure Woodland Beings · Iniziativa di gruppo"}
+    });
   });
 }
 
@@ -97,48 +160,57 @@ export async function createBatch(item, def, plan, requestId, user = game.user) 
   const allowed = associations(item, key === "spirit" ? plan.mode : null).map(row => row.uuid);
   const sourceIds = isProp(key) ? [PROP_UUID] : [...new Set(places.map(p => p.uuid))];
   if (!isProp(key) && sourceIds.some(uuid => !allowed.includes(uuid))) throw Error("L’Actor scelto non è associato alla capacità.");
-  const sources = new Map();
-  for (const id of sourceIds) {
+  const sources = new Map(await Promise.all(sourceIds.map(async id => {
     const model = await fromUuid(id);
     if (model?.documentName !== "Actor" || model.isToken || model.flags?.cat?.summon) throw Error("Modello dell’evocazione non disponibile.");
     if (!isProp(key) && !user.isGM && !model.testUserPermission(user, "OBSERVER")
         && !game.settings.get(MODULE, "summonActorAssignments").some(row => row.item === item.uuid && row.actors.includes(id))) {
       throw Error("Il GM può autorizzare il modello salvando l’associazione sulla capacità.");
     }
-    sources.set(id, model);
-  }
+    return [id, model];
+  })));
   const previous = key === "nythera" ? summonsOf(owner, key) : [];
   const priorConcentration = values(owner.concentration?.effects);
   const castActivity = item.system.activities.get(ACTIONS.cast);
   const receipts = [];
   const created = [];
   let effect;
+  async function place(p, index) {
+    const source = sources.get(isProp(key) ? PROP_UUID : p.uuid);
+    const opts = summonOptions(owner, item, def, source, key === "cannon" ? {...plan, mode: p.mode} : plan, batch, level);
+    const state = opts.updates.flags[MODULE].campaignSummon;
+    state.placement = {request: requestId, index};
+    if (opts.duration) state.endsAt = time() + opts.duration;
+    if (key === "hand") Object.assign(state, {castTurn: actorTurn(owner), firstStrike: {turn: turnId(), request: requestId}});
+    const entry = await manager().createSummon(owner, source, time(), opts);
+    created[index] = entry;
+    const {center} = tokenFootprint(scene, entry.actor.prototypeToken);
+    const point = {x: Math.round(p.x - center.x), y: Math.round(p.y - center.y)};
+    if (!await manager().spawnSummon(entry, scene, point, {elevation: p.elevation})) throw Error("Piazzamento interrotto.");
+  }
   try {
     for (const payment of key === "cannon" ? places.map(p => p.payment) : [plan.payment]) {
       const receipt = await pay(item, def, {...plan, payment});
       if (!receipt) throw Error("Risorsa esaurita. Nessuna evocazione creata.");
       receipts.push(receipt);
     }
-    for (const p of places) {
-      const source = sources.get(isProp(key) ? PROP_UUID : p.uuid);
-      const opts = summonOptions(owner, item, def, source, key === "cannon" ? {...plan, mode: p.mode} : plan, batch, level);
-      if (opts.duration) opts.updates.flags[MODULE].campaignSummon.endsAt = time() + opts.duration;
-      if (key === "hand") Object.assign(opts.updates.flags[MODULE].campaignSummon, {
-        castTurn: actorTurn(owner), firstStrike: {turn: turnId(), request: requestId}
-      });
-      const entry = await manager().createSummon(owner, source, time(), opts);
-      created.push(entry);
-      const token = await entry.actor.getTokenDocument({}, {parent: scene});
-      const center = token.getCenterPoint({x: 0, y: 0});
-      const point = {x: Math.round(p.x - center.x), y: Math.round(p.y - center.y)};
-      const placed = await manager().spawnSummon(entry, scene, point, {elevation: p.elevation});
-      if (!placed) throw Error("Piazzamento interrotto.");
+    // CAT can prepare independent summons concurrently. Let every write in a wave
+    // settle before refunding a failed cast, and keep the player's selection order.
+    const concurrency = 4;
+    for (let start = 0; start < places.length; start += concurrency) {
+      const results = await Promise.allSettled(places.slice(start, start + concurrency).map((p, i) => place(p, start + i)));
+      const failed = results.find(r => r.status === "rejected");
+      if (failed) throw failed.reason;
     }
     if (def.level) {
       effect = await owner.beginConcentrating(castActivity, {duration: {value: 3600, units: "seconds"}, flags: {[MODULE]: {summonBatch: batch}}});
       if (!effect) throw Error("Impossibile iniziare la concentrazione.");
     }
-    if (key === "woodland") await groupInitiative(values(game.combats).find(c => c.scene?.id === scene.id && c.started), batch);
+    if (key === "woodland") {
+      const combats = values(game.combats).filter(c => (!c.scene || c.scene.id === scene.id)
+        && values(c.combatants).some(member => member.actor?.uuid === owner.uuid && (!member.sceneId || member.sceneId === scene.id)));
+      await groupInitiative(combats.find(c => c.active) ?? combats.find(c => c.started) ?? combats[0], batch);
+    }
   } catch (error) {
     const partial = values(game.actors).filter(a => summonState(a)?.batch === batch || created.some(entry => entry.actor === a));
     const cleanup = [...partial.reverse().map(a => () => dismiss(a, {endConcentration: false})),

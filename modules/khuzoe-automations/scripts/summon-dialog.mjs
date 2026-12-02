@@ -1,4 +1,4 @@
-import {MODULE, artwork, associations, cannonFreeMax, cannonLimit, cannonModes, cannonPool, isProp, modes, moods, propImage, remaining, settings, spellPools, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
+import {CANNON_SIZE, MODULE, artwork, associations, cannonFreeMax, cannonLimit, cannonModes, cannonPool, isProp, modes, moods, propImage, remaining, settings, spellPools, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 
 const esc = s => String(s ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -77,7 +77,7 @@ export async function configureSummon(item, def) {
       if (actor?.documentName !== "Actor" || actor.isToken || actor.flags?.cat?.summon) return ui.notifications.warn("Scegli un Actor dalla directory o dal compendio.");
       if (def.key === "nythera") linked.length = 0;
       if (!linked.some(x => x.uuid === actor.uuid)) linked.push({uuid: actor.uuid, name: actor.name, mode: "",
-        image: actor.prototypeToken?.texture?.src ?? actor.img, width: actor.prototypeToken?.width ?? 1});
+        image: actor.prototypeToken?.texture?.src ?? actor.img, width: actor.prototypeToken?.width ?? 1, height: actor.prototypeToken?.height ?? 1});
       paint();
     }
     el.querySelector("[data-add]").onclick = async () => { const uuid = el.querySelector('[name="source"]').value; if (uuid) await add(await fromUuid(uuid)); };
@@ -105,11 +105,11 @@ export async function pickPoint(actor, image, label, size = 1) {
   const centerpoint = token.object?.center ?? canvas.stage.pivot;
   const aim = await cat.utils.crosshairUtils.aimCrosshair({token, centerpoint, maxRange: 0, drawBoundries: false,
     checkOverlap: false, trackDistance: false, crosshairsConfig: {icon: image, label, anchorTopLeft: false,
-      resolution: size % 2 ? 1 : -1, size: size * canvas.dimensions.distance / 2}});
+      resolution: size < 1 ? 4 : size % 2 ? 1 : -1, shape: size < 1 ? "rect" : "circle", size: size * canvas.dimensions.distance / 2}});
   return aim && !aim.cancelled ? {x: aim.x, y: aim.y, elevation: Number(token.elevation ?? 0)} : null;
 }
 
-export async function planSummon(item, def, activeCount) {
+export async function planSummon(item, def, activeCount, preview) {
   const actor = item.actor, key = def.key;
   if (!isProp(key) && !associations(item).length && !(await configureSummon(item, def))) return;
   const sources = associations(item);
@@ -147,7 +147,7 @@ export async function planSummon(item, def, activeCount) {
     const refresh = () => { source.innerHTML = options(associations(item, mode.value).map(a => [a.uuid, a.name])); };
     mode.onchange = refresh; refresh();
   });
-  if (!form) return;
+  if (!form || preview?.closed || (preview && preview.scene !== canvas.scene)) return;
   const mode = form.get("mode") || key, payment = form.get("payment"), base = Number(form.get("base"));
   if (key === "spirit" && !associations(item, mode).some(a => a.uuid === form.get("source"))) throw Error("Associa un Actor per il temperamento scelto.");
   const selected = key === "woodland" ? sources.flatMap((s,i) => {
@@ -163,9 +163,14 @@ export async function planSummon(item, def, activeCount) {
     const model = sources.find(a => a.uuid === uuid);
     if (uuid && !model) throw Error("L’Actor associato non è disponibile. Aggiorna l’associazione.");
     const variant = key === "cannon" && i ? form.get("second") : mode;
-    const img = isProp(key) ? propImage(item, variant) : model.image ?? item.img;
-    const point = await pickPoint(actor, img, `${model?.name ?? modes[variant] ?? item.name} (${i + 1}/${selected.length})`, key === "hand" ? 2 : model?.width ?? 1);
-    if (!point || sceneId !== canvas.scene?.id) return;
+    const linked = model ? fromUuidSync(model.uuid, {strict: false}) : null;
+    const prototype = linked?.prototypeToken;
+    const img = isProp(key) ? propImage(item, variant) : prototype?.texture?.src ?? model.image ?? linked?.img ?? item.img;
+    const width = key === "cannon" ? CANNON_SIZE : key === "hand" ? 2 : (prototype?.width ?? model?.width ?? 1);
+    const height = isProp(key) ? width : (prototype?.height ?? model.height ?? width);
+    const point = await pickPoint(actor, img, `${model?.name ?? modes[variant] ?? item.name} (${i + 1}/${selected.length})`, width);
+    if (!point || preview?.closed || sceneId !== canvas.scene?.id) return;
+    preview?.add(i, point, img, {width, height});
     placements.push({uuid, mode: variant, payment: key === "cannon" && i ? form.get("secondPayment") : payment, ...point});
   }
   return {sceneId, mode, payment, base, placements};

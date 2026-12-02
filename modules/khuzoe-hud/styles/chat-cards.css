@@ -668,6 +668,47 @@
   }
 }
 
+/* Without an actor cover, give the published token its own space beside the name. */
+:is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body)
+.chat-message.khhud-message.khhud-has-portrait:not(.khhud-grouped-receipt, .khhud-hp-message, [data-khhud-roll-follow]):not(:has(> .message-header > .khhud-wiki-cover)) {
+  --khhud-overlap: 0px;
+  --khhud-token-display: none;
+  --khhud-token-size: 3rem;
+  > .khhud-token-backdrop, > .khhud-roll-avatar, .khhud-token-echo, .khhud-portrait-band { visibility: hidden; }
+  .khhud-banner:not([data-khhud-ability-art]) { --khhud-art-height: 0px; --khhud-title-offset: 0px; }
+
+  &:not([data-khhud-folded]) > .message-header:has(> .message-sender) {
+    position: relative;
+    align-content: center;
+    min-height: calc(var(--khhud-token-size) + .5rem);
+    padding-inline-start: calc(var(--khhud-gutter, 0px) + var(--khhud-token-size) + .55rem);
+    &::after {
+      content: "";
+      position: absolute;
+      inset-inline-start: var(--khhud-gutter, 0px);
+      inset-block: 0;
+      margin-block: auto;
+      width: var(--khhud-token-size);
+      height: var(--khhud-token-size);
+      background: var(--khhud-speaker-art) center / contain no-repeat;
+      pointer-events: none;
+    }
+  }
+  &[data-khhud-folded] {
+    background-image: none;
+    > .khhud-history-toggle[aria-expanded="false"] {
+      grid-template-columns: minmax(0, 1fr) var(--khhud-token-size) auto;
+      &::after {
+        content: "";
+        grid-area: 1 / 2 / 3;
+        place-self: stretch;
+        background: var(--khhud-speaker-art) center / contain no-repeat;
+      }
+      > khhud-history-chevron { grid-column: 3; }
+    }
+  }
+}
+
 .khhud-message > .message-header {
   color: var(--khhud-muted);
   padding-bottom: 6px;

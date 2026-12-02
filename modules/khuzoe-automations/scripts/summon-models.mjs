@@ -1,4 +1,4 @@
-import {MODULE, cannonStats, feature, modes, moods, propImage, slug, summonState, thunderPool} from "./summon-profiles.mjs";
+import {CANNON_SIZE, MODULE, cannonStats, feature, modes, moods, propImage, slug, summonState, thunderPool} from "./summon-profiles.mjs";
 
 const clone = data => foundry.utils.deepClone(data);
 const part = (formula, type) => ({custom: {enabled: true, formula}, types: [type], scaling: {mode: ""}});
@@ -121,7 +121,13 @@ export function summonOptions(owner, item, def, source, plan, batch, level) {
     const stats = cannonStats(owner), hand = key === "hand";
     const hp = hand ? Number(thunderPool(owner).system.uses.max) * 10 : stats.hp;
     opts.name = hand ? "Mano Tonante" : "Torretta · " + modes[mode];
-    opts.size = hand ? "lg" : "sm"; opts.avatarImg = opts.tokenImg = propImage(item, mode);
+    if (hand) opts.size = "lg";
+    else {
+      set("prototypeToken.width", CANNON_SIZE);
+      set("prototypeToken.height", CANNON_SIZE);
+      state.tokenSize = CANNON_SIZE;
+    }
+    opts.avatarImg = opts.tokenImg = propImage(item, mode);
     set("system.attributes.ac", {calc: "flat", flat: hand ? 20 : stats.ac});
     set("system.attributes.hp", {value: hp, max: hp, formula: String(hp)});
     set("system.attributes.movement", {walk: hand ? 0 : stats.speed, climb: hand ? 0 : stats.speed, fly: hand ? 60 : 0, hover: hand, units: "ft"});

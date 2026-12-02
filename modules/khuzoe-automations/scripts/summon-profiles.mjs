@@ -3,6 +3,7 @@ import {artificerLevel} from "./armorer.mjs";
 
 export const MODULE = "khuzoe-automations";
 export const VERSION = "0.28.20";
+export const CANNON_SIZE = 0.5;
 export const PROP_UUID = "Compendium.khuzoe-automations.KhuzoeSummons2014.Actor.KhzSummonProp001";
 export const ACTIONS = {cast: "KhzSummonCast001", config: "KhzSummonEdit001", command: "KhzSummonCtrl001"};
 export const modes = {flame: "Lanciafiamme", ballista: "Ballista di Forza", lightning: "Cannone Folgorante", protector: "Protettore"};
