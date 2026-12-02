@@ -1,0 +1,178 @@
+{
+  "_id": "KhzCallNythera01",
+  "_key": "!items!KhzCallNythera01",
+  "name": "Nythera, torna!",
+  "type": "feat",
+  "img": "icons/svg/fire.svg",
+  "system": {
+    "identifier": "nythera-torna",
+    "source": {
+      "rules": "2024",
+      "custom": "Khuzoe Automations"
+    },
+    "activities": {
+      "KhzSummonCast001": {
+        "_id": "KhzSummonCast001",
+        "type": "utility",
+        "name": "Evoca",
+        "sort": 0,
+        "activation": {
+          "override": true,
+          "type": "action",
+          "value": 1
+        },
+        "consumption": {
+          "spellSlot": false,
+          "targets": [],
+          "scaling": {
+            "allowed": false
+          }
+        },
+        "target": {
+          "override": true,
+          "affects": {
+            "type": "self"
+          },
+          "prompt": false
+        },
+        "range": {
+          "override": true,
+          "units": "self"
+        },
+        "duration": {
+          "override": true,
+          "units": "inst",
+          "concentration": false
+        },
+        "effects": [],
+        "roll": {
+          "formula": "",
+          "prompt": false,
+          "visible": false
+        },
+        "midiProperties": {
+          "confirmTargets": "never"
+        }
+      },
+      "KhzSummonCtrl001": {
+        "_id": "KhzSummonCtrl001",
+        "type": "utility",
+        "name": "Gestisci evocazioni",
+        "sort": 100000,
+        "activation": {
+          "override": true,
+          "type": "special",
+          "value": 1
+        },
+        "consumption": {
+          "spellSlot": false,
+          "targets": [],
+          "scaling": {
+            "allowed": false
+          }
+        },
+        "target": {
+          "override": true,
+          "affects": {
+            "type": "self"
+          },
+          "prompt": false
+        },
+        "range": {
+          "override": true,
+          "units": "self"
+        },
+        "duration": {
+          "override": true,
+          "units": "inst",
+          "concentration": false
+        },
+        "effects": [],
+        "roll": {
+          "formula": "",
+          "prompt": false,
+          "visible": false
+        },
+        "midiProperties": {
+          "confirmTargets": "never"
+        }
+      },
+      "KhzSummonEdit001": {
+        "_id": "KhzSummonEdit001",
+        "type": "utility",
+        "name": "Associa Actor",
+        "sort": 200000,
+        "activation": {
+          "override": true,
+          "type": "special",
+          "value": 1
+        },
+        "consumption": {
+          "spellSlot": false,
+          "targets": [],
+          "scaling": {
+            "allowed": false
+          }
+        },
+        "target": {
+          "override": true,
+          "affects": {
+            "type": "self"
+          },
+          "prompt": false
+        },
+        "range": {
+          "override": true,
+          "units": "self"
+        },
+        "duration": {
+          "override": true,
+          "units": "inst",
+          "concentration": false
+        },
+        "effects": [],
+        "roll": {
+          "formula": "",
+          "prompt": false,
+          "visible": false
+        },
+        "midiProperties": {
+          "confirmTargets": "never"
+        }
+      }
+    },
+    "description": {
+      "value": "<p>Evoca Nythera una volta per riposo lungo e collegala al tuo turno.</p><p>Associa Actor accetta il trascinamento dalla directory e dai compendi. Usa Evoca per scegliere il punto sulla scena.</p>"
+    },
+    "uses": {
+      "max": "1",
+      "spent": 0,
+      "recovery": [
+        {
+          "period": "lr",
+          "type": "recoverAll"
+        }
+      ]
+    },
+    "type": {
+      "value": "class"
+    }
+  },
+  "effects": [],
+  "flags": {
+    "cat": {
+      "automation": {
+        "source": "khuzoe-automations",
+        "version": "0.28.20"
+      }
+    },
+    "dnd5e": {
+      "riders": {
+        "activity": []
+      }
+    }
+  },
+  "ownership": {
+    "default": 0
+  }
+}

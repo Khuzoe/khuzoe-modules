@@ -5,10 +5,10 @@ export async function weaponCantripAttack(workflow, spell, {dice = 0, damageType
   const actor = spell.actor ?? workflow.actor;
   const targets = values(workflow.targets);
   if (targets.length !== 1) return null;
-  const weapons = values(actor.items).filter(item => item.type === "weapon" && item.system?.equipped
+  const weapons = values(actor.items).filter(item => item.type === "weapon"
     && values(item.system.activities).some(activity => activity.type === "attack" && activity.attack?.type?.value === "melee"));
   if (!weapons.length) {
-    globalThis.ui?.notifications?.warn?.(`${spell.name}: equipaggia un'arma con un attacco in mischia.`);
+    globalThis.ui?.notifications?.warn?.(`${spell.name}: serve un’arma con un’attività di attacco in mischia.`);
     return null;
   }
   const weapon = weapons.length === 1 ? weapons[0] : await cat.utils.dialogUtils.selectDocumentDialog(

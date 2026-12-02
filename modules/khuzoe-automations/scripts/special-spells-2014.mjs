@@ -1,7 +1,7 @@
 import {damageDealt} from "./damage-adjustment.mjs";
 export {damageDealt} from "./damage-adjustment.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
-import {distanceInScene} from "./movement-compat.mjs";
+import {distanceInScene, sceneCreatureChoices} from "./movement-compat.mjs";
 import {SPECIAL_SPELL_CATALOG, SPECIAL_SPELL_VERSION, SPECIAL_EFFECT, specialActivity, specialDamage} from "./special-spell-catalog.mjs";
 
 const MODULE = "khuzoe-automations";
@@ -243,7 +243,7 @@ export async function prepareSpecialSpell({workflow} = {}) {
     const targets = tokens(workflow);
     if (targets.length !== 1) { warn(`${item.name}: seleziona una sola creatura.`); return true; }
     if (key === "dragonsBreath") {
-      const chosen = await buttons(item, "Tipo di danno del soffio (il bersaglio deve essere consenziente).",
+      const chosen = await buttons(item, "Scegli il tipo di danno del soffio.",
         ["acid", "cold", "fire", "lightning", "poison"].map(type => [globalThis.CONFIG?.DND5E?.damageTypes?.[type]?.label ?? type, type]));
       if (!chosen) return true;
       local.damageType = chosen;
@@ -377,8 +377,6 @@ export async function pulseHeatMetal(workflow, source) {
     if (!contacts.length) {
       const candidates = values(globalThis.game.user.targets).map(doc).filter(token => token?.actor && currentScene(token));
       if (!candidates.length) { warn("nessuna creatura ancora a contatto. Per un nuovo contatto, bersaglia chi sta toccando lo stesso oggetto."); return; }
-      const confirm = await buttons(workflow.item, "Confermi che i bersagli selezionati sono ora in contatto con lo stesso oggetto riscaldato?", [["Conferma", true], ["Annulla", false]]);
-      if (!confirm) return;
       contacts = candidates;
     }
     const damage = await runActivity(workflow.item, "heatMetalDamage", contacts, {castLevel: sourceState.castLevel});
@@ -469,8 +467,8 @@ export async function detonateHolyWeapon(workflow) {
     const bearer = doc(await resolve(effectState(source).targetUuid));
     const caster = casterToken(workflow);
     if (!bearer || !currentScene(bearer) || !currentScene(caster)) { warn("l'arma sacra non è nella scena corrente."); return; }
-    const candidates = values(bearer.parent.tokens).filter(token => token.actor && within(bearer, token, 30) && canSee(caster, token));
-    const selected = candidates.length ? await selectTokens(item, "Scegli le creature da colpire entro 30 ft dall'arma. Conferma senza selezioni per terminarla senza bersagli.", candidates, true) : [];
+    const candidates = sceneCreatureChoices(bearer);
+    const selected = candidates.length ? await selectTokens(item, "Scegli le creature da colpire. Conferma senza selezioni per terminarla senza bersagli.", candidates, true) : [];
     if (selected === null) return;
     const result = selected.length ? await runActivity(item, "holyWeaponBurst", selected) : null;
     if (selected.length && (!result || result.aborted)) return;
@@ -534,10 +532,10 @@ export async function bounceChaosBolt(workflow) {
   const inherited = workflow.workflowOptions?.khuzoeSpecial ?? {};
   const visited = new Set(inherited.chain?.visited ?? []);
   for (const token of tokens(workflow)) visited.add(token.uuid);
-  const candidates = values(target.parent.tokens).filter(token => token.actor && !visited.has(token.uuid) && within(target, token, 30));
+  const candidates = sceneCreatureChoices(target).filter(token => !visited.has(token.uuid));
   if (!candidates.length) return;
   const next = (await selectTokens(workflow.item, "I d8 sono uguali: scegli il prossimo bersaglio del rimbalzo, oppure annulla.", candidates))?.[0];
-  if (!next || visited.has(next.uuid) || !within(target, next, 30)) return;
+  if (!next || !candidates.some(candidate => sameToken(candidate, next))) return;
   await runActivity(workflow.item, "chaosBoltBounce", [next], {
     castLevel: inherited.castLevel ?? level(workflow), chain: {visited: [...visited]}
   });

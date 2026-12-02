@@ -2,6 +2,7 @@ import {RELEASE_VERSION} from "./release.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
 import {applyResolvedDamage} from "./resolved-damage.mjs";
 import {setDocumentFlagSafely} from "./cat-compat.mjs";
+import {snapshotItemUses, returnedItemUses} from "./transformation-resources.mjs";
 import {healActor} from "./healing.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 
@@ -21,17 +22,6 @@ const DEFAULT_WORLD_SOURCES = Object.freeze({
   packs: ["dnd5e.monsters"],
   folders: []
 });
-
-const ELEMENTAL_NAMES = new Set([
-  "air-elemental",
-  "earth-elemental",
-  "fire-elemental",
-  "water-elemental",
-  "elementale-dell-aria",
-  "elementale-della-terra",
-  "elementale-del-fuoco",
-  "elementale-dell-acqua"
-]);
 
 const featureAliases = Object.freeze({
   wildShape: ["wild-shape", "forma-selvatica"],
@@ -186,7 +176,6 @@ function formData(actor, sourceLabel = "Mondo") {
     burrow: movementValue(actor, "burrow")
   };
   const type = actorTypeValue(actor);
-  const nameSlug = slug(actor?.name);
   return {
     uuid: actor?.uuid,
     name: actor?.name ?? "Forma senza nome",
@@ -196,7 +185,7 @@ function formData(actor, sourceLabel = "Mondo") {
     type,
     movement,
     sourceLabel,
-    elemental: type === "elemental" && ELEMENTAL_NAMES.has(nameSlug)
+    elemental: type === "elemental"
   };
 }
 
@@ -218,7 +207,6 @@ async function collectSourceForms(actor, sources = itemSourceConfig(null, actor)
       for (const document of values(index)) {
         if (document?.type !== "npc" || !document.uuid) continue;
         const data = formData(document, pack.metadata?.label ?? pack.title ?? collection);
-        if (data.type !== "beast" && !data.elemental) continue;
         forms.set(document.uuid, data);
       }
     } catch (error) {
@@ -231,7 +219,6 @@ async function collectSourceForms(actor, sources = itemSourceConfig(null, actor)
     for (const document of values(game.actors)) {
       if (document?.type !== "npc" || !document.uuid || !folderIncludes(document.folder, selectedFolders)) continue;
       const data = formData(document, document.folder?.name ?? "Attori del mondo");
-      if (data.type !== "beast" && !data.elemental) continue;
       forms.set(document.uuid, data);
     }
   }
@@ -240,15 +227,15 @@ async function collectSourceForms(actor, sources = itemSourceConfig(null, actor)
   );
 }
 
+function wildShapeCost(form, limits) {
+  if (limits.archdruid) return 0;
+  return form.elemental ? 2 : 1;
+}
+
 export function isEligibleWildShapeForm(form, limits, {remainingUses = Infinity, knownOnly = false, knownForms = []} = {}) {
-  if (!form?.uuid || !limits || limits.level < 2) return false;
+  if (!form?.uuid || !limits) return false;
   if (knownOnly && !new Set(knownForms).has(form.uuid)) return false;
-  if (form.elemental) return limits.elementalWildShape && remainingUses >= 2;
-  if (form.type !== "beast") return false;
-  if (Number(form.cr ?? 0) > Number(limits.maxCr ?? 0)) return false;
-  if (limits.forbidSwim && Number(form.movement?.swim ?? 0) > 0) return false;
-  if (limits.forbidFly && Number(form.movement?.fly ?? 0) > 0) return false;
-  return remainingUses >= 1;
+  return remainingUses >= wildShapeCost(form, limits);
 }
 
 function itemUsesRemaining(item) {
@@ -288,7 +275,7 @@ async function listEligibleForms(actor, wildShapeItem = findWildShapeItem(actor)
     })).map(form => ({
       ...form,
       known: config.knownForms.includes(form.uuid),
-      cost: form.elemental ? 2 : 1
+      cost: wildShapeCost(form, limits)
     }))
   };
 }
@@ -318,15 +305,15 @@ async function resolveActorReference(uuid) {
   return actorFromUuidDocument(document);
 }
 
-export function getWildShapeKeepOptions(presetKeep, limits = {}) {
+export function getWildShapeKeepOptions(presetKeep) {
   const keep = new Set(presetKeep ?? []);
 
   // Nelle regole 2014 i PF della forma sono un bacino separato. Anche i PF
   // temporanei dell'attore originale devono restare sul documento originale:
   // se "tempHP" rimane attivo, al revert D&D5e copia invece il valore della
   // bestia (normalmente 0) e cancella quelli posseduti prima della trasformazione.
-  for (const option of ["hp", "tempHP", "languages", "type", "spells"]) keep.delete(option);
-  if (limits.beastSpells || limits.archdruid) keep.add("spells");
+  for (const option of ["hp", "tempHP", "languages", "type"]) keep.delete(option);
+  keep.add("spells");
   return keep;
 }
 
@@ -341,8 +328,7 @@ function transformationSettings(actor) {
 
   // L'automazione applica sempre le regole 2014, anche in mondi che ospitano
   // contemporaneamente documenti con regole moderne.
-  const limits = getWildShapeLimits(actor);
-  const keep = getWildShapeKeepOptions(preset.keep, limits);
+  const keep = getWildShapeKeepOptions(preset.keep);
   const spellLists = new Set();
 
   return new TransformationSetting({
@@ -360,6 +346,22 @@ function transformationSettings(actor) {
   });
 }
 
+export async function revertWithRetainedSpellUses(wrapped, ...args) {
+  const before = this.flags?.[MODULE_ID]?.[STATE_FLAG]?.retainedSpellUses;
+  if (!before || !Object.keys(before).length) return wrapped(...args);
+  const spells = Object.keys(before).map(id => this.items.get(id)).filter(Boolean);
+  const after = snapshotItemUses(spells);
+  const result = await wrapped(...args);
+  const original = actorFromUuidDocument(result);
+  if (original) {
+    // Native D&D5e restores slot values. Item- and activity-limited spells
+    // require their own counters on the returned actor (including token deltas).
+    const updates = returnedItemUses(original, before, after);
+    if (updates.length) await original.updateEmbeddedDocuments("Item", updates, {khuzoeWildShape: true});
+  }
+  return result;
+}
+
 function wildShapeState(actor, source, item, limits, cost) {
   return {
     active: true,
@@ -373,6 +375,8 @@ function wildShapeState(actor, source, item, limits, cost) {
     beastSpells: limits.beastSpells,
     archdruid: limits.archdruid,
     cost,
+    retainedSpellUses: snapshotItemUses(values(actor.items).filter(item => item.type === "spell"
+      && (item.system.uses?.max || values(item.system.activities).some(activity => activity.uses?.max)))),
     startedAt: Date.now(),
     reverting: false
   };
@@ -551,7 +555,7 @@ async function performWildShapeTransformLocked({actorUuid, sourceUuid, itemUuid,
 
   const available = await listEligibleForms(actor, item);
   const selected = available.forms.find(form => form.uuid === sourceUuid);
-  if (!selected) throw new Error("La forma scelta non è consentita per questo druido o non appartiene alle sorgenti configurate.");
+  if (!selected) throw new Error("La forma scelta non è più disponibile nelle sorgenti o gli utilizzi rimasti sono insufficienti.");
   const cost = selected.cost;
   const state = wildShapeState(actor, source, item, available.limits, cost);
   let transformedActor = null;
@@ -642,15 +646,13 @@ async function requestAsGm(handler, payload) {
 class WildShapePicker extends HandlebarsApplicationV2 {
   #forms;
   #actorName;
-  #limits;
   #resolve;
   #settled = false;
 
-  constructor({forms, actorName, limits, resolve}, options = {}) {
+  constructor({forms, actorName, resolve}, options = {}) {
     super(options);
     this.#forms = forms;
     this.#actorName = actorName;
-    this.#limits = limits;
     this.#resolve = resolve;
   }
 
@@ -678,10 +680,10 @@ class WildShapePicker extends HandlebarsApplicationV2 {
     return {
       ...context,
       actorName: this.#actorName,
-      maxCr: this.#limits.maxCr,
       forms: this.#forms.map((form, index) => ({
         ...form,
         index,
+        costLabel: form.cost === 1 ? "1 uso" : `${form.cost} usi`,
         movementLabel: Object.entries(form.movement)
           .filter(([, speed]) => Number(speed) > 0)
           .map(([type, speed]) => `${type.toUpperCase()} ${speed}`)
@@ -742,12 +744,6 @@ async function prepareWildShapeUse({workflow, actor, item}) {
       return true;
     }
     return;
-  }
-
-  const level = getDruidLevel(actor);
-  if (level < 2) {
-    ui.notifications.warn("Wild Shape richiede almeno 2 livelli da druido.");
-    return true;
   }
 
   try {
@@ -813,6 +809,14 @@ function spellSlotChoices(actor) {
   }).sort((left, right) => left.level - right.level || left.key.localeCompare(right.key));
 }
 
+function wildShapeSlotActor(actor) {
+  // D&D5e copies retained slots back on revert. Older forms without retained
+  // spells use the original pool, as they did before 0.28.19.
+  const keep = actor.flags?.dnd5e?.transformOptions?.keep;
+  if (keep?.includes?.("spells") || keep?.has?.("spells")) return actor;
+  return originalWildShapeActor(actor);
+}
+
 function originalWildShapeActor(actor) {
   const originalId = actor?.flags?.dnd5e?.originalActor;
   return originalId ? game.actors?.get?.(originalId) ?? null : null;
@@ -822,12 +826,7 @@ async function prepareCombatWildShapeHealing({workflow, actor, item}) {
   actor ??= workflow?.actor;
   item ??= workflow?.item;
   if (!workflow || !actor?.isPolymorphed || !actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) return true;
-  const hp = actor.system.attributes.hp;
-  if (Number(hp.value ?? 0) >= Number(hp.max ?? 0)) {
-    ui.notifications.info("La forma è già al massimo dei punti ferita.");
-    return true;
-  }
-  const slotActor = originalWildShapeActor(actor) ?? actor;
+  const slotActor = wildShapeSlotActor(actor) ?? actor;
   const choices = spellSlotChoices(slotActor);
   if (!choices.length) {
     ui.notifications.warn("Nessuno slot incantesimo disponibile.");
@@ -858,23 +857,22 @@ async function finishCombatWildShapeHealing({workflow, actor, item}) {
   item ??= workflow?.item;
   if (!actor?.isPolymorphed || !actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) return;
   const prepared = workflow?.khuzoeWildShapeHealing;
-  const originalActor = originalWildShapeActor(actor);
-  if (!originalActor) throw new Error("Attore originale non disponibile: lo slot non è stato speso.");
-  const selected = spellSlotChoices(originalActor).find(choice => choice.key === prepared?.key && choice.level === prepared?.level);
+  const slotActor = wildShapeSlotActor(actor);
+  if (!slotActor) throw new Error("Riserva di slot non disponibile.");
+  const selected = spellSlotChoices(slotActor).find(choice => choice.key === prepared?.key && choice.level === prepared?.level);
   if (!selected) {
     ui.notifications.warn("Lo slot selezionato non è più disponibile.");
     return;
   }
 
-  const hp = actor.system.attributes.hp;
   let healed = 0;
-  const receipt = await reserveResources(originalActor, {slot: selected.key === "pact" ? "pact" : selected.level});
+  const receipt = await reserveResources(slotActor, {slot: selected.key === "pact" ? "pact" : selected.level});
   if (!receipt) return;
   try { healed = await healActor(actor, `${selected.level}d8`, {sourceItem: item}); }
   catch (error) { await refundResources(receipt); throw error; }
   // Healing has completed. A failed bookkeeping copy must not refund its slot.
-  if (actor.system?.spells?.[selected.key]) await actor.update({
-    [`system.spells.${selected.key}.value`]: originalActor.system.spells[selected.key].value
+  if (slotActor !== actor && actor.system?.spells?.[selected.key]) await actor.update({
+    [`system.spells.${selected.key}.value`]: slotActor.system.spells[selected.key].value
   }, {khuzoeWildShapeHealing: true});
   await ChatMessage.create({
     speaker: ChatMessage.getSpeaker({actor}),
@@ -963,22 +961,6 @@ function addSourceConfigHeaderControl(app, controls) {
 function addWildShapeHeaderControls(app, controls) {
   addRevertHeaderControl(app, controls);
   addSourceConfigHeaderControl(app, controls);
-}
-
-function enforceWildShapeSpellcasting(activity) {
-  const item = activity?.item;
-  const actor = item?.actor;
-  const state = actor?.flags?.[MODULE_ID]?.[STATE_FLAG];
-  if (!state?.active || item?.type !== "spell") return;
-  if (state.archdruid) return;
-  if (!state.beastSpells) {
-    ui.notifications.warn("Non puoi lanciare incantesimi mentre sei in Wild Shape.");
-    return false;
-  }
-  if (item.system?.properties?.has?.("material") || values(item.system?.properties).includes("material")) {
-    ui.notifications.warn("Beast Spells non consente di fornire componenti materiali in Wild Shape.");
-    return false;
-  }
 }
 
 function fullFolderName(folder) {
@@ -1195,7 +1177,7 @@ export const WILD_SHAPE_AUTOMATION = Object.freeze({
   version: WILD_SHAPE_VERSION,
   uuid: WILD_SHAPE_UUID,
   type: "feat",
-  notes: "Usa la trasformazione nativa D&D5e v14, filtra le forme in base a livello e Circle of the Moon, gestisce sorgenti per mondo o per singola abilità, utilizzi, durata, ritorno e danno eccedente."
+  notes: "Usa la trasformazione nativa D&D5e v14, propone le forme delle sorgenti configurate, gestisce sorgenti per mondo o per singola abilità, utilizzi, durata, ritorno e danno eccedente."
 });
 
 export function registerWildShape(api) {
@@ -1243,6 +1225,7 @@ export function exposeWildShapeApi() {
 }
 
 Hooks.once("init", () => {
+  globalThis.libWrapper?.register(MODULE_ID, "CONFIG.Actor.documentClass.prototype.revertOriginalForm", revertWithRetainedSpellUses, "WRAPPER");
   game.settings.register(MODULE_ID, WORLD_SOURCES_SETTING, {
     name: "Sorgenti Wild Shape",
     scope: "world",
@@ -1320,7 +1303,6 @@ Hooks.on("updateActiveEffect", (effect, changes = {}, _options = {}, userId = ""
 });
 
 Hooks.on("getHeaderControlsApplicationV2", addWildShapeHeaderControls);
-Hooks.on("dnd5e.preUseActivity", enforceWildShapeSpellcasting);
 
 for (const hook of ["createItem", "updateItem", "deleteItem"]) {
   Hooks.on(hook, (item, _changes, options = {}) => {

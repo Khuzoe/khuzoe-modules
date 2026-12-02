@@ -156,10 +156,6 @@ async function prepareArcaneRecovery({workflow, document, item}) {
     return true;
   }
 
-  if (!feature.actor.flags?.[MODULE_ID]?.arcaneRecoveryRest) {
-    ui.notifications.warn("Arcane Recovery richiede un riposo breve appena completato.");
-    return true;
-  }
   const budget = arcaneRecoveryBudget(feature.actor);
   const slots = recoverableWizardSlots(feature.actor).filter(slot => slot.level <= budget);
   if (!slots.length) {
@@ -215,7 +211,7 @@ async function finishArcaneRecovery({workflow, document, item}) {
   ]));
   const receipt = await reserveResources(feature.actor, {item: feature});
   if (!receipt) return;
-  try { await updateDocumentSafely(feature.actor, {...updates, [`flags.${MODULE_ID}.arcaneRecoveryRest`]: false}); }
+  try { await updateDocumentSafely(feature.actor, updates); }
   catch (error) { await refundResources(receipt); throw error; }
   const summary = recovered.map(({slot, amount}) => `${amount}× livello ${slot.level}`).join(", ");
   ui.notifications.info(`${feature.name}: recuperati ${summary}.`);
@@ -246,7 +242,8 @@ function bladesongEffectData(item) {
         macros: {roll: [{source: MODULE_ID, rules: RULES, identifier: BLADESONG_EFFECT_ID}]}
       },
       dae: {stackable: "noneNameOnly", specialDuration: ["zeroHP"], expiryMode: "delete"},
-      [MODULE_ID]: {bladesong: true}
+      [MODULE_ID]: {bladesong: true, startedIncapacitated: isBladesongIncapacitated(item.actor),
+        startedArmored: hasInvalidBladesongEquipment(item.actor)}
     }
   };
 }
@@ -270,14 +267,6 @@ async function prepareBladesong({workflow, document, item}) {
     ui.notifications.info(`${feature.name} è già attiva.`);
     return true;
   }
-  if (isBladesongIncapacitated(feature.actor)) {
-    ui.notifications.warn(`${feature.name} non può essere attivata mentre il personaggio è incapacitato.`);
-    return true;
-  }
-  if (hasInvalidBladesongEquipment(feature.actor)) {
-    ui.notifications.warn(`${feature.name} non può essere attivata con armatura media o pesante oppure con uno scudo equipaggiato.`);
-    return true;
-  }
   if (itemUsesRemaining(feature) <= 0) {
     ui.notifications.warn(`${feature.name}: nessun utilizzo disponibile.`);
     return true;
@@ -296,7 +285,6 @@ async function finishBladesong({workflow, document, item}) {
     return;
   }
   if (itemUsesRemaining(feature) <= 0 || effectByIdentifier(feature.actor, BLADESONG_EFFECT_ID)) return;
-  if (isBladesongIncapacitated(feature.actor) || hasInvalidBladesongEquipment(feature.actor)) return;
   const receipt = await reserveResources(feature.actor, {item: feature});
   if (!receipt) return;
   try {
@@ -321,9 +309,18 @@ function hasInvalidBladesongEquipment(actor) {
 }
 
 export async function endBladesongIfIncapacitated(actor) {
-  if (!actor || (!isBladesongIncapacitated(actor) && !hasInvalidBladesongEquipment(actor))) return false;
   const active = effectByIdentifier(actor, BLADESONG_EFFECT_ID);
   if (!active) return false;
+  const flags = active.flags?.[MODULE_ID] ?? {};
+  const incapacitated = isBladesongIncapacitated(actor);
+  const armored = hasInvalidBladesongEquipment(actor);
+  if (!(incapacitated && !flags.startedIncapacitated) && !(armored && !flags.startedArmored)) {
+    const updates = {};
+    if (flags.startedIncapacitated && !incapacitated) updates[`flags.${MODULE_ID}.startedIncapacitated`] = false;
+    if (flags.startedArmored && !armored) updates[`flags.${MODULE_ID}.startedArmored`] = false;
+    if (Object.keys(updates).length) await updateDocumentSafely(active, updates);
+    return false;
+  }
   await globalThis.cat.utils.documentUtils.deleteDocument(active);
   return true;
 }
@@ -468,12 +465,3 @@ export function registerWizard(api) {
   return {macros, automations: WIZARD_AUTOMATIONS.map(data => api.registerAutomation(data))};
 }
 
-Hooks.on("dnd5e.restCompleted", (actor, result, config) => {
-  if (!actor.isOwner || !values(actor.items).some(item => item.system?.identifier === WIZARD_IDS.arcaneRecovery)) return;
-  void updateDocumentSafely(actor, {[`flags.${MODULE_ID}.arcaneRecoveryRest`]: (config?.type ?? result?.type) === "short"});
-});
-Hooks.on("midi-qol.RollComplete", workflow => {
-  if (workflow?.actor?.flags?.[MODULE_ID]?.arcaneRecoveryRest && !workflow.aborted && workflow.item?.system?.identifier !== WIZARD_IDS.arcaneRecovery) {
-    void updateDocumentSafely(workflow.actor, {[`flags.${MODULE_ID}.arcaneRecoveryRest`]: false});
-  }
-});

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {registerDocuments} from "./fixtures-documents.mjs";
 import {NPC_IDS, registerHomebrewNpcs, reconcileImpenetrableEgo} from "../scripts/homebrew-npcs.mjs";
-import {finishShadowBladeThrow, restrictGaseousActions} from "../scripts/spell-state-rules.mjs";
+import {finishShadowBladeThrow, checkShadowBladeQuantity} from "../scripts/spell-state-rules.mjs";
 import {createSpellArea} from "../scripts/persistent-spell-areas.mjs";
 
 globalThis.game = {user: {id: "gm", isGM: true}, users: {activeGM: {id: "gm"}}, actors: [], time: {worldTime: 0}};
@@ -85,7 +85,7 @@ registerDocuments(blade);
 await finishShadowBladeThrow({item: blade, attackMode: "thrown"});
 assert.equal(blade.system.equipped, false);
 assert.equal(blade.system.quantity, 0);
-assert.equal(restrictGaseousActions({item: blade, type: "attack"}), false, "A thrown blade must be recalled before another attack");
+assert.equal(checkShadowBladeQuantity({item: blade, type: "attack"}), false, "A thrown blade must be recalled before another attack");
 
 const scene = {grid: {size: 100, distance: 1.524, units: "m"}};
 const token = {id: "token", x: 0, y: 0, width: 1, height: 1, parent: scene};

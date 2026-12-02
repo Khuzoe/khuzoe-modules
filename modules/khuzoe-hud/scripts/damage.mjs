@@ -38,6 +38,37 @@ export function hpChange(before, after) {
   return { before, after, delta: after - before };
 }
 
+// Midi's rows use an actor UUID with dots removed. When multiple tokens share
+// that actor, the portrait ID identifies the matching undoDamage entry.
+export function indexReceiptDamage(entries) {
+  const actors = new Map();
+  for (const [index, entry] of entries.entries()) {
+    const key = entry.actorUuid?.replaceAll(".", "");
+    const match = { entry, index };
+    const group = actors.get(key);
+    if (group) group.push(match);
+    else actors.set(key, [match]);
+  }
+  const tokens = new Map();
+  return (actor, token) => {
+    const group = actors.get(actor);
+    if (!group || group.length === 1) return group?.[0];
+    if (!token) return;
+    // Also accept legacy portrait IDs that contain a UUID suffix.
+    if (token.includes(".")) return group.find(({entry}) => entry.targetUuid?.endsWith(`.${token}`));
+    if (!tokens.has(actor)) {
+      const byId = new Map();
+      for (const match of group) {
+        const uuid = match.entry.targetUuid;
+        const dot = uuid?.lastIndexOf(".");
+        if (dot >= 0 && !byId.has(uuid.slice(dot + 1))) byId.set(uuid.slice(dot + 1), match);
+      }
+      tokens.set(actor, byId);
+    }
+    return tokens.get(actor).get(token);
+  };
+}
+
 const damageParts = [
   ["defaultDamage", "damageRolls", "damageTotal"],
   ["otherDamage", "otherDamageRolls", "otherDamageTotal"],

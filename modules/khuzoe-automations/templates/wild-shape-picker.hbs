@@ -4,7 +4,7 @@
     <div>
       <span class="khz-eyebrow">Forma selvatica</span>
       <h2>Scegli la forma di {{actorName}}</h2>
-      <p>Sono mostrate solo le creature consentite. CR massimo: <strong>{{maxCr}}</strong>.</p>
+      <p>Sono disponibili le forme delle sorgenti configurate dal GM.</p>
     </div>
   </header>
 
@@ -24,7 +24,7 @@
           <span class="khz-wild-shape-tags">
             <span>CR {{cr}}</span>
             <span>{{size}}</span>
-            {{#if elemental}}<span class="is-elemental">2 usi</span>{{/if}}
+            <span{{#if elemental}} class="is-elemental"{{/if}}>{{costLabel}}</span>
             {{#if known}}<span class="is-known"><i class="fa-solid fa-star"></i> Conosciuta</span>{{/if}}
           </span>
           <small class="khz-wild-shape-movement">{{movementLabel}}</small>

@@ -29,6 +29,7 @@ const {
   isEligibleWildShapeForm,
   prepareWildShapeItemUpdate,
   resolveWildShapeSourceConfig,
+  revertWithRetainedSpellUses,
   wildShapeOverflowUpdate
 } = await import("../scripts/wild-shape.mjs");
 
@@ -39,7 +40,7 @@ const standardKeep = getWildShapeKeepOptions(
   ["bio", "class", "feats", "hp", "tempHP", "languages", "type", "spells"],
   {beastSpells: false, archdruid: false}
 );
-assert.deepEqual(Array.from(standardKeep), ["bio", "class", "feats"]);
+assert.deepEqual(Array.from(standardKeep), ["bio", "class", "feats", "spells"]);
 assert.equal(standardKeep.has("tempHP"), false);
 
 const beastSpellsKeep = getWildShapeKeepOptions(["bio", "tempHP"], {beastSpells: true});
@@ -142,7 +143,11 @@ const eagle = {...wolf, uuid: "Compendium.test.beasts.Actor.eagle", movement: {w
 const elemental = {...wolf, uuid: "Compendium.test.beasts.Actor.fire", type: "elemental", elemental: true, cr: 5};
 
 assert.equal(isEligibleWildShapeForm(wolf, getWildShapeLimits(druid(2)), {remainingUses: 2}), true);
-assert.equal(isEligibleWildShapeForm(eagle, getWildShapeLimits(druid(2)), {remainingUses: 2}), false);
+assert.equal(isEligibleWildShapeForm(eagle, getWildShapeLimits(druid(2)), {remainingUses: 2}), true);
+const novice = getWildShapeLimits(druid(1));
+assert.equal(isEligibleWildShapeForm({...eagle, type: "dragon", cr: 20}, novice, {remainingUses: 1}), true);
+assert.equal(isEligibleWildShapeForm(wolf, novice, {remainingUses: 0}), false);
+assert.equal(isEligibleWildShapeForm(elemental, novice, {remainingUses: 2}), true);
 assert.equal(isEligibleWildShapeForm(elemental, moon10, {remainingUses: 1}), false);
 assert.equal(isEligibleWildShapeForm(elemental, moon10, {remainingUses: 2}), true);
 assert.equal(isEligibleWildShapeForm(wolf, moon10, {
@@ -150,6 +155,20 @@ assert.equal(isEligibleWildShapeForm(wolf, moon10, {
   knownOnly: true,
   knownForms: []
 }), false);
+
+const limitedSpell = (spent, activitySpent) => ({id: "innate", system: {uses: {spent, max: 3},
+  activities: new Map([["cast", {id: "cast", uses: {spent: activitySpent, max: 3}}]])}});
+for (const tokenResult of [false, true]) {
+  const shape = {items: new Map([["innate", limitedSpell(2, 1)]]),
+    flags: {"khuzoe-automations": {wildShape: {retainedSpellUses: {innate: {spent: 1, activities: {cast: 0}}}}}}};
+  let recorded;
+  const original = {documentName: "Actor", items: new Map([["innate", limitedSpell(1, 0)]]),
+    async updateEmbeddedDocuments(type, updates) { assert.equal(type, "Item"); recorded = updates; }};
+  const result = tokenResult ? {documentName: "Token", actor: original} : original;
+  assert.equal(await revertWithRetainedSpellUses.call(shape, async () => result), result);
+  assert.deepEqual(recorded, [{_id: "innate", "system.uses.spent": 2, "system.activities.cast.uses.spent": 1}]);
+}
+assert.equal(isEligibleWildShapeForm(elemental, {...moon10, archdruid: true}, {remainingUses: 0}), true);
 
 const transformed = {system: {attributes: {hp: {value: 6, temp: 2}}}};
 assert.equal(calculateWildShapeOverflow(transformed, {

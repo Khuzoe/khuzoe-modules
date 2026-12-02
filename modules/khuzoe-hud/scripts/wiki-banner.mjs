@@ -1,3 +1,5 @@
+import { publishedCovers } from "./published-covers.mjs";
+
 const moduleId = "khuzoe-hud";
 const wikiId = "cripta-wiki-sync";
 const channel = `module.${moduleId}`;
@@ -14,6 +16,7 @@ const cornerHeight = .20;
 // Markers attached directly to subsequent chat messages belong to the byline.
 const suppressedBanner = "[data-khhud-repeat-ability], [data-khhud-obsolete-attack], [data-khhud-roll-follow] > khhud-wiki-banner";
 const waiting = [];
+const noBanner = Promise.resolve(null);
 let running = 0;
 let preparingStorage;
 
@@ -124,7 +127,7 @@ function verifyBanner(url) {
 
 export function wikiBanner(actor) {
   const ctx = context(actor);
-  if (!ctx) return Promise.resolve(null);
+  if (!ctx) return noBanner;
   const cached = cache.get(ctx.key);
   if (cached && cached.until > Date.now()) return cached.promise;
   const entry = { until: Infinity };
@@ -180,21 +183,30 @@ export async function sharedWikiCover(actor) {
   return sharedCoverUrl(image);
 }
 
+const borrowers = new Map();
+const published = publishedCovers(() => game.messages.values(), sharedCoverUrl, actor => {
+  for (const marker of Array.from(borrowers.get(actor) ?? [])) {
+    marker.reset();
+    if (marker.isConnected && marker.nearChat) marker.refresh();
+  }
+});
+
 let nearby, compactNearby;
 class HistoryChevron extends HTMLElement {
   connectedCallback() { compactNearby.observe(this); }
-  disconnectedCallback() { compactNearby.unobserve(this); }
+  disconnectedCallback() { compactNearby.unobserve(this); this.nearChat = false; }
 }
 function updateNearbyBanners(entries) {
   for (const { target, isIntersecting } of entries) {
     if (target.localName === "khhud-history-chevron") {
       // An activity's original artwork host is inside the folded body.
+      target.nearChat = isIntersecting;
       if (isIntersecting) target.closest(".chat-message")?.querySelector("khhud-wiki-banner")?.refresh();
       continue;
     }
     const marker = target.querySelector(":scope > khhud-wiki-banner");
     if (!marker) continue;
-    marker.nearChat = isIntersecting;
+    marker.nearHost = isIntersecting;
     if (isIntersecting && !marker.closest("[data-khhud-folded]")) marker.refresh();
   }
 }
@@ -256,11 +268,39 @@ function styleCorner(texture, image) {
   }
 }
 
+// Cached URLs for a screenful of messages can settle in the same turn. Check
+// their original, published portraits before any cover writes invalidate layout.
+const readyBanners = new Map();
+function flushReadyBanners() {
+  const batch = Array.from(readyBanners);
+  readyBanners.clear();
+  const writes = [];
+  for (const [marker, { request, url }] of batch) {
+    if (marker.request !== request || !marker.isConnected) continue;
+    if (!marker.nearChat || marker.closest(suppressedBanner)) {
+      marker.request = null;
+      continue;
+    }
+    const permitted = !!url && marker.allowed();
+    writes.push(() => {
+      if (marker.request !== request || !marker.isConnected) return;
+      if (permitted) marker.show(url);
+      else if (!url && marker.borrowedActor) marker.clearArtwork();
+      else marker.reset();
+    });
+  }
+  for (const write of writes) write();
+}
+
 class WikiBanner extends HTMLElement {
+  get nearChat() {
+    const folded = this.host?.closest("[data-khhud-folded]");
+    return folded ? !!folded.querySelector(":scope > .khhud-history-toggle > khhud-history-chevron")?.nearChat : this.nearHost;
+  }
   connectedCallback() {
     this.host = this.parentElement;
     nearby.observe(this.host);
-    this.nearChat = replacingBanners.has(this.message);
+    this.nearHost = replacingBanners.has(this.message);
     if (this.nearChat) this.refresh();
   }
   disconnectedCallback() {
@@ -274,8 +314,22 @@ class WikiBanner extends HTMLElement {
     this.reset();
   }
   reset() {
+    readyBanners.delete(this);
+    this.stopBorrowing();
+    this.wikiRequest = this.playerRequest = null;
     this.request = null;
     this.sharedRequest = null;
+    this.clearArtwork();
+  }
+  stopBorrowing() {
+    if (this.borrowedActor) {
+      const markers = borrowers.get(this.borrowedActor);
+      markers.delete(this);
+      if (!markers.size) borrowers.delete(this.borrowedActor);
+      this.borrowedActor = null;
+    }
+  }
+  clearArtwork() {
     this.host.removeAttribute("data-khhud-wiki");
     this.cover?.remove();
     this.cover = null;
@@ -286,21 +340,48 @@ class WikiBanner extends HTMLElement {
     this.texture = null;
     message?.dispatchEvent(new Event("khhud-roll-surface-changed", { bubbles: true }));
   }
+  actorCover() {
+    const wiki = wikiBanner(this.actor);
+    const actor = this.actor?.token?.actorId || this.actor?.id;
+    if (!actor || game.user.isGM) return wiki;
+    if (this.wikiRequest === wiki) return this.playerRequest;
+    this.stopBorrowing();
+    this.wikiRequest = wiki;
+    const request = wiki.then(async url => {
+      if (url || this.playerRequest !== request || !this.isConnected) return url;
+      if (!borrowers.has(actor)) borrowers.set(actor, new Set());
+      borrowers.get(actor).add(this);
+      this.borrowedActor = actor;
+      for (const image of published.forActor(actor)) {
+        if (this.playerRequest !== request) break;
+        const ready = await verifyBanner(image).catch(() => null);
+        if (ready) return ready;
+      }
+      return null;
+    });
+    this.playerRequest = request;
+    return request;
+  }
   async refresh() {
-    if (!this.allowed() || !this.isConnected) return this.reset();
-    if (this.closest(suppressedBanner)) return;
+    if (!this.isConnected) return;
+    const eligible = this.nearChat && !this.closest(suppressedBanner);
+    if ((this.cover || eligible) && !this.allowed()) return this.reset();
+    if (!eligible) return;
     const request = this.sharedCover
-      ? (this.sharedRequest ??= verifyBanner(this.sharedCover).catch(() => this.actor && wikiBanner(this.actor)))
-      : wikiBanner(this.actor);
-    if (this.request === request) return;
+      ? (this.sharedRequest ??= verifyBanner(this.sharedCover).catch(() => this.actor && this.actorCover()))
+      : this.actorCover();
+    if (this.request === request) {
+      const image = this.cover?.firstElementChild;
+      if (image?.naturalHeight && !this.hasTexture(image)) this.paintTexture(image);
+      return;
+    }
     this.request = request;
     const url = await request;
     if (this.request !== request || !this.isConnected) return;
-    if (this.closest(suppressedBanner) || !this.allowed()) {
-      this.request = null;
-      return;
-    }
-    if (!url) return this.reset();
+    if (!readyBanners.size) queueMicrotask(flushReadyBanners);
+    readyBanners.set(this, { request, url });
+  }
+  show(url) {
     const message = this.host.closest(".chat-message");
     const header = message?.querySelector(":scope > .message-header");
     if (!header || (this.host === message && message.querySelector(".khhud-banner"))) return this.reset();
@@ -322,28 +403,17 @@ class WikiBanner extends HTMLElement {
       image.alt = "";
       image.decoding = "async";
       const applyImage = () => {
-        if (image !== this.cover?.firstElementChild || !this.allowed() || !image.naturalHeight) return;
-        // A folded card only paints the cover. Build the dice backdrop on disclosure.
-        if (message.hasAttribute("data-khhud-folded")) return;
-        if (!ratio) message.style.setProperty("--khhud-cover-ratio", String(image.naturalWidth / image.naturalHeight));
-        // A native roll's title lives in the message header, above its dice.
-        // Its backdrop therefore spans the message rather than the action body.
-        const surface = this.host === message ? message : this.host.closest(".message-content");
-        if (!surface || (surface !== message && !this.host.querySelector(":scope > .khhud-ability-image"))) return;
-        if (!this.texture) {
-          this.texture = document.createElement("span");
-          this.texture.className = "khhud-banner-texture";
-          this.texture.setAttribute("aria-hidden", "true");
-          const crop = new Image();
-          crop.alt = "";
-          crop.decoding = "async";
-          this.texture.append(crop);
-          surface.append(this.texture);
-        }
-        styleCorner(this.texture, image);
+        if (image !== this.cover?.firstElementChild || !image.naturalHeight || message.hasAttribute("data-khhud-folded")
+          || !this.nearHost || this.closest(suppressedBanner)) return;
+        if (!this.allowed()) return this.reset();
+        this.paintTexture(image);
       };
       this.applyImage = applyImage;
-      image.addEventListener("load", applyImage);
+      image.addEventListener("load", () => {
+        // Memory-cached images can already have been painted below. A no-op
+        // load publishes nothing and needs no second layout visibility read.
+        if (!this.hasTexture(image)) applyImage();
+      });
       this.cover.append(image);
       if (this.authorName) {
         const author = document.createElement("span");
@@ -352,17 +422,39 @@ class WikiBanner extends HTMLElement {
       }
       header.prepend(this.cover);
       image.src = url;
-      if (image.naturalHeight) applyImage();
+      if (image.naturalHeight) this.paintTexture(image);
     } else if (this.cover.firstElementChild.getAttribute("src") !== url) {
       this.cover.firstElementChild.src = url;
     }
     this.host.setAttribute("data-khhud-wiki", "");
   }
+  hasTexture(image) {
+    return this.texture?.firstElementChild.getAttribute("src") === (image.currentSrc || image.src);
+  }
+  paintTexture(image) {
+    const message = this.host.closest(".chat-message");
+    if (!this.nearHost || !message || message.hasAttribute("data-khhud-folded")) return;
+    const ratio = String(image.naturalWidth / image.naturalHeight);
+    if (message.style.getPropertyValue("--khhud-cover-ratio") !== ratio) message.style.setProperty("--khhud-cover-ratio", ratio);
+    const surface = this.host === message ? message : this.host.closest(".message-content");
+    if (!surface || (surface !== message && !this.host.querySelector(":scope > .khhud-ability-image"))) return;
+    if (!this.texture) {
+      this.texture = document.createElement("span");
+      this.texture.className = "khhud-banner-texture";
+      this.texture.setAttribute("aria-hidden", "true");
+      const crop = new Image();
+      crop.alt = "";
+      crop.decoding = "async";
+      this.texture.append(crop);
+      surface.append(this.texture);
+    }
+    if (!this.hasTexture(image)) styleCorner(this.texture, image);
+  }
 }
 
 export function attachWikiBanner(host, actor, message, allowed, cover) {
   const sharedCover = sharedCoverUrl(cover);
-  if ((!sharedCover && (!["character", "npc"].includes(actor?.type) || !game.modules.get(wikiId)?.active))
+  if ((!sharedCover && (!["character", "npc"].includes(actor?.type) || (game.user.isGM && !game.modules.get(wikiId)?.active)))
     || host.querySelector(":scope > khhud-wiki-banner")) return;
   const marker = document.createElement("khhud-wiki-banner");
   marker.setAttribute("aria-hidden", "true");
@@ -375,12 +467,13 @@ export function attachWikiBanner(host, actor, message, allowed, cover) {
 }
 
 export function wikiActorForSummary(speaker) {
-  if (!speaker || !game.modules.get(wikiId)?.active) return;
+  if (!speaker) return;
   if (speaker.wikiActorId) return game.actors.get(speaker.wikiActorId)
     ?? { id: speaker.wikiActorId, type: speaker.wikiActorType ?? "npc" };
   // Old public summaries carry only a display name and a published token image.
   // Match the Actor ID embedded in that token, including when its revision changed.
   if (typeof speaker.name !== "string" || typeof speaker.img !== "string") return;
+  if (!game.modules.get(wikiId)?.active) return;
   const actor = game.actors.getName(speaker.name);
   const token = URL.parse(speaker.img, document.baseURI);
   const prototype = URL.parse(actor?.prototypeToken?.texture?.src ?? "", document.baseURI);
@@ -395,6 +488,7 @@ function refreshSession() {
   cache.clear();
   lookups.clear();
   verifiedBanners.clear();
+  published.clear();
   for (const marker of document.querySelectorAll("khhud-wiki-banner")) {
     marker.reset();
     nearby.unobserve(marker.host);
@@ -419,11 +513,14 @@ export function registerWikiBanners() {
   // Give tall open cards more lead time. The same distance in 58px banners
   // would start a whole screenful of extra covers during a single gesture.
   compactNearby = new IntersectionObserver(updateNearbyBanners, { rootMargin: "140px", scrollMargin: "140px" });
-  nearby = new IntersectionObserver(updateNearbyBanners, { rootMargin: "900px 140px 140px", scrollMargin: "900px 140px 140px" });
+  nearby = new IntersectionObserver(updateNearbyBanners, { rootMargin: "1800px 140px 140px", scrollMargin: "1800px 140px 140px" });
   customElements.define("khhud-wiki-banner", WikiBanner);
   customElements.define("khhud-history-chevron", HistoryChevron);
   Hooks.on("khuzoeWikiSync.authChanged", refreshSession);
   Hooks.on("updateSetting", setting => { if (setting.key === `${wikiId}.campaignId`) refreshSession(); });
+  Hooks.on("createChatMessage", doc => published.update(doc));
+  Hooks.on("updateChatMessage", doc => published.update(doc));
+  Hooks.on("deleteChatMessage", doc => published.update(doc, true));
   // Wiki Sync registers its API on ready. History can already be in view at that point.
   Hooks.once("ready", () => {
     queueMicrotask(refreshSession);

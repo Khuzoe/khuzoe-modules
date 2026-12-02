@@ -121,7 +121,6 @@ function remainingUses(item) {
 }
 
 function rageChanges(actor) {
-  if (wearsHeavyArmor(actor) && !hasBearTotem(actor)) return [];
   return rageResistanceTypes(actor).map(type => ({
     key: "system.traits.dr.value",
     value: type,
@@ -169,6 +168,7 @@ function rageEffectData(item) {
         rage: {
           maintained: Boolean(item.actor.flags?.[MODULE_ID]?.rageEventSinceTurnEnd),
           lastEvent: "activation",
+          startedUnconscious: isUnconscious(item.actor),
           bearTotem
         }
       }
@@ -208,8 +208,7 @@ async function finishRageUse({workflow, document, item}) {
   if (effect) await globalThis.cat.utils.documentUtils.deleteDocument(effect);
 }
 
-function strengthAdvantage({checkId, saveId, options, actor, document}) {
-  if (wearsHeavyArmor(actor ?? document?.parent)) return;
+function strengthAdvantage({checkId, saveId, options}) {
   if ((checkId ?? saveId) === "str") options.advantage = true;
 }
 
@@ -228,32 +227,26 @@ function workflowAttackAbility(workflow) {
 }
 
 export function qualifiesForRageDamage(workflow) {
-  return !wearsHeavyArmor(workflow?.actor) && workflowActionType(workflow) === "mwak" && workflowAttackAbility(workflow) === "str";
+  return workflowActionType(workflow) === "mwak" && workflowAttackAbility(workflow) === "str";
 }
 
-function wearsHeavyArmor(actor) {
-  return values(actor?.items).some(item => item.type === "equipment" && item.system?.equipped
-    && (item.system?.type?.value ?? item.system?.armor?.type) === "heavy");
+function isUnconscious(actor) {
+  return actor.statuses?.has?.("unconscious") || actor.statuses?.has?.("dead") || Number(actor.system?.attributes?.hp?.value ?? 1) <= 0;
 }
 
 export async function reconcileRageStatus(actor) {
   const effect = effectByIdentifier(actor);
   if (!effect) return;
-  if (actor.statuses?.has?.("unconscious") || actor.statuses?.has?.("dead") || Number(actor.system?.attributes?.hp?.value ?? 1) <= 0) {
+  const startedUnconscious = effect.flags?.[MODULE_ID]?.rage?.startedUnconscious;
+  if (isUnconscious(actor) && !startedUnconscious) {
     await cat.utils.documentUtils.deleteDocument(effect);
     return;
   }
+  if (startedUnconscious && !isUnconscious(actor)) await updateDocumentSafely(effect, {[`flags.${MODULE_ID}.rage.startedUnconscious`]: false});
   const expected = rageChanges(actor);
   if (JSON.stringify(effect.toObject?.().system?.changes ?? effect.system?.changes) !== JSON.stringify(expected)) {
     await updateDocumentSafely(effect, {"system.changes": expected});
   }
-}
-
-export function restrictRageSpellcasting(activity) {
-  const rage = effectByIdentifier(activity?.item?.actor);
-  if (activity?.item?.type !== "spell" || !rage || rage.disabled || rage.isSuppressed || rage.active === false) return;
-  ui.notifications.warn("Non puoi lanciare incantesimi mentre Rage è attiva.");
-  return false;
 }
 
 async function addRageDamage({workflow, document}) {

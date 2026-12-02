@@ -1,0 +1,222 @@
+import {withDocumentLock} from "./operation-locks.mjs";
+import {reserveResources, refundResources} from "./resource-transactions.mjs";
+import {ACTIONS, MODULE, PROP_UUID, associations, cannonFreeMax, cannonLimit, cannonModes, cannonPool, isProp, moods, spellPools, summonDefinition, summonState, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
+import {summonOptions} from "./summon-models.mjs";
+
+export const manager = () => globalThis.cat?.lib?.constants?.summons;
+export const summonsOf = (actor, key) => values(game.actors).filter(a => {
+  const s = summonState(a);
+  return s?.owner === actor.uuid && (!key || s.key === key) && !s.hostile;
+});
+const time = () => Number(game.time.worldTime);
+export const turnId = () => game.combat?.started ? [game.combat.id, game.combat.round, game.combat.turn].join("/") : null;
+export function actorTurn(actor) {
+  const c = game.combat;
+  if (!c?.started) return null;
+  const index = c.turns.findIndex(t => t.actor?.uuid === actor.uuid && t.flags?.[MODULE]?.extraRound == null);
+  return index < 0 ? null : c.id + "/" + (c.round - Number(c.turn < index));
+}
+export function summonToken(actor, scene = canvas.scene) {
+  return values(scene?.tokens).find(t => t.actorId === actor.id || t.actor?.uuid === actor.uuid);
+}
+export async function markCasterAction(owner) {
+  if (game.combat?.started && game.combat.combatant?.actor?.uuid === owner.uuid) {
+    await owner.update({"flags.midi-qol.actions.action": true});
+  }
+}
+async function removeSummon(actor) {
+  const entry = manager()?.getSummonData(actor);
+  if (entry) return manager().deleteSummon(entry);
+  // CAT rebuilds its in-memory index on ready. Handle a persisted clone even during that window.
+  if (!summonState(actor) || !actor.flags?.cat?.summon) return;
+  for (const scene of values(game.scenes)) {
+    const ids = values(scene.tokens).filter(t => t.actorId === actor.id).map(t => t.id);
+    if (ids.length) await scene.deleteEmbeddedDocuments("Token", ids, {cat: {summonRemove: true}});
+  }
+  await actor.delete({cat: {summonDelete: true}});
+}
+export async function dismiss(actor, {endConcentration = true} = {}) {
+  const state = summonState(actor);
+  if (!state) return;
+  await withDocumentLock(actor, "remove-summon", async () => {
+    if (game.actors.has(actor.id)) await removeSummon(actor);
+  });
+  if (endConcentration && !state.hostile && ["fey", "spirit", "woodland"].includes(state.key)) {
+    const owner = await fromUuid(state.owner);
+    if (!owner || summonsOf(owner).some(a => summonState(a).batch === state.batch)) return;
+    const effect = values(owner.concentration?.effects).find(e => e.flags?.[MODULE]?.summonBatch === state.batch);
+    if (effect) await owner.endConcentration(effect);
+  }
+}
+async function pay(item, def, plan) {
+  const owner = item.actor, key = def.key;
+  if (key === "hand") {
+    const pool = thunderPool(owner);
+    if (!pool) throw Error("Cariche Tonanti non presente sulla scheda.");
+    return reserveResources(owner, {item: pool, amount: 5});
+  }
+  if (key === "nythera") return reserveResources(owner, {item});
+  if (key === "cannon" && plan.payment === "free") {
+    const pool = cannonPool(owner, item);
+    if (Number(pool.system.uses?.max) !== cannonFreeMax(owner)) await pool.update({"system.uses.max": String(cannonFreeMax(owner))});
+    return reserveResources(owner, {item: pool});
+  }
+  if (!spellPools(owner, def.level || 1).some(p => p.key === plan.payment)) throw Error("Slot non disponibile.");
+  return reserveResources(owner, {slot: plan.payment});
+}
+
+export async function groupInitiative(combat, batch) {
+  if (!combat?.started || !batch) return;
+  return withDocumentLock(combat, "woodland-" + batch, async () => {
+    const tokens = values(combat.scene?.tokens).filter(t => summonState(t.actor)?.batch === batch);
+    if (!tokens.length) return;
+    const source = summonState(tokens[0].actor);
+    if (!values(combat.combatants).some(c => c.actor?.uuid === source.owner)) return;
+    const existing = values(combat.combatants).filter(c => c.flags?.[MODULE]?.extraRound == null);
+    const byToken = new Map(existing.map(c => [c.tokenId, c]));
+    const set = tokens.map(t => byToken.get(t.id)).find(c => c?.initiative != null);
+    const initiative = set?.initiative ?? (await tokens[0].actor.getInitiativeRoll().evaluate()).total;
+    const adds = tokens.filter(t => !byToken.has(t.id)).map(t => ({actorId: t.actorId, sceneId: combat.scene.id, tokenId: t.id, initiative}));
+    if (adds.length) await combat.createEmbeddedDocuments("Combatant", adds);
+    const updates = tokens.map(t => byToken.get(t.id)).filter(c => c && c.initiative !== initiative).map(c => ({_id: c.id, initiative}));
+    if (updates.length) await combat.updateEmbeddedDocuments("Combatant", updates);
+  });
+}
+
+export async function createBatch(item, def, plan, requestId, user = game.user) {
+  const owner = item.actor, key = def.key, scene = game.scenes.get(plan.sceneId);
+  const batch = foundry.utils.randomID();
+  const places = plan.placements;
+  const level = spellPools(owner, def.level || 1).find(p => p.key === plan.payment)?.level ?? def.level;
+  const maximum = key === "woodland" ? woodlandMaximum(level, plan.base) : key === "cannon" ? cannonLimit(owner) : 1;
+  if (!scene || !Array.isArray(places) || !places.length || places.length > maximum
+      || places.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.elevation))) throw Error("Piazzamento non valido.");
+  if (key === "cannon" && (places.some(p => !cannonModes(owner).includes(p.mode)) || summonsOf(owner, key).length + places.length > maximum)) throw Error("Hai raggiunto il limite di torrette oppure il cannone scelto non è disponibile.");
+  if (key === "spirit" && !Object.hasOwn(moods, plan.mode)) throw Error("Scegli un temperamento.");
+  if (key === "hand" && plan.mode !== "hand") throw Error("Tipo di evocazione non valido.");
+  const allowed = associations(item, key === "spirit" ? plan.mode : null).map(row => row.uuid);
+  const sourceIds = isProp(key) ? [PROP_UUID] : [...new Set(places.map(p => p.uuid))];
+  if (!isProp(key) && sourceIds.some(uuid => !allowed.includes(uuid))) throw Error("L’Actor scelto non è associato alla capacità.");
+  const sources = new Map();
+  for (const id of sourceIds) {
+    const model = await fromUuid(id);
+    if (model?.documentName !== "Actor" || model.isToken || model.flags?.cat?.summon) throw Error("Modello dell’evocazione non disponibile.");
+    if (!isProp(key) && !user.isGM && !model.testUserPermission(user, "OBSERVER")
+        && !game.settings.get(MODULE, "summonActorAssignments").some(row => row.item === item.uuid && row.actors.includes(id))) {
+      throw Error("Il GM può autorizzare il modello salvando l’associazione sulla capacità.");
+    }
+    sources.set(id, model);
+  }
+  const previous = key === "nythera" ? summonsOf(owner, key) : [];
+  const priorConcentration = values(owner.concentration?.effects);
+  const castActivity = item.system.activities.get(ACTIONS.cast);
+  const receipts = [];
+  const created = [];
+  let effect;
+  try {
+    for (const payment of key === "cannon" ? places.map(p => p.payment) : [plan.payment]) {
+      const receipt = await pay(item, def, {...plan, payment});
+      if (!receipt) throw Error("Risorsa esaurita. Nessuna evocazione creata.");
+      receipts.push(receipt);
+    }
+    for (const p of places) {
+      const source = sources.get(isProp(key) ? PROP_UUID : p.uuid);
+      const opts = summonOptions(owner, item, def, source, key === "cannon" ? {...plan, mode: p.mode} : plan, batch, level);
+      if (opts.duration) opts.updates.flags[MODULE].campaignSummon.endsAt = time() + opts.duration;
+      if (key === "hand") Object.assign(opts.updates.flags[MODULE].campaignSummon, {
+        castTurn: actorTurn(owner), firstStrike: {turn: turnId(), request: requestId}
+      });
+      const entry = await manager().createSummon(owner, source, time(), opts);
+      created.push(entry);
+      const token = await entry.actor.getTokenDocument({}, {parent: scene});
+      const center = token.getCenterPoint({x: 0, y: 0});
+      const point = {x: Math.round(p.x - center.x), y: Math.round(p.y - center.y)};
+      const placed = await manager().spawnSummon(entry, scene, point, {elevation: p.elevation});
+      if (!placed) throw Error("Piazzamento interrotto.");
+    }
+    if (def.level) {
+      effect = await owner.beginConcentrating(castActivity, {duration: {value: 3600, units: "seconds"}, flags: {[MODULE]: {summonBatch: batch}}});
+      if (!effect) throw Error("Impossibile iniziare la concentrazione.");
+    }
+    if (key === "woodland") await groupInitiative(values(game.combats).find(c => c.scene?.id === scene.id && c.started), batch);
+  } catch (error) {
+    const partial = values(game.actors).filter(a => summonState(a)?.batch === batch || created.some(entry => entry.actor === a));
+    const cleanup = [...partial.reverse().map(a => () => dismiss(a, {endConcentration: false})),
+      ...(effect ? [() => owner.endConcentration(effect)] : []), ...receipts.reverse().map(id => () => refundResources(id))];
+    for (const undo of cleanup) {
+      try { await undo(); } catch (e) { console.error("Khuzoe | Ripristino evocazione", e); }
+    }
+    throw error;
+  }
+  // Only release the old companion/concentration once every new token has been placed.
+  const replaced = previous.map(old => () => dismiss(old));
+  if (effect) {
+    const limit = Math.max(1, Number(owner.system.attributes.concentration?.limit ?? 1));
+    for (const old of priorConcentration.slice(0, Math.max(0, priorConcentration.length + 1 - limit))) replaced.push(() => owner.endConcentration(old));
+  }
+  for (const remove of replaced) {
+    try { await remove(); } catch (e) {
+      console.error("Khuzoe | Sostituzione evocazione", e);
+      ui.notifications.warn("Evocazione piazzata. Verifica sulla scheda la rimozione dell’evocazione o concentrazione precedente.");
+    }
+  }
+  if (castActivity.activation?.type === "action") {
+    try { await markCasterAction(owner); } catch (e) { console.error("Khuzoe | Conteggio azione evocazione", e); }
+  }
+  return created.map(e => e.actor.uuid);
+}
+
+export async function concentrationEnded(effect) {
+  const batch = effect.flags?.[MODULE]?.summonBatch;
+  if (!batch) return;
+  for (const actor of values(game.actors).filter(a => summonState(a)?.batch === batch && summonState(a).owner === effect.parent?.uuid)) {
+    const state = summonState(actor);
+    if (state.hostile) continue;
+    if (state.key !== "fey") { await dismiss(actor, {endConcentration: false}); continue; }
+    const ownership = {default: 0, ...Object.fromEntries(Object.keys(actor.ownership ?? {}).filter(id => id !== "default").map(id => ["-=" + id, null]))};
+    await actor.update({[`flags.${MODULE}.campaignSummon.hostile`]: true, ownership, "prototypeToken.disposition": -1});
+    for (const scene of values(game.scenes)) {
+      for (const t of values(scene.tokens).filter(t => t.actorId === actor.id)) await t.update({disposition: -1});
+    }
+  }
+}
+
+let socket, commandHandler;
+const completed = new Map();
+async function service({itemUuid, action, requestId, ...args}) {
+  const user = game.users.get(this?.socketdata?.userId ?? game.user.id);
+  const item = await fromUuid(itemUuid), def = summonDefinition(item);
+  if (!user || !item?.actor || !def || item.flags?.cat?.automation?.source !== MODULE
+    || (!user.isGM && !item.actor.testUserPermission(user, "OWNER"))) throw Error("Non puoi gestire questa evocazione.");
+  if (typeof requestId !== "string" || !requestId || requestId.length > 100) throw Error("Richiesta non valida.");
+  return withDocumentLock(item.actor, "campaign-summons", async () => {
+    const id = [user.id, item.uuid, action, requestId].join("/");
+    if (completed.has(id)) return completed.get(id);
+    const result = action === "cast" ? await createBatch(item, def, args.plan, requestId, user)
+      : await commandHandler(item, def, action, args, user);
+    completed.set(id, result);
+    if (completed.size > 2048) completed.delete(completed.keys().next().value);
+    return result;
+  });
+}
+export function setupSummonSocket(handler) {
+  if (handler) commandHandler = handler;
+  if (socket || !globalThis.socketlib) return;
+  socket = socketlib.registerModule(MODULE);
+  socket.register("campaignSummonAction", async function(data) {
+    try { return {result: await service.call(this, data)}; }
+    catch (error) { return {error: error.message}; }
+  });
+}
+export async function sendSummon(item, action, args = {}) {
+  const data = {itemUuid: item.uuid, action, requestId: foundry.utils.randomID(), ...args};
+  setupSummonSocket();
+  const executor = game.users.activeGM ?? values(game.users).find(u => u.active && item.actor.testUserPermission(u, "OWNER"));
+  if (executor && executor.id !== game.user.id) {
+    if (!socket) throw Error("Connessione all’utente che gestisce le evocazioni non disponibile.");
+    const response = await socket.executeAsUser("campaignSummonAction", executor.id, data);
+    if (response.error) throw Error(response.error);
+    return response.result;
+  }
+  return service(data);
+}

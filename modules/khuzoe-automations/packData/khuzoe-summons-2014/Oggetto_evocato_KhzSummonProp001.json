@@ -1,0 +1,52 @@
+{
+  "_id": "KhzSummonProp001",
+  "_key": "!actors!KhzSummonProp001",
+  "name": "Oggetto evocato",
+  "type": "npc",
+  "img": "icons/skills/ranged/cannon-barrel-firing-orange.webp",
+  "system": {
+    "attributes": {
+      "ac": {
+        "calc": "flat",
+        "flat": 20
+      },
+      "hp": {
+        "value": 1,
+        "max": 1
+      }
+    },
+    "details": {
+      "type": {
+        "value": "construct"
+      },
+      "source": {
+        "rules": "2014"
+      }
+    },
+    "traits": {
+      "size": "sm"
+    }
+  },
+  "prototypeToken": {
+    "name": "Oggetto evocato",
+    "actorLink": true,
+    "texture": {
+      "src": "icons/skills/ranged/cannon-barrel-firing-orange.webp"
+    },
+    "width": 1,
+    "height": 1,
+    "displayBars": 40,
+    "bar1": {
+      "attribute": "attributes.hp"
+    },
+    "sight": {
+      "enabled": false
+    }
+  },
+  "items": [],
+  "effects": [],
+  "flags": {},
+  "ownership": {
+    "default": 0
+  }
+}

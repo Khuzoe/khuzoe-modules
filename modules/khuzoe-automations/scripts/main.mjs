@@ -1,4 +1,6 @@
 import {registerMidiRollConfig} from "./midi-roll-config.mjs";
+import {applySummonAlias, prepareSummonUpdate, summonDefinition} from "./summon-profiles.mjs";
+import {registerSummonAutomations, registerSummonHooks} from "./campaign-summons.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {exposeNpcRulesApi, healFromNpcRule} from "./npc-rules.mjs";
 import {createAutomationToolbar} from "./automation-toolbar.mjs";
@@ -9,14 +11,14 @@ import {registerGinevraChargesApi, registerGinevraChargesSocket} from "./ginevra
 import {ARCANE_WARD_AUTOMATION, prepareArcaneWardUpdate, registerArcaneWard, registerArcaneWardHooks} from "./arcane-ward.mjs";
 import {getArmorerAutomation, applyArmorerAlias, prepareArmorerUpdate, registerArmorer, registerArmorerHooks} from "./armorer.mjs";
 import {registerCombatFallbackHooks} from "./combat-events.mjs";
-import {nearbyTokens, slideTokenFeet} from "./movement-compat.mjs";
+import {sceneCreatureChoices, slideTokenFeet} from "./movement-compat.mjs";
 import {installCircularAuras, registerCircularAuraHooks, circularSpellAuraVisuals, scheduleCircularAuras} from "./circular-auras.mjs";
 import {prepareShieldEffectExpiry, preventProtectedConditions} from "./spells-2014.mjs";
-import {applySpellSightRules, restrictGaseousActions, breakCharmOnHarm, enhanceSpellActions, finishShadowBladeThrow} from "./spell-state-rules.mjs";
+import {applySpellSightRules, checkShadowBladeQuantity, breakCharmOnHarm, enhanceSpellActions, finishShadowBladeThrow} from "./spell-state-rules.mjs";
 import {expandedFlameMotion, resolveWardingBondTransfers} from "./expanded-spells-2014.mjs";
 import {registerSpellTerrainType, registerPersistentSpellAreas, moveSpellAreas} from "./persistent-spell-areas.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
-import {runSyntheticActivityData, runSyntheticActivity, khuzoeRegistrationApi, markSnapshotActivityAborted} from "./activity-compat.mjs";
+import {runSyntheticActivityData, runSyntheticActivity, khuzoeRegistrationApi, markSnapshotActivityAborted, prepareManualActivity} from "./activity-compat.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {prepareTemporaryHPUpdate, preserveTemporaryDamageSource, rememberTemporaryDamage} from "./temporary-hp.mjs";
 import {
@@ -41,7 +43,6 @@ import {
   RAGE_AUTOMATION,
   prepareRageItemUpdate,
   reconcileRageStatus,
-  restrictRageSpellcasting,
   registerRage
 } from "./rage.mjs";
 import {
@@ -56,8 +57,7 @@ import {
 } from "./wall-of-fire.mjs";
 import {
   COMBAT_ACTION_AUTOMATIONS,
-  cleanupDeletedGrappleEffect, cleanupSeparatedGrapples,
-  cleanupGrapplesIfIncapacitated,
+  cleanupDeletedGrappleEffect, cleanupDeletedGrappleToken, reconcileGrapplerStatus,
   prepareCombatActionItemUpdate,
   registerCombatActions2014
 } from "./combat-actions-2014.mjs";
@@ -239,6 +239,7 @@ const SUPPORTED_AUTOMATIONS = new Map([
 let registrationComplete = false;
 
 Hooks.once("init", () => {
+  game.settings.register(MODULE_ID, "summonActorAssignments", {scope: "world", config: false, type: Array, default: []});
   registerGinevraChargesApi();
   registerSpellTerrainType();
   registerSpells2014Settings();
@@ -384,17 +385,13 @@ function getWorkflowTargetDocuments(workflow, key = "targets") {
   return collectionValues(workflow?.[key]).map(tokenDocument).filter(Boolean);
 }
 
-function isValidBardicTarget(actor, target) {
-  return Boolean(target?.actor && target.actor.id !== actor?.id);
-}
-
 function validateBardicInspirationTarget({workflow, actor}) {
   actor ??= workflow?.actor;
   const targets = getWorkflowTargetDocuments(workflow);
-  if (targets.length === 1 && isValidBardicTarget(actor, targets[0])) return;
+  if (targets.length === 1 && targets[0]?.actor) return;
 
   if (game.user?.isGM || actor?.isOwner) {
-    ui.notifications.warn("Bardic Inspiration richiede come bersaglio una singola creatura diversa dal bardo.");
+    ui.notifications.warn("Bardic Inspiration richiede come bersaglio una singola creatura.");
   }
   return true;
 }
@@ -405,7 +402,7 @@ async function applyBardicInspiration({workflow, actor, item}) {
   if (!actor || !item) return;
 
   const targets = getWorkflowTargetDocuments(workflow);
-  if (targets.length !== 1 || !isValidBardicTarget(actor, targets[0])) return;
+  if (targets.length !== 1 || !targets[0]?.actor) return;
 
   const targetActor = targets[0].actor;
   const formula = getBardicInspirationFormula(actor);
@@ -621,18 +618,16 @@ async function applyMobileFlourish(item, sourceToken, targetToken, result) {
 
 async function selectSlashingFlourishTarget(sourceToken, primaryTarget) {
   const {dialogUtils} = globalThis.cat.utils;
-  const nearby = nearbyTokens(sourceToken, 5, {disposition: "all"})
-    .filter(target => target.id !== primaryTarget?.id && target.id !== sourceToken?.id)
-    .filter(target => globalThis.MidiQOL?.canSee?.(sourceToken.object ?? sourceToken, target.object ?? target) ?? true);
+  const nearby = sceneCreatureChoices(sourceToken)
+    .filter(target => target.id !== primaryTarget?.id && target.id !== sourceToken?.id);
   if (!nearby.length) {
-    ui.notifications.info("Slashing Flourish: nessun'altra creatura entro 5 ft.");
+    ui.notifications.info("Slashing Flourish: nessun'altra creatura sulla scena.");
     return null;
   }
-  if (nearby.length === 1) return nearby[0];
 
   const selection = await dialogUtils.selectTargetDialog(
     "Slashing Flourish",
-    "<p>Scegli un'altra creatura entro 5 ft che subirà lo stesso danno del dado di ispirazione.</p>",
+    "<p>Scegli un'altra creatura che subirà lo stesso danno del dado di ispirazione.</p>",
     nearby,
     {
       type: "one",
@@ -659,7 +654,7 @@ async function applySlashingFlourish(item, sourceToken, primaryTarget, result, d
     activityData,
     item,
     [secondaryTarget],
-    {consumeUsage: false, consumeResources: false, spellSlot: false}
+    {options: {workflowOptions: {khuzoeManualTarget: true}}}
   );
 }
 
@@ -758,6 +753,8 @@ async function reflectArmorOfAgathys({workflow, sourceToken, document, actor}) {
 }
 
 export function getSupportedAutomation(item) {
+  const summon = summonDefinition(item);
+  if (summon) return summon;
   if (item?.type === "feat" && item.system?.identifier === "arcane-ward" && item.system?.source?.rules === "2014") return ARCANE_WARD_AUTOMATION;
   const armorer = getArmorerAutomation(item);
   if (armorer) return armorer;
@@ -841,6 +838,7 @@ function prepareKhuzoeAutomationItemUpdate(item, changes) {
   prepareGinevraItemUpdate(item, changes);
   prepareArcaneWardUpdate(item, changes);
   prepareArmorerUpdate(item, changes);
+  prepareSummonUpdate(item, changes);
 }
 
 function isKhuzoeAutomationCurrent(item, automation) {
@@ -972,10 +970,10 @@ async function performApplyAllKhuzoeAutomations(actor, app, button) {
           throw new Error(`Documento sorgente non disponibile: ${automation?.uuid ?? item.name}`);
         }
 
-        await applyArmorerAlias(item, automation, () => applyCampaignAlias(item, automation, () => applyGinevraAlias(item, automation, () => globalThis.cat.utils.automationUtils.updateItem(item, {
+        await applySummonAlias(item, automation, () => applyArmorerAlias(item, automation, () => applyCampaignAlias(item, automation, () => applyGinevraAlias(item, automation, () => globalThis.cat.utils.automationUtils.updateItem(item, {
           source: MODULE_ID,
           skipEvent: true
-        }))));
+        })))));
 
         const updated = actor.items.get?.(item.id) ?? item;
         if (isKhuzoeAutomationCurrent(updated, automation)) applied += 1;
@@ -1281,6 +1279,7 @@ function registerAutomations() {
     const ginevra = registerGinevra(api);
     macroResults.push(...ginevra.macros);
     automationResults.push(...ginevra.automations);
+    automationResults.push(...registerSummonAutomations(api));
 
     if (macroResults.includes(false) || automationResults.includes(false)) {
       throw new Error("CAT ha rifiutato una o più registrazioni Khuzoe.");
@@ -1318,6 +1317,7 @@ Hooks.once("khuzoeAuras.ready", registerPaladinAuraVisuals);
 
 // Fallback per ordini di caricamento non standard: non duplica la registrazione.
 Hooks.once("ready", () => {
+  registerSummonHooks();
   registerGinevraChargesApi();
   registerGinevraChargesSocket();
   registerSpellTerrainType();
@@ -1364,12 +1364,11 @@ Hooks.on("updateToken", (token, changes, options) => {
     void moveSpellAreas(token);
     if (Object.hasOwn(changes, "x") || Object.hasOwn(changes, "y")) void expandedFlameMotion(token);
     schedulePaladinAuraAfterTokenMovement(token);
-    if (game.user.isGM) void cleanupSeparatedGrapples(token);
   }
 });
 
 Hooks.on("deleteToken", token => {
-  if (game.user.isGM) void cleanupSeparatedGrapples(token, {deleted: true});
+  if (game.user.isGM) void cleanupDeletedGrappleToken(token);
   if (token?.parent?.id === globalThis.canvas?.scene?.id) {
     schedulePaladinAuraReconciliation(token.parent, token.actor);
   }
@@ -1425,7 +1424,6 @@ Hooks.on("preUpdateItem", prepareKhuzoeAutomationItemUpdate);
 Hooks.on("midi-qol.preAbort", markSnapshotActivityAborted);
 Hooks.on("preUpdateActor", prepareTemporaryHPUpdate);
 Hooks.on("dnd5e.preApplyDamage", preserveTemporaryDamageSource);
-Hooks.on("dnd5e.preUseActivity", restrictRageSpellcasting);
 Hooks.on("midi-qol.preTargetDamageApplication", rememberTemporaryDamage);
 
 Hooks.on("preCreateActiveEffect", effect => {
@@ -1471,6 +1469,7 @@ Hooks.on("deleteItem", item => {
 });
 
 Hooks.on("deleteActiveEffect", (effect, options, userId) => {
+  if (userId === game.user.id) void reconcileGrapplerStatus(effect?.parent?.actor ?? effect?.parent);
   void reconcileImpenetrableEgo(effect?.parent?.actor ?? effect?.parent);
   if (userId === game.user.id) cleanupDeletedGrappleEffect(effect);
   if (userId === game.user.id && !options?.khuzoeGiantsMightRefresh) void restoreGiantsMightTokenSize(effect);
@@ -1485,7 +1484,7 @@ Hooks.on("createActiveEffect", (effect, options, userId) => {
     const actor = effect?.parent?.actor ?? effect?.parent;
     void reconcileRageStatus(actor);
     scheduleBladesongStatusCheck(actor);
-    cleanupGrapplesIfIncapacitated(actor);
+    void reconcileGrapplerStatus(actor);
   }
   if (!options?.khuzoePaladinAuraReconcile) {
     schedulePaladinAuraReconciliation(globalThis.canvas?.scene, effect?.parent?.actor ?? effect?.parent);
@@ -1498,7 +1497,7 @@ Hooks.on("updateActiveEffect", (effect, _changes, options, userId) => {
     const actor = effect?.parent?.actor ?? effect?.parent;
     void reconcileRageStatus(actor);
     scheduleBladesongStatusCheck(actor);
-    cleanupGrapplesIfIncapacitated(actor);
+    void reconcileGrapplerStatus(actor);
   }
   if (!options?.khuzoePaladinAuraReconcile) {
     schedulePaladinAuraReconciliation(globalThis.canvas?.scene, effect?.parent?.actor ?? effect?.parent);
@@ -1522,6 +1521,7 @@ Hooks.on("updateActor", (actor, changes, options, userId) => {
       }
     }
     scheduleBladesongStatusCheck(actor);
+    void reconcileGrapplerStatus(actor);
     void handleHomebrewNpcActorUpdate(actor, changes);
     void reconcileRageStatus(actor);
   }
@@ -1538,4 +1538,7 @@ Hooks.on("updateActor", (actor, changes, options, userId) => {
 
 Hooks.on("midi-qol.preAttackRollConfig", applySpellSightRules);
 Hooks.on("midi-qol.preTargetDamageApplication", breakCharmOnHarm);
-Hooks.on("dnd5e.preUseActivity", restrictGaseousActions);
+Hooks.on("midi-qol.preTargetingV2", ({workflow, usage}) => prepareManualActivity(workflow?.activity, usage));
+Hooks.on("dnd5e.preUseActivity", prepareManualActivity);
+Hooks.on("dnd5e.activityConsumption", prepareManualActivity);
+Hooks.on("dnd5e.preUseActivity", checkShadowBladeQuantity);

@@ -1,4 +1,5 @@
 import {runSyntheticActivityData} from "./activity-compat.mjs";
+import {sceneCreatureChoices} from "./movement-compat.mjs";
 import {tokenDistanceFeet} from "./geometry.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 
@@ -63,15 +64,10 @@ export async function applySpellSightRules(workflow) {
   }
 }
 
-export function restrictGaseousActions(activity) {
+export function checkShadowBladeQuantity(activity) {
   if (activity?.item?.system?.identifier === "khuzoe-shadow-blade-weapon"
-    && (!activity.item.system.equipped || Number(activity.item.system.quantity) === 0)) {
+    && Number(activity.item.system.quantity) === 0) {
     ui.notifications.warn("Shadow Blade: richiama prima la lama con un’azione bonus.");
-    return false;
-  }
-  if (!hasSpell(activity?.item?.actor, ["gaseous-form"])) return;
-  if (activity.type === "attack" || activity.item.type === "spell") {
-    ui.notifications.warn("Gaseous Form: termina la trasformazione prima di attaccare o lanciare incantesimi.");
     return false;
   }
 }
@@ -111,8 +107,7 @@ export function enhanceSpellActions(app, section) {
     const source = doc(cat.utils.actorUtils.getFirstToken(actor));
     if (!source) return;
     const choices = [];
-    for (const target of values(source.parent.tokens)) {
-      if (!target.actor || tokenDistanceFeet(source, target) > 5) continue;
+    for (const target of sceneCreatureChoices(source)) {
       for (const effect of values(target.actor.effects)) {
         if (!active(effect)) continue;
         const identifier = state(effect).identifier;
@@ -129,23 +124,19 @@ export function enhanceSpellActions(app, section) {
         }
       }
     }
-    if (!choices.length) return ui.notifications.info("Nessun effetto pertinente entro 5 piedi.");
+    if (!choices.length) return ui.notifications.info("Nessun effetto pertinente sulla scena.");
     const selected = await cat.utils.dialogUtils.buttonDialog("Termina un effetto", "Scegli l’intervento da effettuare.",
       choices.map(choice => [choice.label, choice.effect.uuid]), {displayAsRows: true});
     const choice = choices.find(entry => entry.effect.uuid === selected);
     if (!choice) return;
     if (choice.action) {
-      if (hasSpell(actor, ["gaseous-form"])) return ui.notifications.warn("Gaseous Form: non puoi manipolare oggetti o creature.");
-      if (values(actor.statuses).some(status => ["incapacitated", "unconscious", "stunned", "paralyzed", "dead"].includes(status))) {
-        return ui.notifications.warn("Questa creatura non può compiere l’azione; deve aiutarla un’altra creatura.");
-      }
       const activity = {_id: "KhzReleaseAct001", name: choice.label, type: "utility",
         activation: {type: choice.action === "bonus" ? "bonus" : "action", value: 1, override: true}, consumption: {targets: [], spellSlot: false},
         duration: {units: "inst", override: true}, range: {units: "any", override: true},
         target: {override: true, prompt: false, affects: {type: "creature", count: "1"}, template: {}}, effects: []};
       const item = cat.utils.itemUtils.syntheticItem({name: choice.label, type: "feat",
         system: {identifier: "khuzoe-release-effect", activities: {[activity._id]: activity}}}, actor);
-      const result = await runSyntheticActivityData(activity, item, [choice.target], {config: {consume: {action: true}}});
+      const result = await runSyntheticActivityData(activity, item, [choice.target], {config: {consume: {action: true}}, options: {workflowOptions: {khuzoeManualTarget: true}}});
       if (!result || result.aborted) return;
     }
     if (choice.weapon) await updateDocumentSafely(choice.weapon, {"system.equipped": choice.recall, "system.quantity": choice.recall ? 1 : 0});

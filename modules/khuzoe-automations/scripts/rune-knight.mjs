@@ -1,4 +1,5 @@
 import {withDocumentLock} from "./operation-locks.mjs";
+import {sceneCreatureChoices} from "./movement-compat.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
 import {tokenSizeForCategory} from "./geometry.mjs";
@@ -782,9 +783,8 @@ async function activateGiantsMight({workflow, document}) {
   const targetSize = actorItem(actor, IDS.juggernaut) ? config.juggernautSize : config.baseSize;
   const targetIndex = SIZE_INDEX[targetSize];
   const changes = [];
-  const canGrow = currentSize < targetIndex && await globalThis.cat.utils.dialogUtils.confirm(document.name,
-    "C’è spazio sufficiente per raggiungere la taglia scelta senza attraversare muri o ostacoli?", {userId: ownerUserId(actor)});
-  if (Number.isFinite(currentSize) && canGrow) {
+  const canGrow = Number.isFinite(currentSize) && currentSize < targetIndex;
+  if (canGrow) {
     changes.push({key: "system.traits.size", value: targetSize, priority: 30, type: "override"});
   }
   const hasJuggernaut = Boolean(actorItem(actor, IDS.juggernaut));
@@ -972,12 +972,7 @@ async function redirectCloudRune({workflow, document}) {
   // resta invece libero, come nella capacità originale.
   if (!isFriendlyToken(original)) return;
 
-  const candidates = values(ownerToken.parent?.tokens).filter(candidate => {
-    if (!candidate.actor || candidate.hidden) return false;
-    if ([attacker.id, original.id].includes(candidate.id)) return false;
-    if (!within(ownerToken, candidate, 30)) return false;
-    return !candidate.actor.statuses?.has("dead");
-  });
+  const candidates = sceneCreatureChoices(ownerToken).filter(candidate => ![attacker.id, original.id].includes(candidate.id));
   if (!candidates.length) return;
   if (!markObjectFeature(workflow, document, "cloud-rune")) return;
 
@@ -985,7 +980,7 @@ async function redirectCloudRune({workflow, document}) {
     document.name,
     `<p><strong>${escapeHtml(original.name)}</strong> è stato colpito. Scegli una creatura diversa a cui trasferire l'attacco, oppure annulla.</p>`,
     candidates,
-    {type: "one", coverToken: ownerToken, userId: ownerUserId(ownerActor)}
+    {type: "one", coverToken: ownerToken, userId: ownerUserId(ownerActor), skipDeadAndUnconscious: false}
   );
   const redirected = selection?.result;
   if (!redirected) return;

@@ -1,0 +1,155 @@
+import {isCombatExecutor} from "./combat-events.mjs";
+import {updateDocumentSafely} from "./cat-compat.mjs";
+import {ACTIONS, MODULE, SUMMONS, summonDefinition, summonState, values} from "./summon-profiles.mjs";
+import {configureSummon, planSummon, summonDialog} from "./summon-dialog.mjs";
+import {concentrationEnded, dismiss, groupInitiative, sendSummon, setupSummonSocket, summonsOf, summonToken} from "./summon-service.mjs";
+import {controlSummon, manageSummons} from "./summon-commands.mjs";
+import {withDocumentLock} from "./operation-locks.mjs";
+
+const warn = e => { console.error("Khuzoe Automations | Evocazione", e); ui.notifications.warn(e.message ?? String(e)); };
+const running = new Set();
+async function use(item, def, action) {
+  const key = item.uuid + "/" + action;
+  if (running.has(key)) return;
+  running.add(key);
+  try {
+    if (action === "config") return await configureSummon(item, def);
+    if (action === "command") return await manageSummons(item, def);
+    const plan = await planSummon(item, def, summonsOf(item.actor, def.key).length);
+    if (!plan) return;
+    const requestId = foundry.utils.randomID();
+    const created = await sendSummon(item, "cast", {plan, requestId});
+    if (created?.length) {
+      ui.notifications.info(`${item.name} · ${created.length === 1 ? "token piazzato" : created.length + " token piazzati"}.`);
+      if (def.key === "hand") await manageSummons(item, def, {readyHand: created[0], castRequest: requestId});
+    }
+  } finally { running.delete(key); }
+}
+
+// Intercept only our explicit activities before native / Midi consumption. The GM
+// commits the entire group and its actual payment once, after the last placement.
+export function interceptSummon(activity, usage = {}) {
+  if ([usage.workflow?.workflowOptions, usage.midiOptions?.workflowOptions].some(o => o?.khuzoeInternalActivity || o?.khuzoeSummonRoll)) return;
+  const candidate = activity?.item;
+  const actor = candidate?.actor;
+  if (!actor) return;
+  const item = actor.items?.get?.(candidate.id) ?? candidate;
+  if (item.flags?.[MODULE]?.summonedPower && summonState(actor)) {
+    const state = summonState(actor);
+    void (async () => {
+      const source = await fromUuid(state.item);
+      if (source && (source.isOwner || game.user.isGM)) await manageSummons(source, summonDefinition(source), {direct: actor, directPower: item.flags[MODULE].summonedPower});
+    })().catch(warn);
+    return false;
+  }
+  if (item.flags?.cat?.automation?.source !== MODULE) return;
+  const def = summonDefinition(item);
+  const action = Object.keys(ACTIONS).find(k => ACTIONS[k] === (activity.id ?? activity._id));
+  if (def && action) {
+    if (actor.isOwner || game.user.isGM) void use(item, def, action).catch(warn);
+    return false;
+  }
+}
+
+async function manageHP(actor, change) {
+  const s = summonState(actor);
+  if (s?.key === "cannon" && change.flags?.[MODULE]?.campaignSummon?.destroyed) { await dismiss(actor); return; }
+  if (!s || change.system?.attributes?.hp?.value === undefined) return;
+  const hp = Number(actor.system.attributes.hp.value);
+  if (hp > 0) {
+    if (s.disabledAtZero) await actor.update({[`flags.${MODULE}.campaignSummon.disabledAtZero`]: false});
+    return;
+  }
+  if (s.key === "cannon" && s.repairable) {
+    if (!s.disabledAtZero) await actor.update({[`flags.${MODULE}.campaignSummon.disabledAtZero`]: true});
+  } else await dismiss(actor);
+}
+async function finishSummonDamage(w) {
+  if (!w || w.aborted) return;
+  if (!["mending","riparare"].includes(w.item?.system?.identifier) || w.activity?.type === "heal") return;
+  for (const target of values(w.targets)) {
+    const actor = target.actor;
+    if (summonState(actor)?.key !== "cannon" || actor.system.attributes.hp.value >= actor.system.attributes.hp.max) continue;
+    const roll = await new Roll("2d6").evaluate();
+    await roll.toMessage({flavor: "Mending · Torretta", speaker: ChatMessage.getSpeaker({actor})});
+    await updateDocumentSafely(actor, {"system.attributes.hp.value": Math.min(actor.system.attributes.hp.max, actor.system.attributes.hp.value + roll.total)});
+  }
+}
+async function finishCombatUpdate(combat) {
+  if (!combat?.started || !isCombatExecutor()) return;
+  const restore = values(combat.combatants).flatMap(c => {
+    const tie = c.flags?.[MODULE]?.extraTie;
+    return tie && tie.round < combat.round ? [{_id: c.id, ...(c.initiative === tie.temporary ? {initiative: tie.original} : {}),
+      [`flags.${MODULE}.-=extraTie`]: null}] : [];
+  });
+  if (restore.length) await combat.updateEmbeddedDocuments("Combatant", restore);
+  const batches = new Set(values(combat.scene?.tokens).map(t => summonState(t.actor)).filter(s => s?.key === "woodland").map(s => s.batch));
+  for (const batch of batches) await groupInitiative(combat,batch);
+  const expired = values(combat.combatants).filter(c => c.flags?.[MODULE]?.extraRound != null && c.flags[MODULE].extraRound < combat.round);
+  if (expired.length) await combat.deleteEmbeddedDocuments("Combatant", expired.map(c => c.id));
+}
+const prompted = new Set();
+async function offerNythera(actor) {
+  if (!actor?.statuses?.has("dead") && Number(actor?.system?.attributes?.death?.failure ?? 0) < 3) { prompted.delete(actor?.uuid); return; }
+  const player = values(game.users).find(u => u.active && !u.isGM && actor.testUserPermission(u, "OWNER")) ?? game.users.activeGM;
+  if (!player || player.id !== game.user.id || prompted.has(actor.uuid)) return;
+  const ny = summonsOf(actor, "nythera").find(a => summonToken(a) && a.system.attributes.hp.value > 0);
+  if (!ny) return;
+  prompted.add(actor.uuid);
+  const source = await fromUuid(summonState(ny).item);
+  if (source && await summonDialog(source.name, "<p>Consumare Nythera e tornare nella sua posizione con i suoi PF rimasti?</p>", "Rinasci")) {
+    await sendSummon(source, "return", {sceneId: canvas.scene.id, summons: [ny.uuid]});
+  }
+}
+export function registerSummonHooks() {
+  setupSummonSocket(controlSummon);
+  Hooks.on("dnd5e.preUseActivity", interceptSummon);
+  Hooks.on("midi-qol.preTargetingV2", data => interceptSummon(data?.workflow?.activity, data?.usage));
+  Hooks.on("renderApplicationV2", (app, html) => {
+    const item = app.document;
+    if (item?.documentName !== "Item" || !item.actor || !item.isOwner || !summonDefinition(item)) return;
+    const header = html.querySelector?.(".window-header");
+    if (!header || header.querySelector("[data-summon-settings]")) return;
+    const def = summonDefinition(item), button = document.createElement("button");
+    button.type = "button"; button.dataset.summonSettings = "";
+    button.textContent = ["cannon", "hand"].includes(def.key) ? "Immagine token" : "Associa Actor";
+    button.title = button.textContent + " · " + item.name;
+    button.onclick = event => { event.preventDefault(); void use(item, def, "config").catch(warn); };
+    const close = header.querySelector('[data-action="close"]');
+    header.insertBefore(button, close?.parentElement === header ? close : null);
+  });
+  Hooks.on("midi-qol.RollComplete", w => { void finishSummonDamage(w).catch(warn); });
+  Hooks.on("dnd5e.preApplyDamage", (actor, amount, changes) => {
+    const state = summonState(actor);
+    if (state?.key === "cannon" && state.repairable && amount > 0 && actor.system.attributes.hp.value <= 0) {
+      changes[`flags.${MODULE}.campaignSummon.destroyed`] = true;
+    }
+  });
+  Hooks.on("deleteActiveEffect", e => { if (isCombatExecutor()) void concentrationEnded(e).catch(warn); });
+  Hooks.on("updateActiveEffect", (e,c) => {
+    if ((c.disabled === true || c.duration?.expired) && isCombatExecutor()) void concentrationEnded(e).catch(warn);
+  });
+  Hooks.on("createActiveEffect", e => { if (e.statuses?.has("dead")) void offerNythera(e.parent).catch(warn); });
+  Hooks.on("updateActor", (a,c) => {
+    if (isCombatExecutor() && summonState(a)) void withDocumentLock(a,"summonHP", () => manageHP(a,c)).catch(warn);
+    if (c.system?.attributes?.death || c.system?.attributes?.hp) void offerNythera(a).catch(warn);
+  });
+  Hooks.on("combatStart", combat => { void finishCombatUpdate(combat).catch(warn); });
+  Hooks.on("updateCombat", (combat,c) => { if ("turn" in c || "round" in c) void finishCombatUpdate(combat).catch(warn); });
+  Hooks.on("createCombatant", c => { if (!summonState(c.actor)) void finishCombatUpdate(c.parent).catch(warn); });
+  Hooks.on("deleteToken", (t, options) => {
+    if (options?.cat?.summonRemove || !isCombatExecutor()) return;
+    const actor = game.actors.get(t.actorId);
+    if (summonState(actor) && !values(game.scenes).some(scene => summonToken(actor, scene))) void dismiss(actor).catch(warn);
+  });
+  const expire = () => {
+    if (!isCombatExecutor()) return;
+    for (const a of values(game.actors)) {
+      const end = summonState(a)?.endsAt;
+      if (end && end <= game.time.worldTime) void withDocumentLock(a, "expiry", () => game.actors.has(a.id) && dismiss(a)).catch(warn);
+    }
+  };
+  Hooks.on("updateWorldTime", expire);
+  expire();
+}
+export function registerSummonAutomations(api) { return SUMMONS.map(d => api.registerAutomation(d)); }

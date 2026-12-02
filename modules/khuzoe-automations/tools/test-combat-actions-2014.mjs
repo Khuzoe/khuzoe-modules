@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {
   COMBAT_ACTION_AUTOMATIONS,
-  canAffectBySize,
+  cleanupDeletedGrappleToken,
+  reconcileGrapplerStatus,
   registerCombatActions2014,
   useGrapple,
   useGrappleEscape,
@@ -40,14 +41,13 @@ function token(name, actor, x) {
 }
 
 const scene = {id: "Test", grid: {size: 100, distance: 5}};
-const sourceActor = actor("Source", "med");
-const targetActor = actor("Target", "lg");
+const sourceActor = actor("Source", "tiny");
+sourceActor.statuses.add("incapacitated");
+sourceActor.items.push({type: "weapon", system: {equipped: true}});
+const targetActor = actor("Target", "grg");
+targetActor.system.traits.ci.value.add("grappled");
 const source = token("Source", sourceActor, 0);
-const target = token("Target", targetActor, 100);
-
-assert.equal(canAffectBySize(sourceActor, targetActor), true);
-assert.equal(canAffectBySize(sourceActor, actor("Huge", "huge")), false);
-assert.equal(canAffectBySize(actor("Large", "lg"), actor("Huge", "huge")), true);
+const target = token("Target", targetActor, 2000);
 
 const automations = [];
 const macros = [];
@@ -96,7 +96,7 @@ globalThis.cat = {
       async applyConditions(current, conditions) { conditions.forEach(condition => current.statuses.add(condition)); }
     },
     tokenUtils: {
-      async getDistance() { return 5; },
+      getDistance() { return 100; },
       async slideToken() { slid = true; }
     },
     queryUtils: {
@@ -119,6 +119,7 @@ globalThis.cat = {
             async update(changes) {
               const value = changes["flags.khuzoe-automations.grapple.linkedEffectUuid"];
               if (value) this.flags["khuzoe-automations"].grapple.linkedEffectUuid = value;
+              if (Object.hasOwn(changes, "flags.khuzoe-automations.grapple.startedIncapacitated")) this.flags["khuzoe-automations"].grapple.startedIncapacitated = false;
               return this;
             }
           };
@@ -173,6 +174,9 @@ assert.deepEqual(targetActor.effects[0].statuses, ["grappled"]);
 assert.equal(createdEscape, 1);
 assert.equal(linked, true);
 
+target.document.x += 1000;
+await reconcileGrapplerStatus(sourceActor);
+assert.equal(targetActor.effects.length, 1, "The existing condition and changed distance do not release the grapple");
 const escapeItem = targetActor.items[0];
 dialogResults = ["acr"];
 contestedResult = 3;
@@ -190,8 +194,8 @@ const shoveItem = {
   img: "shove.webp",
   system: {identifier: "shove"}
 };
-const clearTargetActor = actor("ClearTarget", "med");
-const clearTarget = token("ClearTarget", clearTargetActor, 100);
+const clearTargetActor = actor("ClearTarget", "grg");
+const clearTarget = token("ClearTarget", clearTargetActor, 2000);
 dialogResults = ["ath", "push"];
 contestedResult = 2;
 assert.equal(await useShove({
@@ -207,4 +211,19 @@ assert.equal(await useShove({
   item: shoveItem
 }), false, "Il difensore deve vincere i pareggi");
 
-console.log("Khuzoe Automations | Grapple e Shove 2014: registrazione, taglia, contest, grapple e spinta OK.");
+dialogResults = ["ath"];
+contestedResult = 1;
+await useGrapple({workflow: grappleWorkflow, item: grappleItem});
+assert.equal(targetActor.effects.length, 1);
+sourceActor.statuses.clear();
+await reconcileGrapplerStatus(sourceActor);
+sourceActor.statuses.add("stunned");
+await reconcileGrapplerStatus(sourceActor);
+assert.equal(targetActor.effects.length, 0, "A new incapacitating condition after the grapple ends the hold");
+dialogResults = ["ath"];
+await useGrapple({workflow: grappleWorkflow, item: grappleItem});
+await cleanupDeletedGrappleToken(source.document);
+assert.equal(sourceActor.effects.length, 0);
+assert.equal(targetActor.effects.length, 0);
+assert.equal(await useGrapple({workflow: {...grappleWorkflow, targets: new Set()}, item: grappleItem}), false);
+console.log("Khuzoe Automations | Grapple e Shove, distanza, taglia, fuga, pareggi e rimozione token OK.");

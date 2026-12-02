@@ -149,8 +149,9 @@ const tracked = attack(enemy, gt, {attackRollModifierTracker: {disadvantage: {ad
 campaign.guardedTarget({workflow: tracked, document: defense, sourceToken: gt.document});
 assert.equal(trackerAdditions, 1, "Midi 14 deve ricevere lo svantaggio nel tracker del tiro");
 ga.attackRoll = d20(); await campaign.recordFirstAttack({workflow: ga, document: defense});
-garun.effects = []; await campaign.activateGuard({document: defense}); assert.equal(garun.effects.length, 0);
-game.combat.turn = 1; await campaign.activateGuard({document: defense}); assert.equal(garun.effects.length, 0);
+garun.effects = []; await campaign.activateGuard({document: defense}); assert.equal(garun.effects.length, 1, "Manual use after an attack");
+garun.effects = []; game.combat.turn = 1; await campaign.activateGuard({document: defense}); assert.equal(garun.effects.length, 1, "Manual use outside the actor's turn");
+garun.effects = [];
 
 // Premonition applies after a hit, caps at Wisdom, cannot duplicate a callback, and ignores misses/allies.
 const hit = attack(enemy, gt, {attackRoll: d20()});

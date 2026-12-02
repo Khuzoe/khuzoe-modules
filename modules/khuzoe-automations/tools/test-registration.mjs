@@ -47,7 +47,39 @@ globalThis.cat = {
 const {canManageAutomations} = await import("../scripts/main.mjs");
 onceHooks.get("catReady")();
 
-assert.equal(automations.length, 170);
+// Midi prepares a clone before targeting and D&D5e prepares another after the usage dialog.
+const ownedItem = {id: "grapple", flags: {cat: {automation: {source: "khuzoe-automations"}}}};
+const actorItems = new Map([[ownedItem.id, ownedItem]]);
+ownedItem.actor = {items: actorItems};
+const original = {item: ownedItem, target: {affects: {type: "creature"}}, range: {value: 5, reach: 5, long: 15, units: "ft"}};
+const transient = () => ({...original, range: {...original.range}, item: {...ownedItem}});
+const workflow = {activity: transient(), workflowOptions: {}};
+const usage = {workflow, consume: {action: true, spellSlot: true, resources: true}};
+onHooks.get("midi-qol.preTargetingV2")({workflow, usage});
+assert.deepEqual(workflow.activity.range, {value: null, reach: null, long: null, units: "any"});
+assert.equal(workflow.workflowOptions.allowIncapacitated, true);
+const finalCopy = transient();
+finalCopy.range = {units: "touch", reach: 5};
+onHooks.get("dnd5e.activityConsumption")(finalCopy, usage, {}, {});
+assert.equal(finalCopy.range.units, "any");
+assert.deepEqual(usage.consume, {action: true, spellSlot: true, resources: true});
+onHooks.get("dnd5e.activityConsumption")(original, usage);
+assert.deepEqual(original.range, {value: 5, reach: 5, long: 15, units: "ft"});
+const unrelated = {...transient(), item: {flags: {}}};
+onHooks.get("dnd5e.activityConsumption")(unrelated, {workflow: {workflowOptions: {}}});
+assert.deepEqual(unrelated.range, original.range);
+const passive = transient();
+onHooks.get("dnd5e.activityConsumption")(passive, {workflow: {workflowOptions: {khuzoeInternalActivity: true}}});
+assert.deepEqual(passive.range, original.range);
+const manualStrike = transient();
+onHooks.get("dnd5e.activityConsumption")(manualStrike, {workflow: {workflowOptions: {khuzoeInternalActivity: true, khuzoeManualTarget: true}}});
+assert.equal(manualStrike.range.units, "any");
+const area = {...transient(), target: {template: {type: "cone", size: "15"}}};
+onHooks.get("dnd5e.activityConsumption")(area, usage);
+assert.deepEqual(area.range, original.range);
+assert.deepEqual(area.target.template, {type: "cone", size: "15"});
+
+assert.equal(automations.length, 176);
 assert.equal(macros.length, 181);
 assert.ok(automations.some(data => data.identifier === "abbraccio-di-ginevra" && data.rules === "2024"));
 assert.ok(!automations.some(data => data.identifier === "shield" && data.type === "feat"));

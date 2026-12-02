@@ -1,9 +1,7 @@
 import {withDocumentLock} from "./operation-locks.mjs";
-import {circularAuraTokenDistance} from "./geometry.mjs";
 import {isAuraCreature} from "./aura-targeting.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {adjustAppliedDamage, appliedDamageAmount, damageDealt} from "./damage-adjustment.mjs";
-import {distanceInScene} from "./movement-compat.mjs";
 import {weaponCantripAttack} from "./weapon-cantrips.mjs";
 import {healActor} from "./healing.mjs";
 import {runSyntheticActivityData, runSyntheticActivity, runSnapshotActivityData} from "./activity-compat.mjs";
@@ -599,11 +597,10 @@ export async function prepareAuraVitalityHealing({workflow, document, item}) {
     return true;
   }
 
-  const source = tokenDocument(workflow?.token ?? globalThis.cat?.utils?.actorUtils?.getFirstToken?.(spell.actor));
   const active = values(spell.actor?.effects).some(effect => effect.flags?.cat?.identifier === SPELL_2014_EFFECT_IDS.auraVitality
     && effect.active !== false && !effect.disabled);
-  if (!active || !isAuraCreature(source) || circularAuraTokenDistance(source, targets[0]) > 30 + 1e-6) {
-    globalThis.ui?.notifications?.warn?.(`${spell.name}: la cura richiede un'aura attiva e un bersaglio nel suo cerchio.`);
+  if (!active) {
+    globalThis.ui?.notifications?.warn?.(`${spell.name}: la cura richiede un'aura attiva.`);
     return true;
   }
   await globalThis.cat.utils.workflowUtils.updateTargets(workflow, [targets[0]]);
@@ -665,7 +662,7 @@ export async function summonGuardianOfFaith({workflow, document, item}) {
       }
     }
   });
-  const placed = await summon.place(distanceInScene(30, workflow.token), {token: tokenDocument(workflow.token)});
+  const placed = await summon.place(0, {token: tokenDocument(workflow.token)});
   if (!placed) await manager.deleteSummon(summon);
   return placed;
 }

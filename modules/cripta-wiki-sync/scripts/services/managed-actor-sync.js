@@ -3564,10 +3564,10 @@ async function applyManagedDocumentPatches(documentValue, rawPatches, applyUpdat
 
 async function applyManagedActorDocumentUpdate(actor, command) {
     const invalidChance = command?.patches?.some(patch =>
-        patch.path === "flags.khuzoe-automations.midiRollConfig.incomingAttackLowChance"
+        ["flags.khuzoe-automations.midiRollConfig.incomingAttackLowChance", "flags.khuzoe-automations.midiRollConfig.incomingDamageLowChance"].includes(patch.path)
         && patch.value !== null && !(Number.isFinite(patch.value) && patch.value >= 0 && patch.value <= 100));
     if (invalidChance) {
-        return {status: "failed", error: "La probabilità di un tiro da 1 a 7 deve essere compresa tra 0 e 100."};
+        return {status: "failed", error: "Le probabilità dei tiri contro il bersaglio devono essere comprese tra 0 e 100."};
     }
     if ((command?.patches || []).some((patch) => patch.path === "system.attributes.prof")) {
         return { status: "failed", error: "Il bonus di competenza è calcolato da D&D5e. Modifica il GS, il livello o l'effetto che lo determina." };
@@ -5018,10 +5018,13 @@ function buildManagedActorDocument(actor, media, link = {}, iconStates = {}) {
         } : {})
     };
     document.definition.items = items;
-    const incomingAttackLowChance = actor._source?.flags?.["khuzoe-automations"]?.midiRollConfig?.incomingAttackLowChance;
-    if (Number.isFinite(incomingAttackLowChance) && incomingAttackLowChance >= 0 && incomingAttackLowChance <= 100) {
-        document.definition.flags = {"khuzoe-automations": {midiRollConfig: {incomingAttackLowChance}}};
+    const storedRolls = actor._source?.flags?.["khuzoe-automations"]?.midiRollConfig;
+    const midiRollConfig = {};
+    for (const key of ["incomingAttackLowChance", "incomingDamageLowChance"]) {
+        const chance = storedRolls?.[key];
+        if (Number.isFinite(chance) && chance >= 0 && chance <= 100) midiRollConfig[key] = chance;
     }
+    if (Object.keys(midiRollConfig).length) document.definition.flags = {"khuzoe-automations": {midiRollConfig}};
     document.definition.editor = buildManagedEditorMetadata(actor);
     return document;
 }

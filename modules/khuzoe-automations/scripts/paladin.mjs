@@ -202,11 +202,6 @@ function layOnHandsMode(activityId) {
   if (activityId === PALADIN_ACTIVITY_IDS.layDisease) return "disease";
 }
 
-function invalidLayOnHandsCreature(actor) {
-  const type = globalThis.cat.utils.actorUtils.typeOrRace(actor);
-  return ["construct", "undead"].includes(type);
-}
-
 async function chooseConditionEffect(item, target, mode) {
   const status = mode === "poison" ? "poisoned" : "diseased";
   const effects = effectsWithStatus(target.actor, status);
@@ -235,36 +230,26 @@ async function prepareLayOnHands({workflow, document, item}) {
     return true;
   }
   const target = targets[0];
-  if (invalidLayOnHandsCreature(target.actor)) {
-    notify(`${feature.name} non ha effetto su costrutti o non morti.`);
-    return true;
-  }
-
   const remaining = layOnHandsRemaining(feature);
   if (mode === "heal") {
     const hp = target.actor.system?.attributes?.hp ?? {};
     const missing = Math.max(0, Number(hp.max ?? 0) - Number(hp.value ?? 0));
-    const maximum = Math.min(remaining, missing);
     if (remaining <= 0) {
       notify(`${feature.name}: la riserva è esaurita.`);
       return true;
     }
-    if (maximum <= 0) {
-      notify(`${target.name} è già al massimo dei punti ferita.`);
-      return true;
-    }
     const selected = await globalThis.cat.utils.dialogUtils.numberDialog(
       feature.name,
-      `<p>Scegli quanti punti della riserva usare per curare <strong>${escapeHtml(target.name)}</strong>. Disponibili: <strong>${remaining}</strong>.</p>`,
+      `<p>Scegli quanti punti della riserva usare per curare <strong>${escapeHtml(target.name)}</strong>. Riserva disponibile: <strong>${remaining}</strong>. PF mancanti: <strong>${missing}</strong>.</p>`,
       {
         label: "Punti ferita",
         name: "amount",
-        options: {min: 1, max: maximum, step: 1, value: maximum}
+        options: {min: 1, max: remaining, step: 1, value: Math.min(remaining, missing) || 1}
       },
       {userId: ownerUserId(feature.actor)}
     );
     if (selected === undefined || selected === null || selected === false || selected === "") return true;
-    const amount = clamp(Math.floor(Number(selected) || 0), 1, maximum);
+    const amount = clamp(Math.floor(Number(selected) || 0), 1, remaining);
     workflow.khuzoeLayOnHands = {mode, amount, target};
     return;
   }
@@ -288,10 +273,7 @@ async function finishLayOnHands({workflow, document, item}) {
   }
 
   if (pending.mode === "heal") {
-    const hp = pending.target.actor.system?.attributes?.hp ?? {};
-    const missing = Math.max(0, Number(hp.max ?? 0) - Number(hp.value ?? 0));
-    const amount = Math.min(pending.amount, missing, layOnHandsRemaining(feature));
-    if (amount <= 0) return;
+    const amount = pending.amount;
     const activity = itemActivity(feature, PALADIN_ACTIVITY_IDS.layTechnicalHeal);
     if (!activity?.toObject) throw new Error("Attività tecnica di guarigione Lay on Hands non disponibile.");
     const activityData = activity.toObject();
@@ -308,7 +290,8 @@ async function finishLayOnHands({workflow, document, item}) {
         consumeUsage: false,
         consumeResources: false,
         spellSlot: false,
-        userId: ownerUserId(feature.actor)
+        userId: ownerUserId(feature.actor),
+        options: {workflowOptions: {khuzoeManualTarget: true}}
       }
     );
     if (!result || result.aborted) await refundResources(receipt);

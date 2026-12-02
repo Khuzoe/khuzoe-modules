@@ -1,11 +1,13 @@
 import { clearSeriesPresentation, rollGroups } from "./roll-groups.mjs";
 import { concentrationRows } from "./concentration.mjs";
-import { historyCards, readHistoryRow } from "./history-cards.mjs";
+import { historyCards, readHistoryRows } from "./history-cards.mjs";
+import { externalRowStyle } from "./roll-summary.mjs";
 
 const observedLogs = new WeakSet();
 const deleteMenus = new WeakMap();
 const concealed = '[hidden], [aria-hidden="true"], [data-concealed], .secret:not(.revealed), .deleting';
 const historySizeFromAttribute = CSS.supports("contain-intrinsic-block-size", "auto attr(data-khhud-resting px, 0px)");
+const orderFromAttribute = CSS.supports("order", "attr(data-khhud-log-order type(<integer>), 0)");
 let nextPanelId = 0;
 let historyTrayRuleReady = false;
 
@@ -79,11 +81,18 @@ function followChatBottom(scroll, openAtBottom, signal) {
       if (following && !atEnd(top, end)) scroll.scrollTo({ top: end, behavior: "instant" });
     }
   }
-  scroll.addEventListener("scroll", () => {
-    // Geometry normally changes only on resize. An unchanged scroll state needs
-    // no new layout read after Foundry has updated the jump-to-bottom control.
+  function checkBoundary() {
     if (bottom !== undefined && following !== atEnd(scroll.scrollTop, bottom)) sync(false);
-  }, { signal, passive: true });
+  }
+  function trackBoundary() {
+    // Foundry already classifies the interior of the log on this event. Only
+    // distinguish the final pixel when the reader leaves or approaches the end.
+    if (!following && scroll.classList?.contains("scrolled")) return;
+    checkBoundary();
+  }
+  scroll.addEventListener("scroll", trackBoundary, { signal, passive: true });
+  // Also handle a host that updates its scroll classification after our listener.
+  scroll.addEventListener("scrollend", trackBoundary, { signal, passive: true });
   return () => sync(true);
 }
 
@@ -137,7 +146,7 @@ class ChatHistory extends HTMLElement {
           this.sizes.observe(target, { box: "border-box" });
         }
       }
-    }, { root: this.parentElement, rootMargin: "320px 0px" });
+    }, { root: this.parentElement, rootMargin: "1000px 0px" });
     this.sizes.observe(this.parentElement);
     this.sizes.observe(this.log);
     for (const card of this.log.children) this.track(card);
@@ -212,7 +221,7 @@ export function addCardDeleteOption(_app, entries) {
 }
 
 function visibleEntry(element) {
-  return element && !element.matches(concealed) && readHistoryRow(element, row => getComputedStyle(row).display !== "none");
+  return element && !element.matches(concealed) && getComputedStyle(element).display !== "none";
 }
 
 function canGroupReceipt(doc) {
@@ -291,23 +300,52 @@ export function watchReceiptGroups(_app, root, _context, options) {
   // A reordered row borrows the chronological slot of another visible row.
   const rollSlots = new Map();
   const changedSlots = new Set();
+  let shiftedRanks = false;
   const anchors = new Map();
   const ledgers = new Map();
   const updateHistory = historyCards(log, cardMembers, rollSlots, head => ledgers.get(seriesTails.get(head)?.tail ?? head));
   const changedReceipts = new Set();
   const maskedRows = new WeakMap();
   const rollOrigins = new WeakMap();
-  const hasReceipt = el => Array.from(groups.get(el.dataset.messageId)?.receipts ?? []).some(receipt => attached.get(receipt) === el);
+  const hiddenRoll = `${concealed}, .secret-roll, .dsn-hide, [style*="display: none"], [style*="display:none"]`
+    + (game.user.isGM ? "" : ", .gm-only");
+  let repeatPanel;
+  function syncRepeatPanel() {
+    // Linked HP records and concentration saves belong to the action above.
+    // Inspect only the end of this viewer's log, including after a replacement.
+    let panel;
+    for (let row = log.lastElementChild; row; row = row.previousElementSibling) {
+      if (!row.matches(".chat-message") || attached.has(row) || concentrationParents.has(row)
+        || row.matches(`${hiddenRoll}, .khhud-reduced-duplicate, [data-khhud-obsolete-attack]`)) continue;
+      const doc = game.messages.get(row.dataset.messageId);
+      if (doc?.visible === false) continue;
+      if (doc?.isContentVisible) {
+        const controls = row.querySelector(".chat-card .card-buttons[data-khhud-roll-controls]");
+        const damage = controls?.querySelector(".midi-qol-damage-roll .dice-total");
+        if (damage?.textContent.trim() && !damage.closest(hiddenRoll)) panel = controls;
+      }
+      break;
+    }
+    if (repeatPanel === panel) return;
+    repeatPanel?.removeAttribute("data-khhud-repeat-controls");
+    panel?.setAttribute("data-khhud-repeat-controls", "");
+    repeatPanel = panel;
+  }
+  const hasReceipt = el => {
+    const group = groups.get(el.dataset.messageId);
+    if (group) for (const receipt of group.receipts) if (attached.get(receipt) === el) return true;
+    return false;
+  };
   const updateRolls = rollGroups(log, attached, (el, tail, slot, members, anchor) => {
-    updateHistory(el);
+    const previous = seriesTails.get(el);
+    if (!anchor || members || previous !== anchor || cardMembers.has(el)) updateHistory(el);
     if (members) cardMembers.set(el, members);
     else cardMembers.delete(el);
     if ((rollSlots.get(el) ?? el) !== slot) {
       if (slot === el) rollSlots.delete(el);
       else rollSlots.set(el, slot);
       changedSlots.add(el);
-    }
-    const previous = seriesTails.get(el);
+    } else if (shiftedRanks) changedSlots.add(el);
     if (previous === anchor) return;
     if (anchor) seriesTails.set(el, anchor);
     else seriesTails.delete(el);
@@ -315,7 +353,7 @@ export function watchReceiptGroups(_app, root, _context, options) {
     for (const receipt of groups.get(el.dataset.messageId)?.receipts ?? []) changedReceipts.add(receipt);
   }, hasReceipt, previousTail => {
     for (const receipt of ledgers.get(previousTail) ?? []) changedReceipts.add(receipt);
-  });
+  }, moveCheckTail);
 
   function idsInCard(head) {
     if (head.hasAttribute("data-khhud-roll-follow")) return new Set();
@@ -351,8 +389,19 @@ export function watchReceiptGroups(_app, root, _context, options) {
   function refreshRolls(rows) {
     updateRolls(rows);
     if (changedReceipts.size || changedSlots.size) positionLedgers(new Set(), new Set());
+    syncRepeatPanel();
   }
-  log.addEventListener("khhud-roll-targets-changed", e => refreshRolls([e.target]));
+  const targetChanges = new Set();
+  log.addEventListener("khhud-roll-targets-changed", event => {
+    const row = event.target.closest(".chat-message");
+    if (row?.parentElement !== log) return;
+    if (!targetChanges.size) queueMicrotask(() => {
+      const rows = [...targetChanges].filter(el => el.parentElement === log);
+      targetChanges.clear();
+      if (rows.length) refreshRolls(rows);
+    });
+    targetChanges.add(row);
+  });
   log.addEventListener("khhud-roll-surface-changed", e => {
     const head = e.target.closest(".chat-message");
     if (head?.hasAttribute("data-khhud-roll-next") && !head.hasAttribute("data-khhud-roll-follow")) {
@@ -367,25 +416,43 @@ export function watchReceiptGroups(_app, root, _context, options) {
   let first = 0;
   let last = 0;
 
+  // In A B C A, keep B and C at their existing CSS order. Transfer their
+  // ranks to the earlier slots, then assign fresh ranks only to A. The
+  // grouper calls this only for an uninterrupted suffix of the physical log.
+  function moveCheckTail(slots, index, count) {
+    if (!log.classList.contains("khhud-reordered-log")) return;
+    const cut = slots.length - count;
+    for (let i = index; i < cut; i++) ranks.set(slots[i], ranks.get(slots[i + count]));
+    for (let i = cut; i < slots.length; i++) ranks.set(slots[i], last += 2);
+    shiftedRanks = true;
+  }
+
   function writeOrder(el) {
     const source = anchors.get(el);
     const row = source ?? el;
     const rank = ranks.get(rollSlots.get(row) ?? row);
     if (rank === undefined) return;
     const value = String(source ? rank + 1 : rank);
-    if (el.style.getPropertyValue("--khhud-log-order") !== value) el.style.setProperty("--khhud-log-order", value);
+    if (orderFromAttribute) {
+      if (el.dataset.khhudLogOrder !== value) el.dataset.khhudLogOrder = value;
+    } else if (el.style.getPropertyValue("--khhud-log-order") !== value) el.style.setProperty("--khhud-log-order", value);
+  }
+
+  function clearOrder(el) {
+    if (orderFromAttribute) el.removeAttribute("data-khhud-log-order");
+    else el.style.removeProperty("--khhud-log-order");
   }
 
   function setPositions(added, touched) {
+    shiftedRanks = false;
     for (const el of changedSlots) touched.add(el);
     changedSlots.clear();
     const wasOrdered = log.classList.contains("khhud-reordered-log");
-    log.classList.toggle("khhud-grouped-log", attached.size > 0);
     if (!attached.size && !rollSlots.size) {
       if (wasOrdered) {
         log.classList.remove("khhud-reordered-log");
         for (const el of log.children) {
-          el.style.removeProperty("--khhud-log-order");
+          clearOrder(el);
           ranks.delete(el);
         }
       }
@@ -410,7 +477,7 @@ export function watchReceiptGroups(_app, root, _context, options) {
       for (const el of head.reverse()) { ranks.set(el, first -= 2); touched.add(el); }
     }
     // First pair, or a middle insertion without a previous position.
-    if (!wasOrdered || added.size) {
+    if (!wasOrdered || added.size || last > 1_000_000_000 || first < -1_000_000_000) {
       first = last = 0;
       for (const el of log.children) { ranks.set(el, last); last += 2; }
       for (const el of log.children) writeOrder(el);
@@ -459,6 +526,7 @@ export function watchReceiptGroups(_app, root, _context, options) {
       }
       changedReceipts.clear();
       for (const tail of affected) {
+        updateHistory(tail);
         const receipts = ledgers.get(tail);
         tail.classList.toggle("khhud-joined-next", !!receipts.length);
         if (!receipts.length) { ledgers.delete(tail); continue; }
@@ -477,11 +545,12 @@ export function watchReceiptGroups(_app, root, _context, options) {
         setOpen(receipts, open);
       }
     }
-    setPositions(added, touched);
     for (const row of touched) updateHistory(row);
+    for (const row of changedSlots) if (!row.hasAttribute("data-khhud-roll-follow")) updateHistory(row);
+    setPositions(added, touched);
   }
 
-  function refresh(group, touched, visible = visibleEntry) {
+  function refresh(group, touched, visible) {
     const source = byId.get(group.id);
     const message = source && game.messages.get(group.id);
     const usable = message?.isContentVisible && message.visible !== false && !message.flags?.["midi-qol"]?.undoDamage && visible(source)
@@ -514,19 +583,55 @@ export function watchReceiptGroups(_app, root, _context, options) {
     }
   }
 
+  function readVisibility(affected) {
+    const visibility = new Map();
+    for (const group of affected) {
+      const source = byId.get(group.id);
+      if (!source) continue;
+      visibility.set(source, false);
+      for (const receipt of group.receipts) visibility.set(receipt, false);
+    }
+    readHistoryRows(visibility.keys(), () => {
+      for (const row of visibility.keys()) visibility.set(row, visibleEntry(row));
+    });
+    return row => visibility.get(row);
+  }
+
+  const observedStyles = new WeakMap();
+  const observeOptions = { attributeFilter: ["class", "style", "hidden", "aria-hidden", "data-concealed", "data-khhud-series-light"], attributeOldValue: true };
+  function observeRow(group, row) {
+    observedStyles.set(row, externalRowStyle(row));
+    group.observer.observe(row, observeOptions);
+  }
+
   function groupFor(id) {
     if (groups.has(id)) return groups.get(id);
     const group = { id, receipts: new Set() };
     // Root visibility changes matter only for the two ends of an actual link.
     group.observer = new MutationObserver(records => {
-      // Moving the seam under a roll only changes its bottom margin and corners.
-      // Do not force a new computed-style read for each receipt we just positioned.
-      if (records.every(record => record.attributeName === "class" &&
-        withoutSeam(record.oldValue) === withoutSeam(record.target.className))) return;
+      const source = byId.get(id);
+      const styles = new Set();
+      let check = false, palette = false;
+      for (const record of records) {
+        if (record.attributeName === "style") styles.add(record.target);
+        else if (record.attributeName === "data-khhud-series-light") palette ||= record.target === source;
+        else if (record.attributeName !== "class" || withoutSeam(record.oldValue) !== withoutSeam(record.target.className)) check = true;
+      }
+      for (const row of styles) {
+        const external = externalRowStyle(row);
+        if (observedStyles.get(row) !== external) check = true;
+        observedStyles.set(row, external);
+        palette ||= row === source;
+      }
+      if (!check) {
+        if (palette) for (const receipt of group.receipts) if (attached.get(receipt) === source) syncReceiptPalette(receipt, source);
+        return;
+      }
       const touched = new Set();
-      refresh(group, touched);
+      refresh(group, touched, readVisibility([group]));
       if (touched.size) updateRolls(touched);
       positionLedgers(new Set(), touched);
+      syncRepeatPanel();
     });
     groups.set(id, group);
     return group;
@@ -546,7 +651,7 @@ export function watchReceiptGroups(_app, root, _context, options) {
     for (const el of removed) {
       updateHistory(el);
       rollSlots.delete(el);
-      el.style.removeProperty("--khhud-log-order");
+      clearOrder(el);
       if (rollOrigins.has(el)) changedOrigins.add(rollOrigins.get(el));
       maskedRows.get(el)?.disconnect();
       maskedRows.delete(el);
@@ -611,22 +716,15 @@ export function watchReceiptGroups(_app, root, _context, options) {
     for (const el of removed) if (!byId.has(el.dataset.messageId)) expanded.delete(el.dataset.messageId);
     // Read all visibility states before writing seams, avoiding one style flush
     // per pair when Foundry mounts a whole history page.
-    const visibility = new Map();
-    for (const group of affected) {
-      const source = byId.get(group.id);
-      if (!source) continue;
-      visibility.set(source, visibleEntry(source));
-      for (const receipt of group.receipts) visibility.set(receipt, visibleEntry(receipt));
-    }
+    const visible = readVisibility(affected);
     for (const group of affected) {
       group.observer.disconnect();
-      refresh(group, touched, el => visibility.get(el));
+      refresh(group, touched, visible);
       if (!group.receipts.size) { groups.delete(group.id); continue; }
       const source = byId.get(group.id);
       if (!source) continue;
-      const options = { attributeFilter: ["class", "style", "hidden", "aria-hidden", "data-concealed", "data-khhud-series-light"], attributeOldValue: true };
-      group.observer.observe(source, options);
-      for (const receipt of group.receipts) group.observer.observe(receipt, options);
+      observeRow(group, source);
+      for (const receipt of group.receipts) observeRow(group, receipt);
     }
     for (const el of updateConcentration(newRows, removed)) boundaries.add(el);
     for (const id of changedOrigins) {
@@ -636,7 +734,9 @@ export function watchReceiptGroups(_app, root, _context, options) {
     for (const el of touched) boundaries.add(el);
     const appended = !removed.size && newRows.length === 1 && boundaries.size === 1 ? newRows[0] : null;
     updateRolls(boundaries, appended);
+    if (appended) updateHistory(seriesTails.get(appended)?.head);
     positionLedgers(added, touched);
+    syncRepeatPanel();
   }
 
   const observer = new MutationObserver(records => {

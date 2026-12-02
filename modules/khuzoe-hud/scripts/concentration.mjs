@@ -1,4 +1,4 @@
-import { readHistoryRow } from "./history-cards.mjs";
+import { readHistoryRows } from "./history-cards.mjs";
 
 const scope = "khuzoe-hud";
 const flags = message => message?.flags?.[scope] ?? {};
@@ -225,24 +225,29 @@ export function concentrationRows(log, byId, attachedTo = new Map()) {
     if (previousHost) touched.add(previousHost);
     group.section?.remove();
     group.section = null;
-    const source = [...group.parents].find(el => {
+    const source = readHistoryRows(group.parents, () => [...group.parents].find(el => {
       const doc = game.messages.get(el.dataset.messageId);
       return el.parentElement === log && doc?.isContentVisible && doc.visible !== false && !el.matches(concealed)
-        && readHistoryRow(el, row => row.checkVisibility({ visibilityProperty: true }));
-    });
+        && el.checkVisibility({ visibilityProperty: true });
+    }));
     const host = source?.querySelector(":scope > .message-content");
     const results = new Map(), resolved = new Set(), rows = [];
     for (const el of group.children) {
       el.classList.remove(attached);
       attachedTo.delete(el);
       touched.add(el);
-      const entry = host && readHistoryRow(el, info);
-      if (!entry) continue;
-      entry.messageId = el.dataset.messageId;
-      rows.push(el);
-      if (entry.request) resolved.add(entry.request);
-      if (!results.has(entry.id) || entry.request) results.set(entry.id, entry);
     }
+    if (!host) return;
+    readHistoryRows(group.children, () => {
+      for (const el of group.children) {
+        const entry = info(el);
+        if (!entry) continue;
+        entry.messageId = el.dataset.messageId;
+        rows.push(el);
+        if (entry.request) resolved.add(entry.request);
+        if (!results.has(entry.id) || entry.request) results.set(entry.id, entry);
+      }
+    });
     if (!rows.length) return;
     const section = document.createElement("section");
     section.className = "khhud-concentration";

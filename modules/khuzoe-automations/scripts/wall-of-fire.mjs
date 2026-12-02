@@ -9,7 +9,6 @@ const VERSION = RELEASE_VERSION;
 const STATE_FLAG = "wallOfFire";
 const WALL_THICKNESS_FEET = 1;
 const HOT_DISTANCE_FEET = 10;
-const MAX_RANGE_FEET = 120;
 
 export const WALL_OF_FIRE_IDENTIFIER = "wall-of-fire";
 export const WALL_OF_FIRE_UUID = "Compendium.khuzoe-automations.KhuzoeSpells2014.Item.KhzWallFire14001";
@@ -302,14 +301,6 @@ function templateRay(template, distanceFeet) {
   };
 }
 
-function templateWithinRange(template, token, maximum = MAX_RANGE_FEET) {
-  const center = tokenDocument(token)?.object?.center ?? token?.center;
-  if (!center || !template) return true;
-  const distance = Math.hypot(Number(template.x) - center.x, Number(template.y) - center.y)
-    / pixelsPerFoot(template.parent);
-  return distance <= maximum + 0.01;
-}
-
 async function createRegion(scene, data) {
   const create = globalThis.cat?.utils?.documentUtils?.createEmbeddedDocuments;
   if (typeof create === "function") {
@@ -475,10 +466,6 @@ export async function placeWallOfFire({workflow, activity, actor, item, token} =
         fillColor: globalThis.game?.user?.color ?? "#ff6a00"
       });
       if (!template) return abortWorkflow(workflow);
-      if (!templateWithinRange(template, token)) {
-        await deleteDocument(template);
-        return abortWorkflow(workflow, `${item.name}: il punto iniziale deve trovarsi entro ${MAX_RANGE_FEET} ft.`);
-      }
       const ray = templateRay(template, length);
       const linePreview = {
         left: buildLineRegionShapes({
@@ -518,10 +505,6 @@ export async function placeWallOfFire({workflow, activity, actor, item, token} =
         fillColor: globalThis.game?.user?.color ?? "#ff6a00"
       });
       if (!template) return abortWorkflow(workflow);
-      if (!templateWithinRange(template, token)) {
-        await deleteDocument(template);
-        return abortWorkflow(workflow, `${item.name}: il centro dell'anello deve trovarsi entro ${MAX_RANGE_FEET} ft.`);
-      }
       const center = {x: Number(template.x), y: Number(template.y)};
       const circlePreview = {
         inward: buildCircleRegionShapes({

@@ -44,8 +44,6 @@
     "ShortSave": "TS",
     "AbilityIcon": "Illustrazione dell’abilità",
     "DamageTypeIcon": "Tipo di danno: {type}",
-    "Hit": "Colpito",
-    "Miss": "Mancato",
     "SavePassed": "Superato",
     "SavePrompt": "TS su {ability}",
     "SavePromptDC": "TS su {ability} · CD {dc}",

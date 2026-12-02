@@ -2,7 +2,7 @@
   "id": "khuzoe-automations",
   "title": "Khuzoe Automations",
   "description": "Automazioni D&D 5e per Foundry VTT v14 integrate con Coven's Automation Toolkit.",
-  "version": "0.28.18",
+  "version": "0.28.20",
   "library": false,
   "socket": true,
   "compatibility": {
@@ -74,7 +74,7 @@
     {
       "name": "KhuzoeSpells2014",
       "label": "Khuzoe Automations — Incantesimi 2014",
-      "path": "packs/khuzoe-spells-2014-v18",
+      "path": "packs/khuzoe-spells-2014-v20",
       "type": "Item",
       "module": "khuzoe-automations"
     },
@@ -88,14 +88,14 @@
     {
       "name": "KhuzoeClassFeatures2014",
       "label": "Khuzoe Automations — Capacità di classe 2014",
-      "path": "packs/khuzoe-class-features-2014-v26",
+      "path": "packs/khuzoe-class-features-2014-v27",
       "type": "Item",
       "module": "khuzoe-automations"
     },
     {
       "name": "KhuzoeSummons2014",
       "label": "Khuzoe Automations — Evocazioni 2014",
-      "path": "packs/khuzoe-summons-2014-v7",
+      "path": "packs/khuzoe-summons-2014-v8",
       "type": "Actor",
       "module": "khuzoe-automations"
     },

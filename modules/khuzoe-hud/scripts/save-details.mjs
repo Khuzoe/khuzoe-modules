@@ -19,18 +19,25 @@ function toggleSaveDetails(event) {
   const win = doc.defaultView;
   const events = new AbortController();
   const options = { signal: events.signal };
-  const sizes = new ResizeObserver(position);
+  let frame = 0;
+  const sizes = new ResizeObserver(schedulePosition);
 
   function close(restoreFocus = false) {
     events.abort();
     sizes.disconnect();
+    if (frame) win.cancelAnimationFrame(frame);
     if (panel.matches(":popover-open")) panel.hidePopover();
     button.setAttribute("aria-expanded", "false");
     if (active?.panel === panel) active = undefined;
     if (restoreFocus && button.isConnected) button.focus({ preventScroll: true });
   }
 
+  function schedulePosition() {
+    if (!frame && !events.signal.aborted) frame = win.requestAnimationFrame(position);
+  }
+
   function position() {
+    frame = 0;
     const anchor = badge.getBoundingClientRect();
     const bounds = card.getBoundingClientRect();
     const clip = pane?.getBoundingClientRect();
@@ -60,9 +67,9 @@ function toggleSaveDetails(event) {
   sizes.observe(card);
   sizes.observe(badge);
   if (pane) sizes.observe(pane);
-  win.addEventListener("resize", position, options);
+  win.addEventListener("resize", schedulePosition, options);
   win.addEventListener("scroll", e => {
-    if (!panel.contains(e.target)) position();
+    if (e.target === win || e.target.contains?.(badge)) schedulePosition();
   }, { ...options, capture: true, passive: true });
   doc.addEventListener("keydown", e => {
     if (e.key !== "Escape") return;

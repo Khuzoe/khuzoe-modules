@@ -104,21 +104,17 @@ export async function collectEmbraceCharges({document: item, workflow} = {}) {
   await changeGinevraCharges(actor, "collect", {itemUuid: item.uuid, effectId: embrace(actor, item)?.id, amount, workflowId: id});
 }
 
-function chosenTarget(workflow, actor) {
+function chosenTarget(workflow) {
   const targets = values(workflow?.targets).map(tokenDocument).filter(token => token?.actor);
-  if (targets.length !== 1) return null;
-  const source = tokenDocument(workflow?.token) ?? tokenDocument(cat.utils.actorUtils.getFirstToken(actor));
-  if (!source) return null;
-  const distance = source.uuid === targets[0].uuid ? 0 : cat.utils.tokenUtils?.getDistance?.(source, targets[0]);
-  return Number.isFinite(distance) && distance <= 60 ? targets[0] : null;
+  return targets.length === 1 ? targets[0] : null;
 }
 
 export function validateEmbraceAction({document: item, workflow} = {}) {
   if (!item?.actor || ![LIFE, DEATH].includes(workflow?.activity?.id)) return;
   const charges = Number(embrace(item.actor, item)?.flags?.[MODULE]?.charges ?? 0);
-  if (charges > 0 && chosenTarget(workflow, item.actor)) return;
+  if (charges > 0 && chosenTarget(workflow)) return;
   ui.notifications.warn(charges > 0
-    ? `${item.name}: scegli una creatura entro 60 piedi.`
+    ? `${item.name}: seleziona una sola creatura.`
     : `${item.name}: non ci sono cariche da spendere.`);
   return true;
 }
@@ -158,8 +154,8 @@ export async function spendEmbraceCharges({document: item, workflow} = {}) {
   const mode = workflow?.activity?.id;
   if (!item?.actor || ![LIFE, DEATH].includes(mode)) return;
   const actor = item.actor;
-  const target = chosenTarget(workflow, actor);
-  if (!target) return ui.notifications.warn(`${item.name}: scegli una creatura entro 60 piedi.`);
+  const target = chosenTarget(workflow);
+  if (!target) return ui.notifications.warn(`${item.name}: seleziona una sola creatura.`);
   const reservation = await changeGinevraCharges(actor, "reserve", {itemUuid: item.uuid, effectId: embrace(actor, item)?.id});
   if (!reservation) return ui.notifications.warn(`${item.name}: non ci sono cariche da spendere.`);
   const {charges, effectId} = reservation;

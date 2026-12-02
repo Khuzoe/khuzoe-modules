@@ -21,12 +21,16 @@ globalThis.cat = {utils: {
 const actor = {id: "caster", uuid: "Actor.caster", system: {spells: {spell2: {value: 1, max: 2}}, attributes: {hp: {value: 12, max: 20}}}};
 const feature = {id: "feature", actor, system: {uses: {max: 1, spent: 0}}};
 registerDocuments(actor, feature);
+actor.statuses = new Set(["incapacitated"]);
 const reservations = await Promise.all([
   reserveResources(actor, {item: feature, slot: 2, reaction: true}),
   reserveResources(actor, {item: feature, slot: 2, reaction: true})
 ]);
 assert.equal(reservations.filter(Boolean).length, 1, "Overlapping reactions cannot spend the same last slot/use");
 assert.equal(actor.system.spells.spell2.value, 0);
+assert.equal(await reserveResources(actor, {slot: 2}), null);
+assert.equal(await reserveResources(actor, {reaction: true}), null);
+assert.equal(await reserveResources(actor, {item: feature}), null);
 assert.equal(feature.system.uses.spent, 1);
 await refundResources(reservations.find(Boolean));
 await refundResources(reservations.find(Boolean));

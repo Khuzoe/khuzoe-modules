@@ -1869,6 +1869,11 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
     align-content: start;
     row-gap: 0;
     > * { order: var(--khhud-log-order, 0); }
+    /* Order belongs to this row. Avoid invalidating the inherited style of
+       every die and token in a card when its actor moves down the chat. */
+    @supports (order: attr(data-khhud-log-order type(<integer>), 0)) {
+      > * { order: attr(data-khhud-log-order type(<integer>), 0); }
+    }
     > .chat-message { margin-block: 0 var(--chat-message-spacing, 4px); }
   }
   > .chat-message.khhud-joined-next {
@@ -2229,12 +2234,12 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
     gap: 2px;
     z-index: 1;
   }
-  &:has(.midi-qol-damage-roll .dice-total:not(:where([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret-roll,
+  &:not([data-khhud-repeat-controls]):has(.midi-qol-damage-roll .dice-total:not(:where([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret-roll,
     .secret:not(.revealed), [style*="display: none"], [style*="display:none"]) *)) {
     > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { grid-row: 2; }
     &:not(:has(.midi-qol-damage-roll .dice-roll.expanded)) > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { display: none; }
   }
-  &:has(.midi-qol-attack-roll .dice-total:not(:where([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret-roll,
+  &:not([data-khhud-repeat-controls]):has(.midi-qol-attack-roll .dice-total:not(:where([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret-roll,
     .secret:not(.revealed), [style*="display: none"], [style*="display:none"]) *)) {
     > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]) { grid-row: 2; justify-self: start; width: fit-content; }
     > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { justify-self: center; width: fit-content; }
@@ -2280,6 +2285,20 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
       border: 1px solid #b65b4d;
       &::before { content: "\f71c" / ""; }
       &:is(:hover, :focus-visible):enabled { background: #a23d35; }
+    }
+  }
+  /* The latest completed attack keeps its original actions below the Midi
+     hit/save trays, including when either dice breakdown is expanded. */
+  &[data-khhud-repeat-controls] {
+    > :is(.midi-qol-attack-buttons, .midi-qol-damage-buttons, button[data-action="rollAttack"], button[data-action="rollDamage"]) {
+      grid-row: auto;
+      order: 3;
+      margin-block-start: 4px;
+    }
+    button:is([data-action="rollAttack"], [data-action="rollDamage"]) {
+      text-transform: uppercase;
+      font-weight: 700;
+      transition-property: background-color, border-color, color, box-shadow;
     }
   }
 }
@@ -2366,6 +2385,11 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   }
   &[aria-expanded="true"] {
     position: relative; z-index: 3; height: 1.5rem; padding: 0 8px; background: #21191e;
+    /* A check or save cover extends into the card's padding. Give the bar
+       the same edges and let the cover start immediately below it. */
+    margin: var(--khhud-wiki-top, 0px) var(--khhud-wiki-sides, 0px) 0;
+    width: calc(100% - 2 * var(--khhud-wiki-sides, 0px));
+    ~ .message-header { --khhud-wiki-top: 0px; }
     strong, span { display: none; }
     small { font: 600 .75rem/1 var(--font-sans, sans-serif); }
     > khhud-history-chevron { grid-row: 1; rotate: -45deg; }

@@ -3,7 +3,6 @@ import {withDocumentLock} from "./operation-locks.mjs";
 let socket;
 const receipts = new Map();
 const reactionOwners = new Map();
-const incapacitating = new Set(["dead", "incapacitated", "paralyzed", "petrified", "stunned", "unconscious"]);
 
 function prune() {
   const now = Date.now();
@@ -30,8 +29,6 @@ async function charge({actorUuid, itemUuid, slot, amount = 1, reaction = false, 
     const remaining = uses ? Number(uses.value ?? (maximum - Number(uses.spent ?? 0))) : Infinity;
     if (item && !(remaining >= amount)) return null;
     if (reaction && cat.utils.actorUtils.hasUsedReaction(actor)) return null;
-    if (reaction && (Number(actor.system?.attributes?.hp?.value ?? 1) <= 0
-      || Array.from(actor.statuses ?? []).some(status => incapacitating.has(status)))) return null;
     const receipt = {actorUuid, itemUuid, key, amount, reaction, created: Date.now(), slotPaid: false, usePaid: false, reactionPaid: false};
     receipts.set(id, receipt);
     try {

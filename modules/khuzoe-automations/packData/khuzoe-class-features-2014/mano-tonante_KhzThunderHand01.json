@@ -1,0 +1,173 @@
+{
+  "_id": "KhzThunderHand01",
+  "_key": "!items!KhzThunderHand01",
+  "name": "Mano Tonante",
+  "type": "feat",
+  "img": "icons/magic/lightning/fist-unarmed-strike-blue.webp",
+  "system": {
+    "identifier": "mano-tonante",
+    "source": {
+      "rules": "2024",
+      "custom": "Khuzoe Automations"
+    },
+    "activities": {
+      "KhzSummonCast001": {
+        "_id": "KhzSummonCast001",
+        "type": "utility",
+        "name": "Evoca",
+        "sort": 0,
+        "activation": {
+          "override": true,
+          "type": "action",
+          "value": 1
+        },
+        "consumption": {
+          "spellSlot": false,
+          "targets": [],
+          "scaling": {
+            "allowed": false
+          }
+        },
+        "target": {
+          "override": true,
+          "affects": {
+            "type": "self"
+          },
+          "prompt": false
+        },
+        "range": {
+          "override": true,
+          "units": "self"
+        },
+        "duration": {
+          "override": true,
+          "units": "inst",
+          "concentration": false
+        },
+        "effects": [],
+        "roll": {
+          "formula": "",
+          "prompt": false,
+          "visible": false
+        },
+        "midiProperties": {
+          "confirmTargets": "never"
+        }
+      },
+      "KhzSummonCtrl001": {
+        "_id": "KhzSummonCtrl001",
+        "type": "utility",
+        "name": "Gestisci evocazioni",
+        "sort": 100000,
+        "activation": {
+          "override": true,
+          "type": "special",
+          "value": 1
+        },
+        "consumption": {
+          "spellSlot": false,
+          "targets": [],
+          "scaling": {
+            "allowed": false
+          }
+        },
+        "target": {
+          "override": true,
+          "affects": {
+            "type": "self"
+          },
+          "prompt": false
+        },
+        "range": {
+          "override": true,
+          "units": "self"
+        },
+        "duration": {
+          "override": true,
+          "units": "inst",
+          "concentration": false
+        },
+        "effects": [],
+        "roll": {
+          "formula": "",
+          "prompt": false,
+          "visible": false
+        },
+        "midiProperties": {
+          "confirmTargets": "never"
+        }
+      },
+      "KhzSummonEdit001": {
+        "_id": "KhzSummonEdit001",
+        "type": "utility",
+        "name": "Scegli immagine token",
+        "sort": 200000,
+        "activation": {
+          "override": true,
+          "type": "special",
+          "value": 1
+        },
+        "consumption": {
+          "spellSlot": false,
+          "targets": [],
+          "scaling": {
+            "allowed": false
+          }
+        },
+        "target": {
+          "override": true,
+          "affects": {
+            "type": "self"
+          },
+          "prompt": false
+        },
+        "range": {
+          "override": true,
+          "units": "self"
+        },
+        "duration": {
+          "override": true,
+          "units": "inst",
+          "concentration": false
+        },
+        "effects": [],
+        "roll": {
+          "formula": "",
+          "prompt": false,
+          "visible": false
+        },
+        "midiProperties": {
+          "confirmTargets": "never"
+        }
+      }
+    },
+    "description": {
+      "value": "<p>Spendi cinque Cariche Tonanti per evocare la Mano per un minuto.</p><p>Scegli immagine token personalizza l’aspetto. Usa Evoca per scegliere il punto sulla scena.</p>"
+    },
+    "uses": {
+      "max": "",
+      "spent": 0,
+      "recovery": []
+    },
+    "type": {
+      "value": "class"
+    }
+  },
+  "effects": [],
+  "flags": {
+    "cat": {
+      "automation": {
+        "source": "khuzoe-automations",
+        "version": "0.28.20"
+      }
+    },
+    "dnd5e": {
+      "riders": {
+        "activity": []
+      }
+    }
+  },
+  "ownership": {
+    "default": 0
+  }
+}

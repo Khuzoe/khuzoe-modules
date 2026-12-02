@@ -266,8 +266,7 @@ await enlargePrepareMacro({workflow: resistedWorkflow, item: enlargeItem});
 await enlargeMacro({workflow: resistedWorkflow, item: enlargeItem});
 assert.equal(createdEffects.length, effectsAfterAcceptedCast, "Enlarge/Reduce: effetto applicato dopo un TS riuscito");
 
-// Vortex Warp usa lo stesso consenso esplicito di Enlarge/Reduce, ma esclude
-// il lanciatore e le creature Huge/Gargantuan prima del TS.
+// Vortex Warp permette di accettare volontariamente il teletrasporto.
 const vortexPrepareMacro = registeredMacros
   .find(entry => entry.identifier === "vortex-warp")
   ?.roll.find(entry => entry.pass === "itemPreambleComplete")?.macro;
@@ -294,6 +293,33 @@ await vortexPrepareMacro({
   item: vortexItem
 });
 assert.equal(targetUpdates.length, 0, "Vortex Warp non impone un limite di taglia e conserva Huge come bersaglio");
+
+await vortexPrepareMacro({workflow: {...vortexWorkflow, targets: new Set([{...targetToken, actor: sourceActor}])}, item: vortexItem});
+assert.equal(targetUpdates.length, 0, "The caster remains selected for Vortex Warp");
+
+for (const identifier of ["charm-person", "hold-person", "mass-cure-wounds", "synaptic-static"]) {
+  const item = {...enlargeItem, system: {identifier, level: 2}};
+  const prepare = registeredMacros.find(macro => macro.identifier === identifier).roll.find(entry => entry.pass === "itemPreambleComplete").macro;
+  const construct = {...hugeToken, actor: {system: {details: {type: {value: "construct"}}, abilities: {int: {value: 1}}}}};
+  await prepare({workflow: {...enlargeWorkflow, item, targets: new Set([construct])}, item});
+  assert.equal(targetUpdates.length, 0, identifier + " preserves the selected creature");
+}
+
+for (const [identifier, move] of [["hex", "hexMove"], ["hunters-mark", "huntersMarkMove"]]) {
+  const macros = registeredMacros.find(macro => macro.identifier === identifier).roll;
+  const source = {uuid: "ActiveEffect.source", flags: {"khuzoe-automations": {expandedSpell: {
+    identifier, kind: "mark-source", targetUuid: targetToken.uuid, ability: "wis"
+  }}}};
+  const caster = {effects: [source]};
+  const item = {...enlargeItem, actor: caster, system: {identifier}, flags: {"khuzoe-automations": {activityIdentifiers: {[move]: "move"}}}};
+  const next = {...hugeToken, actor: {uuid: "Actor.next", effects: []}};
+  const workflow = {actor: caster, item, activity: {id: "move"}, targets: new Set([next])};
+  targetToken.actor.system.attributes = {hp: {value: 20}};
+  await macros.find(entry => entry.pass === "itemPreambleComplete").macro({workflow, item});
+  assert.ok(!workflow.aborted);
+  await macros.find(entry => entry.pass === "itemRollFinished").macro({workflow, item});
+  assert.equal(next.actor.effects[0].flags["khuzoe-automations"].expandedSpell.sourceUuid, source.uuid);
+}
 
 // Fly concede sempre 60 ft, indipendentemente dalla velocità base del bersaglio.
 const flyFinishMacro = registeredMacros
@@ -395,7 +421,10 @@ cat.utils.workflowUtils.syntheticActivityRoll = completedProjectileRoll;
 
 technicalCalls.length = 0;
 globalThis.cat.utils.dialogUtils.selectTargetDialog = async () => ({result: [dialogTargetB]});
-globalThis.cat.utils.tokenUtils = {findNearby() { return [dialogTargetB]; }};
+dialogTargetA.parent = {tokens: [dialogTargetA, dialogTargetB]};
+dialogTargetB.parent = dialogTargetA.parent;
+dialogTargetB.x = 2000;
+globalThis.cat.utils.tokenUtils = {findNearby() { return []; }};
 globalThis.cat.utils.activityUtils = {
   getDamageModifiedActivityData(activity, formula, options) { return {activity, formula, options}; }
 };
@@ -588,7 +617,8 @@ const npc = {type: "npc", system: {details: {cr: 2, level: 0}, attributes: {spel
 const spellScene = {id: "cantripScene", grid: {distance: 5, units: "ft"}};
 const npcToken = {documentName: "Token", id: "npc", uuid: "Scene.cantripScene.Token.npc", actor: npc, parent: spellScene};
 const victim = {documentName: "Token", id: "victim", uuid: "Scene.cantripScene.Token.victim", actor: {}, parent: spellScene};
-const hiddenTarget = {documentName: "Token", id: "hidden", actor: {}, parent: spellScene};
+const hiddenTarget = {documentName: "Token", id: "hidden", hidden: true, actor: {}, parent: spellScene};
+spellScene.tokens = [victim, npcToken, hiddenTarget];
 const beamItem = {name: "Eldritch Blast", actor: npc, system: {identifier: "eldritch-blast", method: "spell", activities: new Map([[technicalActivity.id, technicalActivity]])},
   flags: {"khuzoe-automations": {activityIdentifiers: {eldritchBlastBeam: technicalActivity.id}}}};
 let beamCount = 0;
@@ -602,7 +632,7 @@ beamItem.system.method = "innate"; beamCount = 0;
 await beamMacro({workflow: {actor: npc, item: beamItem, targets: new Set([victim])}, item: beamItem});
 assert.equal(beamCount, 1, "The same innate cantrip follows the system's CR rule");
 
-const weaponData = {name: "Sword", type: "weapon", system: {equipped: true, activities: {
+const weaponData = {name: "Sword", type: "weapon", system: {equipped: false, activities: {
   attack: {_id: "attack", type: "attack", attack: {type: {value: "melee"}}, damage: {parts: []}}
 }}};
 npc.items = [{...structuredClone(weaponData), toObject: () => structuredClone(weaponData)}];
@@ -613,7 +643,8 @@ cat.utils.workflowUtils.syntheticItemDataRoll = async data => { weaponDice = dat
 cat.utils.workflowUtils.syntheticActivityDataRoll = async data => { secondaryDamage = data.formula; return {}; };
 cat.utils.activityUtils = {getDamageModifiedActivityData: (_activity, formula) => ({formula})};
 cat.utils.tokenUtils = {findNearby: () => [victim, npcToken, hiddenTarget]};
-globalThis.MidiQOL = {canSee: (_source, target) => target !== hiddenTarget};
+globalThis.game.user.isGM = false;
+globalThis.MidiQOL = {canSee: () => false};
 cat.utils.dialogUtils.selectTargetDialog = async (_name, _message, candidates) => { offered = candidates; return {result: chooseSecondary ? npcToken : null}; };
 const greenMacro = registeredMacros.find(entry => entry.identifier === "green-flame-blade").roll.find(entry => entry.pass === "itemRollFinished").macro;
 const greenWorkflow = {actor: npc, token: npcToken, item: greenItem, targets: new Set([victim])};

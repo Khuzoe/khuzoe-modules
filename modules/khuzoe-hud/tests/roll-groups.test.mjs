@@ -90,10 +90,11 @@ function rollLog() {
   return { messages, log, attack };
 }
 
-function checkLog() {
+function checkLog(moveCheckTail) {
   const { messages, log, attack } = rollLog();
   const rows = [], positions = new Map();
-  const update = rollGroups(log, new Map(), (el, tail, slot, members) => positions.set(el, { slot, members }));
+  const update = rollGroups(log, new Map(), (el, tail, slot, members) => positions.set(el, { slot, members }),
+    undefined, undefined, moveCheckTail);
   function row(id, actorId, type = "skill", whisper = []) {
     const el = attack(id, null);
     const doc = message(type);
@@ -176,6 +177,81 @@ test("checks respect non-check and audience boundaries and still join a visually
   link();
   update(rows);
   assert.deepEqual(cards(), [["attack B", "b"], ["a1", "a2"], ["save"], ["a3"], ["private"], ["a4"]]);
+});
+
+test("appending mixed checks moves existing cards without inspecting or repainting their other rows", () => {
+  const { rows, update, row, link, append, cards, messages } = checkLog();
+  for (let i = 0; i < 300; i++) {
+    const actor = ["A", "B", "C"][i % 3];
+    const el = row(actor + i, actor);
+    messages.get(el.dataset.messageId).flags.dnd5e.activity = { uuid: i % 2 ? "tool-1" : "tool-2" };
+    rows.push(el);
+  }
+  link();
+  update(rows);
+  let inspected = 0, painted = 0;
+  for (const el of rows) {
+    const matches = el.matches, toggle = el.toggleAttribute;
+    el.matches = function(...args) { inspected++; return matches.apply(this, args); };
+    el.toggleAttribute = function(...args) { painted++; return toggle.apply(this, args); };
+  }
+  append(row("A300", "A"));
+  assert.ok(inspected < 5, `inspected ${inspected} old rows`);
+  assert.ok(painted < 10, `changed presentation attributes ${painted} times`);
+  assert.deepEqual(cards().map(card => [card[0][0], card.length]), [["B", 100], ["C", 100], ["A", 101]]);
+  const otherAbility = row("C301", "C");
+  messages.get("C301").flags.dnd5e.activity = { uuid: "tool-2" };
+  append(otherAbility);
+  const incremental = cards();
+  assert.deepEqual(incremental.map(card => [card[0], card.at(-1)]), [["B1", "B298"], ["A0", "A300"], ["C5", "C301"]]);
+  update(rows);
+  assert.deepEqual(cards(), incremental);
+  // A late edit changes the audience in the middle of the cached suffix.
+  messages.get("A150").whisper = ["gm"];
+  update([rows[150]]);
+  append(row("B302", "B"));
+  const repaired = cards();
+  update(rows);
+  assert.deepEqual(cards(), repaired);
+  assert.ok(repaired.some(card => card.length === 1 && card[0] === "A150"));
+});
+
+test("an animated check joins its proper audience when Dice So Nice reveals it", () => {
+  const { rows, update, row, link, append, cards } = checkLog();
+  for (let i = 0; i < 8; i++) rows.push(row(String(i), i % 2 ? "B" : "A"));
+  link();
+  update(rows);
+  const delayed = row("delayed", "A", "tool", ["gm"]);
+  delayed.matches = selector => selector.includes(".dsn-hide");
+  append(delayed);
+  append(row("public", "A"));
+  assert.equal(delayed.hasAttribute("data-khhud-roll-follow"), false);
+  delayed.matches = () => false;
+  update([delayed]);
+  append(row("last", "B"));
+  const visual = cards();
+  update(rows);
+  assert.deepEqual(cards(), visual);
+  assert.deepEqual(visual, [["0", "2", "4", "6"], ["1", "3", "5", "7"], ["delayed"], ["public"], ["last"]]);
+});
+
+test("rank rotation receives only the physically contiguous suffix before appending a check", () => {
+  const rotations = [];
+  const { rows, update, row, link, append } = checkLog((slots, index, count) => {
+    rotations.push({ ids: slots.map(el => el.dataset.messageId), index, count });
+  });
+  const delayed = row("delayed", "A");
+  delayed.matches = selector => selector.includes(".dsn-hide");
+  rows.push(row("a1", "A"), delayed, row("b1", "B"), row("c1", "C"), row("a2", "A"), row("b2", "B"), row("c2", "C"));
+  link();
+  update(rows);
+  // Moving the first actor would span the unrevealed native message.
+  append(row("a3", "A"));
+  assert.deepEqual(rotations, []);
+  append(row("c3", "C"));
+  assert.deepEqual(rotations, [{ ids: ["a1", "b1", "c1", "a2", "b2", "c2", "a3"], index: 2, count: 2 }]);
+  append(row("c4", "C"));
+  assert.equal(rotations.length, 1);
 });
 
 test("a repeated activity keeps the latest available controls and targets across attached receipts", () => {
@@ -281,6 +357,40 @@ test("a repeated activity keeps the latest available controls and targets across
     update([first]);
     assert.equal(first.hasAttribute("data-khhud-obsolete-attack"), false);
   }
+});
+
+test("appending an attack only updates previous holders of its rolled controls and target tray", () => {
+  const { log, attack } = rollLog();
+  const rows = Array.from({ length: 100 }, (_, i) => attack(String(i), "Fist"));
+  const update = rollGroups(log, new Map(), () => {});
+  rows.forEach((el, i) => { el.previousElementSibling = rows[i - 1]; el.nextElementSibling = rows[i + 1]; });
+  update(rows);
+  let historicalReads = 0;
+  for (const el of rows.slice(0, -2)) {
+    const value = el.dataset.khhudSuperseded;
+    Object.defineProperty(el.dataset, "khhudSuperseded", {
+      configurable: true, get() { historicalReads++; return value; }
+    });
+  }
+  function append(el) {
+    el.previousElementSibling = rows.at(-1);
+    rows.at(-1).nextElementSibling = el;
+    rows.push(el);
+    update([el], el);
+  }
+  const unrolled = attack("unrolled", "Fist");
+  unrolled.rolled = false;
+  append(unrolled);
+  assert.equal(rows[99].dataset.khhudSuperseded, "targets");
+  const rolled = attack("rolled", "Fist");
+  rolled.hasDamage = false;
+  append(rolled);
+  assert.equal(rows[99].dataset.khhudSuperseded, "attack targets");
+  assert.equal(unrolled.dataset.khhudSuperseded, "targets");
+  append(attack("last", "Fist"));
+  assert.equal(rows[99].dataset.khhudSuperseded, "attack damage targets");
+  assert.equal(rolled.dataset.khhudSuperseded, "attack targets");
+  assert.equal(historicalReads, 0);
 });
 
 test("a new use moves the whole activity section to the end of the actor card", () => {

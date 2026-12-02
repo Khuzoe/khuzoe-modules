@@ -215,7 +215,12 @@ function presentation(source, speaker, markup) {
 
 function buildSummary(source) {
   const m = midi(source), state = data(source), markup = publishedMarkup(source);
-  const speaker = resolve(m.attackingTokenUuid) ?? speakerOf(source);
+  const documents = new Map();
+  function targetDocument(uuid) {
+    if (!documents.has(uuid)) documents.set(uuid, resolve(uuid));
+    return documents.get(uuid);
+  }
+  const speaker = targetDocument(m.attackingTokenUuid) ?? speakerOf(source);
   const armor = publicArmor(source, markup);
   const rows = new Map();
   function put(uuid, values = {}) {
@@ -236,7 +241,7 @@ function buildSummary(source) {
   // Native descriptors frequently use actor UUIDs where Midi uses placed tokens.
   const actorTokens = new Map();
   for (const uuid of rows.keys()) {
-    const actor = resolve(uuid)?.actor;
+    const actor = targetDocument(uuid)?.actor;
     if (actor) actorTokens.set(actor.uuid, actorTokens.has(actor.uuid) ? null : uuid);
   }
   for (const [actor, token] of actorTokens) {
@@ -246,11 +251,11 @@ function buildSummary(source) {
     rows.delete(actor);
   }
   for (const t of source.flags?.dnd5e?.targets ?? []) {
-    if (!actorTokens.has(t.uuid) && !rows.has(t.uuid)) put(t.uuid, { name: resolve(t.uuid) ? undefined : t.name, img: t.img });
+    if (!actorTokens.has(t.uuid) && !rows.has(t.uuid)) put(t.uuid, { name: targetDocument(t.uuid) ? undefined : t.name, img: t.img });
   }
   const targets = [];
   for (const [uuid, row] of rows) {
-    targets.push({ ...identity(resolve(uuid), row.name, row.img), ...(armor.has(uuid) && { ac: armor.get(uuid) }), save: num(row.save),
+    targets.push({ ...identity(targetDocument(uuid), row.name, row.img), ...(armor.has(uuid) && { ac: armor.get(uuid) }), save: num(row.save),
       passed: typeof row.passed === "boolean" ? row.passed : null, hp: pool(row.hp), temp: pool(row.temp) });
   }
   const attack = nativeAttack(source) ?? (Number.isFinite(state.childAttack?.total)

@@ -1,5 +1,6 @@
 import {withDocumentLock} from "./operation-locks.mjs";
 import {setDocumentFlagSafely} from "./cat-compat.mjs";
+import {snapshotItemUses, returnedItemUses} from "./transformation-resources.mjs";
 import {calculateWildShapeOverflow} from "./wild-shape.mjs";
 
 const MODULE = "khuzoe-automations";
@@ -161,11 +162,8 @@ export async function validateShapechange(data, userId) {
 }
 
 function resourceSnapshot(actor) {
-  const items = {};
-  for (const item of values(actor.items)) if (["spell", "feat", "class", "subclass"].includes(item.type)) {
-    items[item.id] = {spent: Number(item.system.uses?.spent ?? 0), activities: Object.fromEntries(
-      values(item.system.activities).map(activity => [activity.id ?? activity._id, Number(activity.uses?.spent ?? 0)]))};
-  }
+  const retained = values(actor.items).filter(item => ["spell", "feat", "class", "subclass"].includes(item.type));
+  const items = snapshotItemUses(retained);
   return {spells: Object.fromEntries(Object.entries(actor.system.spells ?? {}).map(([key, slot]) => [key, Number(slot.value ?? 0)])), items};
 }
 
@@ -279,23 +277,8 @@ export function resourceReturnUpdates(original, transformed, state) {
       updates[`system.spells.${key}.value`] = Math.max(0, Math.min(Number(destination.max ?? Infinity), Number(destination.value) + current - start));
     }
   }
-  const items = [];
-  for (const [id, baseline] of Object.entries(state.resources.items)) {
-    const current = transformed.items.get(id);
-    const destination = original.items.get(id);
-    if (!current || !destination) continue;
-    const update = {_id: id};
-    const spent = Number(current.system.uses?.spent ?? 0) - baseline.spent;
-    if (spent) update["system.uses.spent"] = Math.max(0, Number(destination.system.uses?.spent ?? 0) + spent);
-    for (const [key, start] of Object.entries(baseline.activities)) {
-      const activity = current.system.activities?.get?.(key);
-      const dest = destination.system.activities?.get?.(key);
-      if (!activity || !dest) continue;
-      const difference = Number(activity.uses?.spent ?? 0) - start;
-      if (difference) update[`system.activities.${key}.uses.spent`] = Math.max(0, Number(dest.uses?.spent ?? 0) + difference);
-    }
-    if (Object.keys(update).length > 1) items.push(update);
-  }
+  const retained = Object.keys(state.resources.items).map(id => transformed.items.get(id)).filter(Boolean);
+  const items = returnedItemUses(original, state.resources.items, snapshotItemUses(retained));
   if (items.length) updates.items = items;
   const overflow = Number(transformed.system.attributes.hp.value) <= 0
     ? Math.max(0, Number(state.pendingOverflow?.amount ?? 0)) : 0;

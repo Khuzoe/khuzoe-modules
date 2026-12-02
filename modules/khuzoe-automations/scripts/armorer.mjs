@@ -18,7 +18,7 @@ export const ARMORER_IDS = Object.freeze({armor: "arcane-armor", model: "armor-m
   field: "defensive-field", launcher: "lightning-launcher", steps: "powered-steps", dampening: "dampening-field"});
 const definitions = [
   ["armor", "KhzArcaneArmor01", "Arcane Armor", "Configura Guardian/Infiltrator e la caratteristica delle armi. L'associazione a un'armatura è facoltativa e non richiede che sia indossata; togliere o cambiare armatura non disattiva i benefici né rimuove i PF temporanei."],
-  ["model", "KhzArmorModel001", "Armor Model", "Scelta Guardian/Infiltrator dopo un riposo, con strumenti da fabbro; selezione Intelligenza o caratteristica ordinaria per le armi. Configurabile anche senza Arcane Armor o armatura associata."],
+  ["model", "KhzArmorModel001", "Armor Model", "Scelta Guardian/Infiltrator; selezione Intelligenza o caratteristica ordinaria per le armi. Configurabile anche senza Arcane Armor o armatura associata."],
   ["gauntlets", "KhzThunderGaunt1", "Thunder Gauntlets", "1d8 tuono. Chi viene colpito ha svantaggio contro altre creature fino all'inizio del prossimo turno dell'Armorer. Utilizzabile anche senza armatura o modello configurato."],
   ["field", "KhzDefensField01", "Defensive Field", "Azione bonus: sostituisce i PF temporanei con il livello da artefice. Usi pari alla competenza, recuperati al riposo lungo. Utilizzabile anche senza armatura o modello configurato."],
   ["launcher", "KhzLightLaunch01", "Lightning Launcher", "1d6 fulmine, gittata 90/300 piedi; propone 1d6 extra dopo un colpo a segno una volta in ciascun proprio turno. Utilizzabile anche senza armatura o modello configurato."],
@@ -136,7 +136,6 @@ export async function prepareArmorerUse({workflow, document} = {}) {
     if (!model || !ability) return true;
     workflow.khuzoeArmorerChoice = {action: "bind", armorUuid, model, ability};
   } else if (id === ARMORER_IDS.model) {
-    if (state(actor).model && !state(actor).restAvailable) { inform("Armor Model: puoi cambiare modello dopo un riposo breve o lungo."); return true; }
     const model = await chooseModel(actor);
     if (!model) return true;
     const ability = await chooseAbility(actor);
@@ -187,23 +186,13 @@ export async function executeArmorerCommand({actorUuid, action, ...data}) {
       if (!["guardian", "infiltrator"].includes(data.model) || !["int", "ordinary"].includes(data.ability)) return false;
       const armor = action === "bind" ? armorChoices(actor).find(item => item.uuid === data.armorUuid) : boundArmor(actor);
       if (action === "bind" && data.armorUuid && !armor) return false;
-      if (action === "model" && previous.model && !previous.restAvailable) return false;
       if (action === "bind" && previous.model && (data.model !== previous.model || data.ability !== previous.ability)) return false;
       await actor.update({[`flags.${MODULE}.armorer`]: {...previous, armorUuid: action === "bind" ? armor?.uuid ?? null : previous.armorUuid ?? null,
-        model: data.model, ability: data.ability, restAvailable: false}});
+        model: data.model, ability: data.ability}});
       await reconcileArmorer(actor);
       return true;
     }
-    if (action === "rest") {
-      if (feature(actor, ARMORER_IDS.model)) await actor.update({[`flags.${MODULE}.armorer.restAvailable`]: true});
-      return true;
-    }
-    if (action === "closeRest") {
-      if (previous.restAvailable) await actor.update({[`flags.${MODULE}.armorer.restAvailable`]: false});
-      return true;
-    }
     if (action === "field") {
-      if (!(artificerLevel(actor) > 0)) return false;
       const items = canonicalField(actor), spent = fieldSpent(actor);
       if (!items.length || spent >= Number(actor.system.attributes.prof) || (previous.fieldUses ?? []).includes(data.id)) return false;
       const uses = items.map(item => Number(item.system.uses.spent ?? 0));
@@ -281,15 +270,7 @@ export function gauntletDisadvantage({workflow, document} = {}) {
   if (!workflow?.activity?.attack || document?.disabled || document?.duration?.expired) return;
   const source = document?.flags?.[MODULE]?.gauntletSource;
   const targets = values(workflow.targets);
-  if (source && targets.some(token => token.actor?.uuid !== source)) workflow.disadvantage = true;
-}
-export function checkGauntletTargets({workflow, document} = {}) {
-  if (!workflow?.activity?.attack || document?.disabled || document?.duration?.expired) return;
-  const source = document?.flags?.[MODULE]?.gauntletSource, targets = values(workflow.targets);
-  if (source && targets.some(token => token.actor?.uuid === source) && targets.some(token => token.actor?.uuid !== source)) {
-    inform("Thunder Gauntlets: effettua separatamente gli attacchi contro l'Armorer e le altre creature, perché hanno condizioni di svantaggio diverse.");
-    return true;
-  }
+  if (source && targets.length && targets.every(token => token.actor?.uuid !== source)) workflow.disadvantage = true;
 }
 export function dampeningStealth({document, actor, options, skillId, config} = {}) {
   actor ??= document?.actor;
@@ -344,14 +325,6 @@ export function registerArmorerHooks() {
     if (automated(item) && item.system?.identifier === ARMORER_IDS.launcher) for (const activity of values(item.system.activities)) prepareArmorerActivity(activity);
   }
   const authority = () => game.user?.id === (cat.utils.queryUtils?.gmUser?.() ?? game.users?.activeGM)?.id || (game.user?.isGM && !game.users?.activeGM);
-  Hooks.on("dnd5e.restCompleted", (actor, result, config) => {
-    if (actor.isOwner && ["long", "short"].includes(config?.type ?? result?.type)) void command(actor, {action: "rest"});
-  });
-  Hooks.on("midi-qol.RollComplete", workflow => {
-    if (!workflow?.aborted && state(workflow?.actor).restAvailable && ![ARMORER_IDS.armor, ARMORER_IDS.model].includes(workflow.item?.system?.identifier)) {
-      void command(workflow.actor, {action: "closeRest"});
-    }
-  });
   for (const hook of ["updateItem", "deleteItem", "createItem"]) Hooks.on(hook, item => {
     if (authority() && item.actor && (item.uuid === state(item.actor).armorUuid || Object.values(ARMORER_IDS).includes(item.system?.identifier))) void reconcileArmorer(item.actor);
   });
@@ -369,6 +342,6 @@ export function registerArmorer(api) {
   });
   add(ARMORER_IDS.gauntlets, {roll: [{pass: "itemPreItemRoll", macro: prepareArmorerUse, priority: 10}, {pass: "itemAttackRollComplete", macro: gauntletsHit, priority: 70}]});
   add(ARMORER_IDS.launcher, {roll: [{pass: "itemPreItemRoll", macro: prepareArmorerUse, priority: 10}, {pass: "itemDamageRollBonuses", macro: launcherBonus, priority: 60}]});
-  add(MARK, {roll: [{pass: "actorPreItemRoll", macro: checkGauntletTargets, priority: 10}, {pass: "actorAttackRollConfig", macro: gauntletDisadvantage, priority: 100}]});
+  add(MARK, {roll: [{pass: "actorAttackRollConfig", macro: gauntletDisadvantage, priority: 100}]});
   return {macros, automations: ARMORER_AUTOMATIONS.map(({key, ...data}) => api.registerAutomation(data))};
 }

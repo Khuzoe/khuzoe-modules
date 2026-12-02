@@ -1,8 +1,25 @@
 # Khuzoe Automations
 
-Versione **0.28.17** - ambiente di riferimento **Foundry VTT 14.367 / D&D5e 5.3.3**. Arcane Ward e le capacità Armorer di Valdor sono descritte in [WARD-ARMORER-0.26.0.md](WARD-ARMORER-0.26.0.md). Le capacità introdotte nella 0.25.0 sono descritte nello storico [CAMPAIGN-FEATURES-0.25.0.md](CAMPAIGN-FEATURES-0.25.0.md); Difesa Impenetrabile usa ora la formulazione riportata qui sotto. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Nessun aggiornamento del mondo viene eseguito dagli strumenti di compilazione.
+Versione **0.28.20** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
 
 Automazioni D&D 5e per Foundry VTT v14 basate su Coven's Automation Toolkit, Midi-QOL e DAE.
+
+## Evocazioni nella 0.28.20
+
+Apri la capacità sulla scheda e usa **Evoca**. Il giocatore sceglie sulla scena il centro di ogni token, anche a grande distanza o sopra altri token. Può annullare fino all’ultimo piazzamento conservando tutte le risorse. **Gestisci evocazioni** raccoglie i comandi e il congedo.
+
+| Evocazione | Configurazione e costo |
+|---|---|
+| Torrette di Archimede | **Immagine token** consente di scegliere l’aspetto di ogni tipo di cannone. Il modulo prepara PF, CA e azioni. Ogni torretta costa un uso gratuito o uno slot. Con *Fortified Position* si possono piazzare due torrette nello stesso lancio. |
+| Mano Tonante di Valdor | Ha un’immagine predefinita personalizzabile da **Immagine token**. Costa 5 Cariche Tonanti, dura un minuto e propone lo Schiaffone al piazzamento. |
+| Nythera di Ran’Dra | In **Associa Actor** seleziona Nythera dal mondo o trascinala da un compendio. *Nythera, torna!* usa una carica per riposo lungo. |
+| Fate di Lila | **Associa Actor** accetta uno o più modelli. *Summon Fey* permette di collegarli al temperamento, *Conjure Fey* evoca una creatura e *Conjure Woodland Beings* permette di comporre il gruppo. Ogni lancio consuma un solo slot e avvia la concentrazione. |
+
+Le immagini e i collegamenti si salvano sulla capacità del personaggio. In **Immagine token** puoi anche premere il mirino **Usa il token selezionato** o trascinare un Actor sulla riga per copiarne l’aspetto. Per usare un modello di creatura riservato al GM, il GM può trascinarlo e salvare l’associazione una volta. Per le torrette e la Mano il modulo prepara automaticamente il documento temporaneo usato da Foundry per bersagli, danni e PF.
+
+## Attivazioni manuali nella 0.28.19
+
+Quando un giocatore usa una capacità Khuzoe, il tavolo decide portata, taglia, equipaggiamento e idoneità del bersaglio. La gittata sulla scheda è un riferimento. Il modulo applica il costo in usi, cariche, slot e reazioni e risolve i tiri e i salvataggi. Una capacità che agisce su una creatura richiede la selezione del bersaglio. Le aree, le aure passive e gli effetti che scattano dopo un colpo continuano a usare i propri criteri.
 
 ## Enlarge/Reduce: taglia e ingombro del token
 
@@ -16,7 +33,7 @@ Ricaricare GM e giocatori con Ctrl+F5; non occorre riapplicare l'automazione sul
 
 Da 0.28.15, Thunder Gauntlets, Defensive Field e Lightning Launcher possono essere usati anche senza armatura indossata o associata, senza configurare un modello e senza possedere entrambe le capacità Arcane Armor e Armor Model. Restano il consumo degli usi, i limiti per turno e la scelta della caratteristica d'attacco.
 
-Arcane Armor permette un'associazione facoltativa a un'armatura dell'inventario, anche non indossata, oppure di continuare senza armatura. Armor Model può essere configurato autonomamente; dopo la prima scelta il cambio resta disponibile dopo un riposo. Il modello Infiltrator selezionato gestisce i benefici passivi di movimento e Furtività senza verificare l'equipaggiamento. Togliere, eliminare o cambiare l'armatura non disattiva il modello né elimina i PF temporanei del Defensive Field.
+Arcane Armor permette un'associazione facoltativa a un'armatura dell'inventario, anche non indossata, oppure di continuare senza armatura. Armor Model permette di cambiare modello e caratteristica direttamente dalla capacità. Il modello Infiltrator selezionato gestisce i benefici passivi di movimento e Furtività senza verificare l'equipaggiamento. Togliere, eliminare o cambiare l'armatura non disattiva il modello né elimina i PF temporanei del Defensive Field.
 
 Ricaricare completamente Foundry e i client GM/giocatori. Le automazioni già applicate beneficiano della modifica senza riapplicazione; nessuna scheda viene modificata dagli strumenti di generazione e compilazione.
 
@@ -24,7 +41,7 @@ Ricaricare completamente Foundry e i client GM/giocatori. Le automazioni già ap
 
 La capacità di Garun usa le regole 2024. Il suo effetto base conferisce scurovisione a 60 piedi e resistenza radiante. L'automazione non modifica classi, progressione degli slot o incantesimi; Attacco Extra rimane invariato.
 
-L'attività bonus manifesta lo Spirito per 1 minuto e consuma un uso della capacità (usi pari al modificatore di Saggezza, recuperati al riposo lungo). Durante la manifestazione Garun resiste a tutti i danni e aggiunge 2d4 radianti agli attacchi in mischia che colpiscono. I danni effettivamente subiti da nemici, inclusi quelli ai PF temporanei, generano fino a 100 cariche; i danni in eccesso oltre i PF rimasti non contano. Le attività **Angelo della Vita** e **Angelo della Morte** spendono tutte le cariche come azione entro 60 piedi. La Morte chiede al proprietario del bersaglio un TS Destrezza contro la CD dei suoi incantesimi e dimezza i danni radianti se riesce. Se il tiro viene annullato, le cariche restano disponibili. La fine dell'effetto elimina le cariche non spese.
+L'attività bonus manifesta lo Spirito per 1 minuto e consuma un uso della capacità (usi pari al modificatore di Saggezza, recuperati al riposo lungo). Durante la manifestazione Garun resiste a tutti i danni e aggiunge 2d4 radianti agli attacchi in mischia che colpiscono. I danni effettivamente subiti da nemici, inclusi quelli ai PF temporanei, generano fino a 100 cariche; i danni in eccesso oltre i PF rimasti non contano. Le attività **Angelo della Vita** e **Angelo della Morte** spendono tutte le cariche sul bersaglio scelto. La Morte chiede al proprietario del bersaglio un TS Destrezza contro la CD dei suoi incantesimi e dimezza i danni radianti se riesce. Se il tiro viene annullato, le cariche restano disponibili. La fine dell'effetto elimina le cariche non spese.
 
 L'applicazione alla scheda avviene dalla bacchetta Khuzoe; gli strumenti di generazione e compilazione non modificano i mondi.
 
@@ -32,7 +49,7 @@ Le cariche compaiono nel nome dell'effetto attivo su Garun, nella scheda **Effet
 
 ## Capacità della campagna — primo gruppo
 
-Sono supportate **Difesa Impenetrabile**, **Premonizione Ripetuta**, **Ragionamento Preciso**, **Salvaculo Ragionato** e **Regeneration da 10 PF** del guardiano. Difesa Impenetrabile propone la scelta all'inizio del turno, prima del primo attacco. Fino all'inizio del turno successivo tutti i propri attacchi hanno svantaggio obbligatorio, anche in presenza di vantaggio, e tutti gli attacchi contro il difensore hanno svantaggio. La precedente condizione di visibilità e il bonus di +2 CA sono stati rimossi. Le capacità della campagna restano classificate come regole 2024; Regeneration mantiene quelle 2014. Il nome storico del compendio delle capacità di classe resta invariato.
+Sono supportate **Difesa Impenetrabile**, **Premonizione Ripetuta**, **Ragionamento Preciso**, **Salvaculo Ragionato** e **Regeneration da 10 PF** del guardiano. Difesa Impenetrabile può essere attivata dalla scheda in qualsiasi turno. La proposta automatica compare all'inizio del proprio turno, prima del primo attacco. Fino all'inizio del turno successivo tutti i propri attacchi hanno svantaggio obbligatorio, anche in presenza di vantaggio, e tutti gli attacchi contro il difensore hanno svantaggio. La precedente condizione di visibilità e il bonus di +2 CA sono stati rimossi. Le capacità della campagna restano classificate come regole 2024; Regeneration mantiene quelle 2014. Il nome storico del compendio delle capacità di classe resta invariato.
 
 Dalla 0.25.1 lo **Shield del guardiano non è automatizzato**: rimosse reazione, configurazione dell'amuleto e sorgente del compendio. L'incantesimo Shield resta disponibile. Riavviare completamente l'applicazione Foundry per caricare codice e compendi aggiornati. Anche i vecchi riferimenti all'automazione eventualmente presenti sulle schede diventano inerti; nessuna scheda viene modificata automaticamente. Un'eventuale vecchia attività “Configura amuleto” già copiata sulla scheda resta priva di automatismo e può essere eliminata dalla scheda.
 
@@ -64,11 +81,11 @@ La Regione viene collegata all'effetto di concentrazione nativo: terminare la co
 
 ## Grapple e Shove 2014
 
-Il compendio delle capacità 2014 include **Grapple** e **Shove** come azioni tecniche autonome. Entrambe validano bersaglio, portata e differenza di taglia e risolvono Atletica dell'attaccante contro Atletica o Acrobazia scelta dal proprietario del difensore; il difensore vince i pareggi.
+Il compendio delle capacità 2014 include **Grapple** e **Shove** come azioni tecniche autonome. Seleziona un altro token sulla scena. Il proprietario del difensore sceglie Atletica o Acrobazia contro Atletica dell'attaccante. Il difensore vince i pareggi.
 
-Grapple applica due effetti collegati, mostra la condizione sul bersaglio e gli aggiunge automaticamente **Escape Grapple**. La fuga consente di scegliere il grappler quando ce n'è più di uno; l'azione tecnica sparisce quando termina l'ultimo grapple. Se il grappler diventa incapacitato, i collegamenti vengono conclusi. Shove consente di scegliere tra **Prone** e uno spostamento di 5 ft lontano dall'attaccante, con collisioni e muri affidati al movimento nativo di CAT.
+Grapple applica due effetti collegati, mostra la condizione sul bersaglio e gli aggiunge automaticamente **Escape Grapple**. La distanza tra i token può cambiare durante la presa. Se più creature trattengono il bersaglio, chi tenta la fuga sceglie da quale liberarsi. Quando termina l’ultima presa, scompare anche l’azione di fuga. Se il grappler diventa incapacitato, i collegamenti vengono conclusi. Shove consente di scegliere tra **Prone** e uno spostamento di 5 ft lontano dall'attaccante, con collisioni e muri affidati al movimento nativo di CAT.
 
-Foundry non può determinare in modo affidabile se una mano sia davvero libera: quel requisito di Grapple viene confermato dal giocatore. Come nelle regole 2014, le due azioni possono sostituire un singolo attacco dell'azione Attack; l'economia degli attacchi multipli non viene consumata automaticamente dal sistema.
+Il tavolo decide se l’attaccante ha una mano libera. Come nelle regole 2014, le due azioni possono sostituire un singolo attacco dell'azione Attack; l'economia degli attacchi multipli non viene consumata automaticamente dal sistema.
 
 ## Incantesimi 2014
 
@@ -80,7 +97,7 @@ Shield termina all'inizio del prossimo turno dell'incantatore, anche quando vien
 
 La versione 0.17 aggiunge **78 automazioni 2014 facili e medie** rilevate dal catalogo Cauldron installato. Sono incluse, tra le altre, le famiglie Smite, Hex/Hunter's Mark, i proiettili multipli, teletrasporti e spostamenti, le aure di Aura of Purity/Crusader's Mantle/Pass without Trace, Grease con Region native v14, armi generate, trasformazioni e protezioni persistenti. Gli effetti incorporati sono stati migrati allo schema v14 e le meccaniche Khuzoe non dipendono dal runtime di Chris's Premades.
 
-Tutte le aure Khuzoe usano un confine circolare coerente con il disegno, anche quando gli effetti passano da CAT. Gli aggiornamenti dei buff sono serializzati sul GM e abbinati tramite UUID della sorgente. Aura of Vitality richiede l'aura attiva e un bersaglio nel cerchio; Spirit Shroud usa il cerchio per il danno extra e il rallentamento a inizio turno. Gli effetti già applicati da Spirit Shroud mantengono la loro durata anche dopo l'uscita. Gli incantesimi a bersaglio limitato filtrano quantità e creature valide, mentre stati come charmed, paralyzed, incapacitated, blinded e frightened sono effetti v14 espliciti. Animazioni JB2A/Sequencer puramente estetiche di Cauldron non vengono duplicate. Dettagli e verifiche in [AURA-CIRCLES.md](AURA-CIRCLES.md).
+Tutte le aure Khuzoe usano un confine circolare coerente con il disegno, anche quando gli effetti passano da CAT. Gli aggiornamenti dei buff sono serializzati sul GM e abbinati tramite UUID della sorgente. Per la cura manuale di Aura of Vitality, con l'aura attiva si sceglie una creatura sulla scena. Spirit Shroud usa il cerchio per il danno extra e il rallentamento a inizio turno. Gli effetti già applicati da Spirit Shroud mantengono la loro durata anche dopo l'uscita. Gli incantesimi a bersaglio limitato rispettano il numero di bersagli previsto, mentre stati come charmed, paralyzed, incapacitated, blinded e frightened sono effetti v14 espliciti. Animazioni JB2A/Sequencer puramente estetiche di Cauldron non vengono duplicate. Dettagli e verifiche in [AURA-CIRCLES.md](AURA-CIRCLES.md).
 
 ## Sword Bard 2014
 
@@ -103,7 +120,7 @@ Le icone degli effetti temporanei derivano dall'icona corrente della capacità s
 
 ## Paladino 2014
 
-- **Lay on Hands** mantiene una riserva pari a cinque volte il livello da Paladino. Il giocatore sceglie liberamente quanti punti spendere per la cura; neutralizzare un veleno o curare una malattia costa 5 punti e rimuove l'effetto scelto. Costrutti e non morti vengono esclusi.
+- **Lay on Hands** mantiene una riserva pari a cinque volte il livello da Paladino. Il giocatore sceglie liberamente quanti punti spendere per la cura; neutralizzare un veleno o curare una malattia costa 5 punti e rimuove l'effetto scelto. Il tavolo sceglie quali creature curare. Il modulo spende i punti scelti anche a PF pieni.
 - **Divine Smite** viene proposto dopo un colpo con arma da mischia. Il giocatore sceglie lo slot da consumare; i dadi radianti scalano fino al limite di 5d8 e ricevono il d8 aggiuntivo contro immondi e non morti.
 - **Aura of Protection** applica il modificatore di Carisma, con minimo +1, ai tiri salvezza del Paladino e degli alleati nell'area.
 - **Aura of Courage** rende il Paladino e gli alleati nell'area immuni a `frightened`.
@@ -115,7 +132,7 @@ Aura of Protection, Aura of Courage e Holy Nimbus usano la geometria circolare d
 
 ## Wizard e Bladesinger 2014
 
-- **Arcane Recovery** mostra soltanto gli slot dal 1° al 5° livello realmente spesi e applica un budget pesato pari a metà del livello da Wizard, arrotondato per eccesso. Pact Magic viene esclusa. Il comando è disponibile dopo un riposo breve; l’utilizzo viene riservato per evitare consumi concorrenti e restituito se il recupero fallisce.
+- **Arcane Recovery** mostra soltanto gli slot dal 1° al 5° livello realmente spesi e applica un budget pesato pari a metà del livello da Wizard, arrotondato per eccesso. Pact Magic viene esclusa. Il giocatore può attivare il comando dalla scheda. L’utilizzo viene riservato per evitare consumi concorrenti e restituito se il recupero fallisce.
 - **Bladesong** applica per 1 minuto il modificatore di Intelligenza alla CA e ai TS di concentrazione, +10 ft al movimento e vantaggio ad Acrobatics. Può essere conclusa manualmente e termina a 0 PF o quando il personaggio diventa incapacitato.
 - **Song of Defense** viene proposta soltanto durante Bladesong e se la reazione e almeno uno slot sono disponibili. Consuma lo slot scelto, marca la reazione e riduce il danno di `5 × livello dello slot`.
 - **Song of Victory** aggiunge automaticamente il modificatore di Intelligenza ai danni degli attacchi con arma da mischia durante Bladesong.
@@ -127,11 +144,11 @@ L'applicazione dell'automazione conserva icona e configurazione degli utilizzi g
 Il catalogo incantesimi 2014 comprende ora **99 spell**. Questo blocco aggiunge sei automazioni indipendenti in `special-spells-2014.mjs`, senza hook globali sul danno né dipendenza runtime da Cauldron:
 
 - **Mirror Image**: tre duplicati con conteggio nel nome dell'effetto; deviazione degli attacchi, CA del duplicato, critici e sensi speciali. Non protegge dai tiri salvezza.
-- **Heat Metal**: danno iniziale e attività bonus **Riscalda di nuovo**, con lo slot originale; dialogo al proprietario del bersaglio per lasciare l'oggetto, tentare di trattenerlo o dichiararlo non rimovibile. Il tavolo identifica l'oggetto metallico: si bersagliano le creature in contatto con esso. Chi lo lascia non viene più danneggiato automaticamente; per un nuovo contatto, selezionare le creature e confermare. Lo svantaggio termina all'inizio del prossimo turno dell'incantatore.
+- **Heat Metal**: danno iniziale e attività bonus **Riscalda di nuovo**, con lo slot originale; dialogo al proprietario del bersaglio per lasciare l'oggetto, tentare di trattenerlo o dichiararlo non rimovibile. Il tavolo identifica l'oggetto metallico: si bersagliano le creature in contatto con esso. Chi lo lascia non viene più danneggiato automaticamente; per un nuovo contatto, selezionare le creature. Lo svantaggio termina all'inizio del prossimo turno dell'incantatore.
 - **Dragon's Breath**: scelta del tipo, capacità temporanea sul destinatario con cono di 15 ft, CD dell'incantatore e scaling dello slot. La capacità viene rimossa insieme all'effetto/concentrazione.
-- **Holy Weapon**: selezione dell'arma, proprietà magica e 2d8 radianti solo per i suoi attacchi. Luce sul token del portatore (ATL, se attivo, oppure ripristino controllato dei valori precedenti). **Detona arma sacra** è un'azione bonus; consente di scegliere i bersagli visibili entro 30 ft dall'arma, termina la concentrazione e lascia l'accecamento ai bersagli che falliscono, con TS COS ripetuto a fine turno. L'annullamento del selettore non termina la spell. Lo spostamento materiale dell'arma ad altri portatori o come oggetto a terra non è tracciato: riapplicare la spell al nuovo portatore.
+- **Holy Weapon**: selezione dell'arma, proprietà magica e 2d8 radianti solo per i suoi attacchi. Luce sul token del portatore (ATL, se attivo, oppure ripristino controllato dei valori precedenti). **Detona arma sacra** è un'azione bonus; consente di scegliere i bersagli sulla scena, termina la concentrazione e lascia l'accecamento ai bersagli che falliscono, con TS COS ripetuto a fine turno. L'annullamento del selettore non termina la spell. Lo spostamento materiale dell'arma ad altri portatori o come oggetto a terra non è tracciato: riapplicare la spell al nuovo portatore.
 - **Vampiric Touch**: primo attacco al lancio e attacchi successivi senza altri slot; cura tramite Midi-QOL metà del danno necrotico dopo resistenze e riduzioni. L'attività successiva richiede che la concentrazione sia ancora attiva.
-- **Chaos Bolt**: scelta del tipo dai due d8 originali e rimbalzo su un'altra creatura entro 30 ft dopo il completamento del danno. Le creature già bersagliate sono escluse dalla stessa catena, le catene di lanci distinti non condividono flag sull'Item e i rimbalzi non consumano altre risorse.
+- **Chaos Bolt**: scelta del tipo dai due d8 originali e rimbalzo su un'altra creatura a scelta dopo il completamento del danno. Le creature già bersagliate sono escluse dalla stessa catena, le catene di lanci distinti non condividono flag sull'Item e i rimbalzi non consumano altre risorse.
 
 Dopo l'aggiornamento riavviare Foundry, ricaricare i client e applicare le nuove spell dal Medkit con sorgente **Khuzoe Automations**. Nessun attore del mondo viene aggiornato dal build del modulo. Il nuovo pack fisico è `khuzoe-spells-2014-v11`; gli UUID logici di tutte le spell preesistenti rimangono invariati.
 
@@ -177,7 +194,7 @@ Su un colpo critico contro un bersaglio più piccolo aggiunge il modificatore di
 
 ## Wild Shape (Druido 2014)
 
-CAT rileva `system.identifier = "wild-shape"` e applica una capacità che usa la trasformazione nativa di D&D5e 5.3. Il selettore filtra automaticamente CR, volo, nuoto, Circle Forms ed Elemental Wild Shape. Gli utilizzi vengono consumati soltanto dopo una trasformazione riuscita; la durata, il ritorno volontario e il danno eccedente a 0 PF vengono gestiti dal modulo.
+CAT rileva `system.identifier = "wild-shape"` e applica una capacità che usa la trasformazione nativa di D&D5e 5.3. Il selettore propone i PNG delle sorgenti configurate dal GM, anche con volo, nuoto o GS elevato. Una forma elementale costa due usi, le altre uno. Archdruid può trasformarsi gratuitamente. Gli incantesimi della scheda e i relativi slot seguono il druido nella forma. Gli utilizzi vengono consumati soltanto dopo una trasformazione riuscita; la durata, il ritorno volontario e il danno eccedente a 0 PF vengono gestiti dal modulo.
 
 Il GM configura le sorgenti predefinite da **Impostazioni modulo → Wild Shape — sorgenti**. Dal Medkit dell'attore, oppure dalla scheda della capacità, può assegnare compendi, cartelle e forme conosciute alla singola abilità di trasformazione. Se lo stesso attore possiede più capacità Wild Shape, il Medkit mostra quale si sta configurando: ciascuna può quindi usare sorgenti differenti. Le precedenti configurazioni salvate sull'attore restano valide come fallback e vengono copiate sull'abilità al primo salvataggio, senza cancellare dati. Le creature sorgente non vengono copiate né modificate.
 
@@ -185,7 +202,7 @@ Il GM configura le sorgenti predefinite da **Impostazioni modulo → Wild Shape 
 
 CAT rileva `system.identifier = "rage"`. **Attiva Rage** consuma gli utilizzi già configurati sulla capacità e crea un effetto di 1 minuto con vantaggio alle prove e ai TS di Forza, bonus ai danni degli attacchi in mischia basati su Forza e resistenza a contundente, perforante e tagliente. Se l'attore possiede `totem-spirit-bear` (anche con nome italiano riconosciuto), l'effetto applica tutte le resistenze standard tranne psichico. **Termina Rage** consente la conclusione manuale come azione bonus.
 
-Il mantenimento viene controllato tra due fini-turno: un attacco effettuato, anche senza bersaglio selezionato o senza colpire, oppure qualsiasi danno realmente subito ai PF o ai PF temporanei mantiene Rage. In assenza di entrambi, Rage termina automaticamente alla fine del turno. **Persistent Rage** esclude questa conclusione anticipata. L’attivazione termina la concentrazione; durante Rage gli incantesimi vengono bloccati. L’armatura pesante disabilita i benefici ordinari che la escludono, conservando le eccezioni previste per Bear Totem.
+Il mantenimento viene controllato tra due fini-turno: un attacco effettuato, anche senza bersaglio selezionato o senza colpire, oppure qualsiasi danno realmente subito ai PF o ai PF temporanei mantiene Rage. In assenza di entrambi, Rage termina automaticamente alla fine del turno. **Persistent Rage** esclude questa conclusione anticipata. L’attivazione termina la concentrazione in corso. Durante l’Ira il giocatore può lanciare incantesimi. I benefici dell’Ira si applicano anche in armatura pesante.
 
 Circle of the Moon aggiunge automaticamente attivazione come azione bonus, guarigione con slot, CR di Circle Forms, Primal Strike e le quattro forme elementali. Un GM attivo è necessario quando un giocatore non possiede il permesso globale di creare Attori: l'operazione viene delegata in modo ristretto tramite SocketLib.
 

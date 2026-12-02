@@ -11,6 +11,13 @@ export function nearbyTokens(token, feet, options = {}) {
   return globalThis.cat.utils.tokenUtils.findNearby(doc(token), distanceInScene(feet, token), options);
 }
 
+/** Player-facing choices on this scene. Hidden tokens are visible only to the GM. */
+export function sceneCreatureChoices(source) {
+  const scene = doc(source)?.parent;
+  return Array.from(scene?.tokens?.values?.() ?? scene?.tokens ?? [])
+    .map(doc).filter(token => token.actor && (globalThis.game?.user?.isGM || (!token.hidden && token.object?.isVisible !== false)));
+}
+
 export function slideTokenFeet(token, options = {}) {
   return globalThis.cat.utils.tokenUtils.slideToken(doc(token), {
     ...options, distance: distanceInScene(options.distance ?? 5, token)

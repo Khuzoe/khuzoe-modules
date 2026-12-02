@@ -157,11 +157,11 @@ export function nativeValidateChanges(source, target, patches, permissions = {})
   if (target.type === "Actor") {
     const path = "flags.khuzoe-automations.midiRollConfig";
     const config = nativeGet(next, path);
-    const chance = config?.incomingAttackLowChance;
     if (config != null && !nativeEqual(config, nativeGet(source, path))
       && (typeof config !== "object" || Array.isArray(config)
-        || (chance != null && !(Number.isFinite(chance) && chance >= 0 && chance <= 100)))) {
-      throw new Error("La probabilità di un tiro da 1 a 7 deve essere compresa tra 0 e 100.");
+        || [config.incomingAttackLowChance, config.incomingDamageLowChance].some(chance =>
+          chance != null && !(Number.isFinite(chance) && chance >= 0 && chance <= 100)))) {
+      throw new Error("Le probabilità dei tiri contro il bersaglio devono essere comprese tra 0 e 100.");
     }
   }
   if (target.type === "Item" && nativeActivitiesAmbiguous(source) && (!nativeEqual(source.system?.activities,next.system?.activities)

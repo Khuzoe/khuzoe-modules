@@ -16,7 +16,7 @@ export const CAMPAIGN_IDS = Object.freeze({
   regeneration: "regeneration"
 });
 const definitions = [
-  ["defense", "KhzCampDefense01", "Difesa Impenetrabile", "2024", "Scelta all'inizio del turno prima del primo attacco: tutti i propri attacchi hanno svantaggio non annullabile; tutti gli attacchi contro di sé hanno svantaggio fino all'inizio del turno seguente."],
+  ["defense", "KhzCampDefense01", "Difesa Impenetrabile", "2024", "Attivazione manuale o proposta automatica a inizio turno prima del primo attacco: tutti i propri attacchi hanno svantaggio non annullabile; tutti gli attacchi contro di sé hanno svantaggio fino all'inizio del turno seguente."],
   ["premonition", "KhzCampPremon001", "Premonizione Ripetuta", "2024", "+1 CA dopo ogni attacco ostile che colpisce, fino al modificatore di Saggezza; termina all'inizio del turno successivo."],
   ["reasoning", "KhzCampReason01x", "Ragionamento Preciso", "2024", "Propone 1d6 prima dei tiri per colpire, prove e TS; usi pari a Intelligenza (minimo 1), recupero al riposo lungo e di un uso con 20 naturale su attacchi o TS."],
   ["lucky", "KhzCampLucky001x", "Salvaculo Ragionato", "2024", "Con Ragionamento Preciso offre anche vantaggio ai TS. Estende Evasion ai TS di Intelligenza per dimezzare i danni solo se Evasion è posseduta."],
@@ -109,10 +109,6 @@ export async function activateGuard({document: item, workflow}) {
   item ??= workflow?.item;
   const actor = owner(item);
   if (!actor || effect(actor, GUARD)) return;
-  if (!ownTurn(actor) || actor.flags?.[MODULE]?.firstAttackTurn === turnKey(actor)) {
-    ui.notifications.warn("Difesa Impenetrabile: attivala nel tuo turno, prima del primo attacco.");
-    return;
-  }
   await withDocumentLock(actor, GUARD, async () => {
     if (!effect(actor, GUARD)) await cat.utils.effectUtils.createEffects(actor, [effectData(item, GUARD)], {rules: item.system.source.rules});
   });

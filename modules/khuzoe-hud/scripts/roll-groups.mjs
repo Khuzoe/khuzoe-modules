@@ -117,6 +117,7 @@ export function attackGroupKey(message, element) {
 const attackButton = '.card-buttons button[data-action="rollAttack"]';
 const damageButton = '.card-buttons button[data-action="rollDamage"]';
 const attackTargets = ".midi-qol-hits-display li.target, .targets-tray li.target[data-miss], .khhud-public-tray li.khhud-public-target";
+const controlNames = ["attack", "damage", "targets"];
 
 export function activitySignature(message) {
   const flags = message.flags ?? {};
@@ -207,12 +208,13 @@ export function clearSeriesPresentation(el) {
 
 // Keep every control attached to its own ChatMessage and show the latest copy
 // of each repeated action and target tray within a run of the same activity.
-export function rollGroups(log, attached, setPosition, hasReceipt = () => false, moveLedgers = () => {}) {
+export function rollGroups(log, attached, setPosition, hasReceipt = () => false, moveLedgers = () => {}, moveCheckTail) {
   const keys = new WeakMap();
   const parts = new WeakMap();
   const checkSlots = new WeakMap();
   const checkAtSlot = new WeakMap();
   let active;
+  let tailChecks;
 
   function readParts(el) {
     const message = game.messages.get(el.dataset.messageId);
@@ -248,6 +250,15 @@ export function rollGroups(log, attached, setPosition, hasReceipt = () => false,
   function neighbor(el, direction) {
     return atSlot(chronologicalNeighbor(slotOf(el), direction));
   }
+  function assignSlot(el, slot) {
+    if (el === slot) {
+      checkSlots.delete(el);
+      checkAtSlot.delete(slot);
+    } else {
+      checkSlots.set(el, slot);
+      checkAtSlot.set(slot, el);
+    }
+  }
 
   // Reorder only uninterrupted checks with the same audience. The normal actor
   // grouping then walks these visual slots, including the actions at either edge.
@@ -269,8 +280,10 @@ export function rollGroups(log, attached, setPosition, hasReceipt = () => false,
       }
       const slots = [];
       const byActor = new Map();
+      let contiguousFrom = 0;
       for (let el = first; groupKeys(el)?.checkAudience === viewers; el = chronologicalNeighbor(el, "nextElementSibling")) {
         visited.add(el);
+        if (slots.length && slots.at(-1) !== el.previousElementSibling) contiguousFrom = slots.length;
         slots.push(el);
         const actor = key(el);
         const checks = byActor.get(actor) ?? [];
@@ -284,14 +297,13 @@ export function rollGroups(log, attached, setPosition, hasReceipt = () => false,
         for (const el of checks) {
           const slot = slots[index++];
           if (slotOf(el) !== slot) dirty.add(el);
-          if (el === slot) {
-            checkSlots.delete(el);
-            checkAtSlot.delete(slot);
-          } else {
-            checkSlots.set(el, slot);
-            checkAtSlot.set(slot, el);
-          }
+          assignSlot(el, slot);
         }
+      }
+      // An action at the left edge can join a card after it moves. Keep that
+      // case on the normal boundary-repair path.
+      if (!slots.at(-1).nextElementSibling && !byActor.has(key(prev))) {
+        tailChecks = { viewers, byActor, slots, contiguousFrom, series: new Map() };
       }
     }
   }
@@ -307,7 +319,8 @@ export function rollGroups(log, attached, setPosition, hasReceipt = () => false,
   function syncLeaves() {
     const changes = [];
     for (const [head, series] of pendingLeaves) {
-      if (!head.isConnected || !head.hasAttribute("data-khhud-roll-next")) continue;
+      if (!head.isConnected || series.head !== head || head.hasAttribute("data-khhud-roll-follow")
+        || !head.hasAttribute("data-khhud-roll-next")) continue;
       const fill = getComputedStyle(head).getPropertyValue("--khhud-leaf").trim();
       leaves.set(head, fill);
       if (series.fill !== fill) changes.push([series, fill]);
@@ -328,6 +341,7 @@ export function rollGroups(log, attached, setPosition, hasReceipt = () => false,
     const art = cssImageUrl(texture?.firstElementChild?.getAttribute("src"));
     const light = !!texture?.hasAttribute("data-khhud-light-body");
     const outline = !!texture?.hasAttribute("data-khhud-outline-body");
+    if (!texture && !deferLeaf) leaves.set(head, fill);
     if (texture || !deferLeaf) pendingLeaves.delete(head);
     else {
       if (!pendingLeaves.size) queueMicrotask(syncLeaves);
@@ -355,7 +369,7 @@ export function rollGroups(log, attached, setPosition, hasReceipt = () => false,
     el.toggleAttribute("data-khhud-series-outline", series.outline);
   }
 
-  function present(series, firstChanged = 0, deferLeaf = false) {
+  function present(series, firstChanged = 0, deferLeaf = false, moved = false) {
     const { members, kept, sections: { ordered } } = series;
     const tail = ordered.at(-1);
     if (readSurface(series, deferLeaf)) firstChanged = 0;
@@ -366,63 +380,125 @@ export function rollGroups(log, attached, setPosition, hasReceipt = () => false,
     } else {
       series.anchor = {
         tail,
+        get head() { return series.head; },
         refreshSurface() {
           if (readSurface(series)) series.sections.ordered.forEach((row, index) => paintSurface(series, row, index));
         }
       };
     }
-    for (let i = firstChanged; i < ordered.length; i++) {
+    for (let i = moved ? 0 : firstChanged; i < ordered.length; i++) {
       const el = ordered[i];
       setPosition(el, tail, slotOf(kept[i]), i === 0 ? members : undefined, series.anchor);
+      if (i < firstChanged) continue;
       setSeams(el, i > 0, el !== tail);
       el.toggleAttribute("data-khhud-attack-series", !!parts.get(el).attack);
       paintSurface(series, el, i);
     }
   }
 
-  function syncControls(kept, append = false) {
-    const seen = new Set();
-    let nextAttack;
-    for (let i = kept.length - 1; i >= 0; i--) {
-      const el = kept[i], current = parts.get(el).attack;
-      const superseded = [];
-      // Only consecutive attacks with the same activity and targets share controls.
-      if (!current?.identity || current.identity !== nextAttack?.identity || current.group !== nextAttack?.group) {
-        if (append && i < kept.length - 1) break;
-        seen.clear();
+  function syncControls(series, appended) {
+    const { kept } = series;
+    const latest = series.controls ??= new Map();
+    const changed = appended && new Set([appended]);
+    let previous = appended && parts.get(kept.at(-2))?.attack;
+    for (let i = appended ? kept.length - 1 : 0; i < kept.length; i++) {
+      const row = kept[i], info = parts.get(row), current = info.attack;
+      info.superseded = 0;
+      if (!current?.identity || current.identity !== previous?.identity || current.group !== previous?.group) latest.clear();
+      previous = current;
+      if (!current?.identity || !current.group) continue;
+      // Only the last holder of a control can change when a roll is appended.
+      // Target trays are independent of whether an attack has already rolled.
+      for (const [index, name] of controlNames.entries()) {
+        if (!current[name] || (name !== "targets" && !current.rolled)) continue;
+        const id = name === "targets" ? current.targets : name;
+        const holder = latest.get(id);
+        if (holder) {
+          parts.get(holder).superseded |= 1 << index;
+          changed?.add(holder);
+        }
+        latest.set(id, row);
       }
-      nextAttack = current;
-      if (current?.identity && current.group) {
-        for (const name of ["attack", "damage", "targets"]) {
-          if (!current[name]) continue;
-          const id = name === "targets" ? current.targets : name;
-          if (seen.has(id) && (name === "targets" || current.rolled)) superseded.push(name);
-          if (name === "targets" || current.rolled) seen.add(id);
+    }
+    for (const row of changed || kept) {
+      const mask = parts.get(row).superseded;
+      const value = mask ? controlNames.filter((_, i) => mask & (1 << i)).join(" ") : undefined;
+      if (row.dataset.khhudSuperseded === value) continue;
+      if (value) row.dataset.khhudSuperseded = value;
+      else row.removeAttribute("data-khhud-superseded");
+    }
+  }
+
+  function appendCheck(el) {
+    if (!tailChecks || tailChecks.slots.at(-1) !== el.previousElementSibling) return false;
+    const { actor, checkAudience } = groupKeys(el);
+    const { byActor, slots, series, viewers } = tailChecks;
+    const checks = byActor.get(actor);
+    const current = series.get(actor);
+    if (checkAudience !== viewers || !current || current.sections.unresolved.has(el.dataset.messageId)) return false;
+    const moved = actor !== key(el.previousElementSibling);
+    if (moved) {
+      // Other cards retain their members, controls, banner and seams. Only
+      // their slots shift left to make room for the newly used actor at the end.
+      let index = slots.indexOf(slotOf(checks[0]));
+      let after = false;
+      for (const [other, rows] of byActor) {
+        if (other === actor) after = true;
+        else if (after && rows.length > 1 && !series.has(other)) return false;
+      }
+      // The log can rotate existing CSS ranks only across consecutive DOM
+      // siblings. An attached receipt or an unrevealed roll keeps its own rank.
+      if (index >= tailChecks.contiguousFrom) moveCheckTail?.(slots, index, checks.length);
+      after = false;
+      for (const [other, rows] of byActor) {
+        if (other === actor) { after = true; continue; }
+        if (!after) continue;
+        const card = series.get(other);
+        for (let i = 0; i < rows.length; i++) {
+          const slot = slots[index++];
+          assignSlot(rows[i], slot);
+          if (card) setPosition(card.sections.ordered[i], card.anchor.tail, slot, i === 0 ? card.members : undefined, card.anchor);
+          else setPosition(rows[i], null, slot);
         }
       }
-      const value = superseded.join(" ");
-      if (!value) el.removeAttribute("data-khhud-superseded");
-      else if (el.dataset.khhudSuperseded !== value) el.dataset.khhudSuperseded = value;
+      for (const row of checks) assignSlot(row, slots[index++]);
+      byActor.delete(actor);
+      byActor.set(actor, checks);
     }
+    slots.push(el);
+    checks.push(el);
+    readParts(el);
+    current.members.push(el);
+    // Resolve the head's colour before the browser has hundreds of new CSS
+    // positions to process. A plain append shares the batched colour read.
+    present(current, current.sections.append(el), !moved, moved);
+    syncControls(current, el);
+    active = current;
+    return true;
   }
 
   return function update(changes, appended) {
     // Only the observer can distinguish a clean chronological append from a
     // replacement, a page, a late result or a deletion in the same mutation batch.
-    if (active && appended?.parentElement === log && !appended.nextElementSibling
-      && appended.previousElementSibling === active.anchor.tail && !keys.has(appended) && !transparent(appended)
-      && !active.sections.unresolved.has(appended.dataset.messageId) && key(appended) === active.key) {
+    if (appended?.dataset.messageId && appended.parentElement === log && !appended.nextElementSibling
+      && !keys.has(appended) && !transparent(appended)) {
       const state = game.messages.get(appended.dataset.messageId)?.flags?.["khuzoe-hud"];
       if (!(state?.reduced ? state.reduced.retryOf : state?.retryOf)) {
-        readParts(appended);
-        active.members.push(appended);
-        const firstChanged = active.sections.append(appended);
-        present(active, firstChanged);
-        syncControls(active.kept, true);
-        return;
+        if (appendCheck(appended)) return;
+        if (active && appended.previousElementSibling === active.anchor.tail
+          && !active.sections.unresolved.has(appended.dataset.messageId) && key(appended) === active.key) {
+          tailChecks = undefined;
+          readParts(appended);
+          active.members.push(appended);
+          const firstChanged = active.sections.append(appended);
+          present(active, firstChanged, true);
+          syncControls(active, appended);
+          return;
+        }
       }
     }
     active = undefined;
+    tailChecks = undefined;
     const dirty = new Set();
     const grouped = new Set();
     // D&D5e can post damage as its own ChatMessage. Its registry supplies
@@ -528,11 +604,13 @@ export function rollGroups(log, attached, setPosition, hasReceipt = () => false,
         setPosition(head, null, slotOf(head), members);
         continue;
       }
-      const canExtend = !members.at(-1).nextElementSibling && !retried.size && kept.length === members.length;
+      const canExtend = !retried.size && kept.length === members.length;
       const series = { key: group, members, kept: canExtend ? members : kept, sections: activitySections(members, kept, parts) };
       present(series, 0, changes.size > 3);
-      syncControls(series.kept);
-      if (canExtend) active = series;
+      syncControls(series);
+      if (canExtend && !members.at(-1).nextElementSibling) active = series;
+      const checks = tailChecks?.byActor.get(group);
+      if (canExtend && checks?.length === members.length && checks[0] === members[0]) tailChecks.series.set(group, series);
     }
   };
 }

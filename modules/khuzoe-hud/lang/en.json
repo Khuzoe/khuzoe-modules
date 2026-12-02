@@ -44,8 +44,6 @@
     "ShortSave": "Save",
     "AbilityIcon": "Ability artwork",
     "DamageTypeIcon": "Damage type: {type}",
-    "Hit": "Hit",
-    "Miss": "Miss",
     "SavePassed": "Passed",
     "SavePrompt": "{ability} save",
     "SavePromptDC": "{ability} save · DC {dc}",

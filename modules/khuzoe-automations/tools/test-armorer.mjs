@@ -47,11 +47,9 @@ function workflow(actor, item, extra = {}) {
   assert.equal(armorer.activeArmorModel(actor), "infiltrator");
   assert.equal(actor.effects.length, 1);
   assert.equal(actor.effects[0].system.changes[0].value, "5");
-  assert.equal(await cmd({action: "model", model: "guardian", ability: "int"}), false, "Cannot change outside a rest");
-  await cmd({action: "rest"});
-  assert.equal(await cmd({action: "model", model: "guardian", ability: "int"}), true);
+  assert.equal(await cmd({action: "model", model: "guardian", ability: "int"}), true, "Player can change model without a rest");
   assert.deepEqual(actor.effects[0].system.changes, [], "Guardian removes Infiltrator movement bonus");
-  assert.equal(await bind("infiltrator"), false, "Rebinding armor cannot bypass the rest requirement");
+  assert.equal(await bind("infiltrator"), false, "Binding an armor preserves the chosen model");
   armor.system.equipped = false;
   await armorer.reconcileArmorer(actor);
   assert.equal(armorer.activeArmorModel(actor), "guardian", "The selected model does not require equipped armor");
@@ -158,7 +156,8 @@ function workflow(actor, item, extra = {}) {
   armorer.gauntletDisadvantage({workflow: other, document: effect});
   assert.equal(other.disadvantage, true);
   const mixed = workflow(target, {}, {targets: new Set([{actor}, {actor: {uuid: "Actor.third"}}])});
-  assert.equal(armorer.checkGauntletTargets({workflow: mixed, document: effect}), true, "Do not wrongly disadvantage the source in a shared multi-target roll");
+  armorer.gauntletDisadvantage({workflow: mixed, document: effect});
+  assert.equal(mixed.disadvantage, undefined, "A shared roll including the Armorer stays available to the player");
   effect.duration.expired = true;
   const expired = workflow(target, {});
   armorer.gauntletDisadvantage({workflow: expired, document: effect});
@@ -174,7 +173,7 @@ function workflow(actor, item, extra = {}) {
   const athletics = {};
   armorer.dampeningStealth({document: items.model, options: athletics, skillId: "ath"});
   assert.deepEqual(athletics, {});
-  await cmd({action: "rest"}); await cmd({action: "model", model: "guardian", ability: "int"});
+  await cmd({action: "model", model: "guardian", ability: "int"});
   const guardian = {};
   armorer.dampeningStealth({document: items.model, options: guardian, skillId: "ste"});
   assert.deepEqual(guardian, {});

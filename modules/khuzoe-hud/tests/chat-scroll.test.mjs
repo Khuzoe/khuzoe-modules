@@ -43,10 +43,21 @@ test("the chat follows late roll layout after a click and resumes after scrollin
   resize();
   assert.equal(scroll.scrollTop, 1050);
 
+  // Foundry already classified this range. Interior scroll events should not
+  // force layout a second time while old cards are entering the viewport.
+  let top = scroll.scrollTop, reads = 0;
+  Object.defineProperty(scroll, "scrollTop", {
+    get() { reads++; return top; }, set(value) { top = value; }
+  });
+  scroll.classList = { contains: name => name === "scrolled" };
+  for (let i = 0; i < 10; i++) scroll.dispatchEvent(new Event("scroll"));
+  assert.equal(reads, 0);
+
   // The jump-to-bottom button reaches the old end just as a new row appears.
   scroll.scrollTop = 1700;
   scroll.scrollHeight += 100;
   scroll.dispatchEvent(new Event("scroll"));
+  scroll.dispatchEvent(new Event("scrollend"));
   resize();
   assert.equal(scroll.scrollTop, 1800);
   history.disconnectedCallback();

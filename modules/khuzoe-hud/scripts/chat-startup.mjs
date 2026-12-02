@@ -34,8 +34,14 @@ export function registerChatStartup() {
     // Only pace a page of older messages requested at the top of an open log.
     if (!log.isConnected || !log.childElementCount || scroll.scrollTop > .01 * (scroll.scrollHeight - scroll.clientHeight))
       return next(size);
-    const oldest = game.messages.contents[0]?.id;
-    if (oldest && oldest === log.firstElementChild?.dataset.messageId) return next(size);
+    // Foundry's contents getter materializes the entire collection. The rows
+    // added by renderBatch include every visible document, even hidden HUD copies.
+    let oldest, firstVisible;
+    for (const message of game.messages.values()) {
+      oldest ??= message;
+      if (message.visible) { firstVisible = message; break; }
+    }
+    if (!firstVisible || firstVisible.id === log.firstElementChild?.dataset.messageId) return next(size);
     const win = scroll.ownerDocument.defaultView;
     // Foundry restores the previous first message's offsetTop when the page
     // resolves. That row can become a hidden follower of a newly loaded group.
@@ -48,8 +54,14 @@ export function registerChatStartup() {
         const chunk = Math.min(batchSize, remaining), start = performance.now();
         await next(chunk);
         remaining -= chunk;
+        if (firstVisible.id === log.firstElementChild?.dataset.messageId) {
+          // There can still be invisible whispers before the first rendered row.
+          // Give the native cursor the unused budget in a single call.
+          if (remaining && firstVisible !== oldest) await next(remaining);
+          break;
+        }
         const elapsed = performance.now() - start;
-        if (elapsed > 12) batchSize = Math.max(2, Math.floor(batchSize / 2));
+        if (elapsed > 12) batchSize = Math.max(1, Math.floor(batchSize / 2));
         else if (elapsed < 6) batchSize = Math.min(8, batchSize + 1);
         // Empty slices (e.g. whispers) require no paint. Native Foundry still
         // owns the document cursor, including when it reaches the oldest entry.
@@ -101,7 +113,7 @@ export function registerChatStartup() {
       openings.delete(this);
       return next(size, ...args);
     }
-    Object.assign(state, { log, remaining });
+    Object.assign(state, { log, remaining, chunk: 8 });
     state.inFlight = next(first, ...args);
     try { return await state.inFlight; }
     finally { state.inFlight = null; }
@@ -132,13 +144,17 @@ export function registerChatStartup() {
         else view.setTimeout(load, 0);
       });
     }
-    async function load() {
+    async function load(deadline) {
       if (openings.get(app) !== state) return;
       if (!state.log.isConnected || !scroll.hasAttribute("data-khhud-follow-bottom")) {
         openings.delete(app);
         return;
       }
-      const size = Math.min(8, state.remaining);
+      // An idle callback can arrive with practically no budget. Render at
+      // least one document and adapt subsequent slices to actual render cost.
+      const idleBudget = deadline?.timeRemaining();
+      const size = Math.min(state.chunk, state.remaining, idleBudget == null ? 8 : Math.max(1, Math.floor(idleBudget / (state.cost || 1))));
+      const start = performance.now();
       try { await app.renderBatch(size, prefetch, state); }
       catch (error) {
         if (openings.get(app) === state) openings.delete(app);
@@ -147,6 +163,8 @@ export function registerChatStartup() {
       }
       if (openings.get(app) !== state || state.manual) return;
       state.remaining -= size;
+      state.cost = Math.max(.1, (performance.now() - start) / size);
+      state.chunk = Math.min(8, Math.max(1, Math.floor(8 / state.cost)));
       if (state.remaining) schedule();
       else openings.delete(app);
     }

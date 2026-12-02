@@ -22,13 +22,13 @@ function fixture(whispers = 0) {
     }
   }
   globalThis.CONFIG = { ui: { chat: Chat } };
-  globalThis.game = { user: { isGM: true }, messages: { contents: messages, get: id => messages[id] } };
+  globalThis.game = { user: { isGM: true }, messages: { contents: messages, values: () => messages.values(), get: id => messages[id] } };
   globalThis.Hooks = { on: (name, fn) => hooks.set(name, fn) };
   registerChatStartup();
   const app = new Chat();
   function hook(name) { hooks.get(name)(app, {}, {}, { isFirstRender: true }); }
   hooks.get("preRenderChatLog")(app, {}, { isFirstRender: true });
-  function tick() { frames.shift()(); return idle.shift()(); }
+  function tick(deadline) { frames.shift()(); return idle.shift()(deadline); }
   return { app, calls, hook, tick, frames, log, scroll };
 }
 
@@ -91,6 +91,36 @@ test("blind placeholders and GM duplicate summaries do not displace visible roll
     flags: { "khuzoe-hud": { reduced: {}, reducedFrom: 0 } } });
   await app.renderBatch(100);
   assert.deepEqual(calls, [10]);
+});
+
+test("upward paging stops slicing at the oldest row and consumes any leading whispers in one native call", async () => {
+  for (const hidden of [0, 4]) {
+    const { app, calls, log, scroll, hook } = fixture();
+    for (let i = 0; i < hidden; i++) game.messages.contents[i].visible = false;
+    // Initial render before the managed chat log opens; only seven documents remain.
+    hook("closeChatLog");
+    await app.renderBatch(173);
+    hook("renderChatLog");
+    scroll.scrollTop = 0;
+    scroll.ownerDocument.defaultView.setTimeout = fn => setTimeout(fn, 0);
+    await app.renderBatch(100);
+    assert.equal(log.firstElementChild.dataset.messageId, hidden);
+    assert.equal(log.childElementCount, 180 - hidden);
+    assert.equal(calls.length, 3);
+    assert.equal(calls[1], 6);
+    if (hidden) assert.equal(calls[2], 94);
+    else assert.ok(calls[2] <= 8);
+  }
+});
+
+test("an exhausted idle deadline renders just one older document without losing the rest of the opening page", async () => {
+  const { app, calls, hook, frames, tick } = fixture();
+  await app.renderBatch(40);
+  hook("renderChatLog");
+  await tick({ timeRemaining: () => 0 });
+  assert.deepEqual(calls, [8, 1]);
+  while (frames.length) await tick();
+  assert.equal(calls.reduce((sum, size) => sum + size), 40);
 });
 
 test("a short page, a reader leaving the bottom, and a closed view do no extra background work", async () => {

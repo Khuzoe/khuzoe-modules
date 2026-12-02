@@ -11,6 +11,30 @@ export function externalRowStyle(row) {
   return result;
 }
 
+// Ignore grouping order, artwork variables and the border joining a receipt.
+// Other class/style mutations can change what this client is allowed to see.
+export function rowMutationFilter(row) {
+  const classes = () => [...row.classList].filter(name => name !== "khhud-joined-next").join(" ");
+  let lastStyle = externalRowStyle(row), lastClasses = classes();
+  return records => {
+    let ignoreStyle, ignoreClass;
+    for (const record of records) {
+      if (record.target !== row) continue;
+      if (record.attributeName === "style" && ignoreStyle === undefined) {
+        const style = externalRowStyle(row);
+        ignoreStyle = style === lastStyle;
+        lastStyle = style;
+      } else if (record.attributeName === "class" && ignoreClass === undefined) {
+        const current = classes();
+        ignoreClass = current === lastClasses;
+        lastClasses = current;
+      }
+    }
+    if (!ignoreStyle && !ignoreClass) return records;
+    return records.filter(r => r.target !== row || !(ignoreStyle && r.attributeName === "style" || ignoreClass && r.attributeName === "class"));
+  };
+}
+
 export function prepareAttackControls(content, message) {
   const attack = message.flags?.dnd5e?.activity?.type === "attack" || message.flags?.["midi-qol"]?.attackRoll;
   for (const panel of content.querySelectorAll(".card-buttons")) {
@@ -53,6 +77,13 @@ function mayShowDie(message, roll) {
 // Only nearby rolls watch Midi for changes. Re-read the current viewer's dice
 // when returning to a roll that may have changed while off screen.
 let nearChat;
+const pendingDice = new Set();
+function flushDice() {
+  const writes = [];
+  for (const die of pendingDice) die.readBadge?.(writes);
+  pendingDice.clear();
+  for (const write of writes) write();
+}
 function updateNearbyDice(entries) {
   // Visibility reads may resolve layout. Read every arriving die before
   // changing any badges in this intersection delivery.
@@ -81,6 +112,8 @@ class KeptDie extends HTMLElement {
   }
 
   suspend() {
+    pendingDice.delete(this);
+    this.readBadge = null;
     this.observer?.disconnect();
     this.observer = null;
     this.removeAttribute("data-value");
@@ -129,17 +162,16 @@ class KeptDie extends HTMLElement {
         this.setAttribute("aria-label", `${shape} · ${best}`);
       }
     };
-    const value = read();
-    writes.push(() => paint(value));
-    let style = entry && externalRowStyle(entry);
+    this.readBadge = batch => {
+      const value = read();
+      batch.push(() => paint(value));
+    };
+    this.readBadge(writes);
+    const filter = entry && rowMutationFilter(entry);
     this.observer = new MutationObserver(records => {
-      if (records.some(r => r.target === entry && r.attributeName === "style")) {
-        const next = externalRowStyle(entry);
-        const decorative = style === next && records.every(r => r.target === entry && r.attributeName === "style");
-        style = next;
-        if (decorative) return;
-      }
-      paint(read());
+      if (filter && !filter(records).length) return;
+      if (!pendingDice.size) queueMicrotask(flushDice);
+      pendingDice.add(this);
     });
     this.observer.observe(roll, {childList: true, subtree: true, characterData: true, attributeFilter: visibility});
     // Also respect a concealment applied to a containing Midi section.
@@ -150,7 +182,7 @@ class KeptDie extends HTMLElement {
 }
 
 export function registerRollSummary() {
-  nearChat = new IntersectionObserver(updateNearbyDice, { rootMargin: "280px 180px 180px", scrollMargin: "280px 180px 180px" });
+  nearChat = new IntersectionObserver(updateNearbyDice, { rootMargin: "900px 180px 180px", scrollMargin: "900px 180px 180px" });
   customElements.define("khhud-kept-die", KeptDie);
 }
 

@@ -1,7 +1,6 @@
 import {RELEASE_VERSION} from "./release.mjs";
 import {slideTokenFeet} from "./movement-compat.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
-import {tokenDistanceFeet} from "./geometry.mjs";
 
 const MODULE_ID = "khuzoe-automations";
 const RULES = "2014";
@@ -17,9 +16,6 @@ export const SHOVE_IDENTIFIER = "shove";
 export const GRAPPLE_UUID = "Compendium.khuzoe-automations.KhuzoeClassFeatures2014.Item.KhzGrapple140001";
 export const GRAPPLE_ESCAPE_UUID = "Compendium.khuzoe-automations.KhuzoeClassFeatures2014.Item.KhzGrapEsc140001";
 export const SHOVE_UUID = "Compendium.khuzoe-automations.KhuzoeClassFeatures2014.Item.KhzShoveAction01";
-
-const SIZE_ORDER = Object.freeze(["tiny", "sm", "med", "lg", "huge", "grg"]);
-const INCAPACITATED_STATUSES = new Set(["dead", "incapacitated", "paralyzed", "petrified", "stunned", "unconscious"]);
 
 function values(collection) {
   if (!collection) return [];
@@ -67,59 +63,10 @@ function actorItems(actor) {
   return values(actor?.items);
 }
 
-function hasConditionImmunity(actor, condition) {
-  const checkTrait = globalThis.cat?.utils?.actorUtils?.checkTrait;
-  if (typeof checkTrait === "function") return Boolean(checkTrait(actor, "ci", condition));
-  return values(actor?.system?.traits?.ci?.value).includes(condition);
-}
-
-function isIncapacitated(actor) {
-  const statuses = actor?.statuses;
-  return values(statuses).some(status => INCAPACITATED_STATUSES.has(status));
-}
-
-export function canAffectBySize(sourceActor, targetActor) {
-  const source = SIZE_ORDER.indexOf(sourceActor?.system?.traits?.size);
-  const target = SIZE_ORDER.indexOf(targetActor?.system?.traits?.size);
-  if (source < 0 || target < 0) return true;
-  return target <= source + 1;
-}
-
 function sameScene(source, target) {
   source = tokenDocument(source);
   target = tokenDocument(target);
   return Boolean(source?.parent?.id && source.parent.id === target?.parent?.id);
-}
-
-function center(token) {
-  token = tokenDocument(token);
-  if (token?.object?.center) return token.object.center;
-  const gridSize = Number(token?.parent?.grid?.size ?? globalThis.canvas?.grid?.size ?? 1);
-  return {
-    x: Number(token?.x ?? 0) + Number(token?.width ?? 1) * gridSize / 2,
-    y: Number(token?.y ?? 0) + Number(token?.height ?? 1) * gridSize / 2
-  };
-}
-
-function fallbackDistance(source, target) {
-  source = tokenDocument(source);
-  target = tokenDocument(target);
-  const scene = source?.parent;
-  const pixels = Math.hypot(center(source).x - center(target).x, center(source).y - center(target).y);
-  const gridSize = Number(scene?.grid?.size ?? 1);
-  const gridDistance = Number(scene?.grid?.distance ?? 5);
-  const sourceRadius = Math.min(Number(source?.width ?? 1), Number(source?.height ?? 1)) * gridSize / 2;
-  const targetRadius = Math.min(Number(target?.width ?? 1), Number(target?.height ?? 1)) * gridSize / 2;
-  return Math.max(0, pixels - sourceRadius - targetRadius) * gridDistance / gridSize;
-}
-
-async function distanceBetween(source, target) {
-  const getDistance = globalThis.cat?.utils?.tokenUtils?.getDistance;
-  if (typeof getDistance === "function") {
-    const distance = await getDistance(tokenDocument(source), tokenDocument(target), {wallsBlock: true});
-    if (Number.isFinite(Number(distance))) return Number(distance);
-  }
-  return fallbackDistance(source, target);
 }
 
 function notify(message, type = "warn") {
@@ -132,7 +79,7 @@ function abort(workflow, message) {
   return false;
 }
 
-async function validateTarget(workflow, item, {condition} = {}) {
+function resolveContestants(workflow, item) {
   const source = tokenObject(workflow?.token);
   const targets = values(workflow?.targets);
   if (!source || targets.length !== 1) return abort(workflow, `${item?.name ?? "Azione"}: seleziona un solo bersaglio.`);
@@ -145,23 +92,7 @@ async function validateTarget(workflow, item, {condition} = {}) {
     return abort(workflow, `${item?.name ?? "Azione"}: non puoi scegliere te stesso.`);
   }
   if (!sameScene(source, target)) return abort(workflow, `${item?.name ?? "Azione"}: il bersaglio deve trovarsi nella stessa scena.`);
-  if (isIncapacitated(sourceActor)) return abort(workflow, `${item?.name ?? "Azione"}: una creatura incapacitata non può usare questa azione.`);
-  if (!canAffectBySize(sourceActor, targetActor)) {
-    return abort(workflow, `${item?.name ?? "Azione"}: il bersaglio è più di una taglia più grande.`);
-  }
-  if (condition && hasConditionImmunity(targetActor, condition)) {
-    return abort(workflow, `${target.name ?? targetActor.name} è immune alla condizione ${condition}.`);
-  }
-  const reach = grappleReach(sourceActor, item);
-  if (await distanceBetween(source, target) > reach + 0.001) {
-    return abort(workflow, `${item?.name ?? "Azione"}: il bersaglio deve essere entro ${reach} ft e raggiungibile.`);
-  }
   return {source, target, sourceActor, targetActor};
-}
-
-function grappleReach(actor, item) {
-  return Math.max(5, Number(item?.flags?.[MODULE_ID]?.grappleReach
-    ?? actor?.flags?.[MODULE_ID]?.grappleReach ?? (5 + Number(actor?.flags?.["midi-qol"]?.range?.mwak ?? 0))));
 }
 
 function ownerUserId(document) {
@@ -196,7 +127,11 @@ async function contestedAthletics(source, target, targetSkill, item, {sourceSkil
   return result?.result;
 }
 
-function effectData({name, img, origin, identifier, role, source, target, reach, linkedEffectUuid, statuses = []}) {
+function isGrapplerIncapacitated(actor) {
+  return values(actor?.statuses).some(status => ["dead", "incapacitated", "paralyzed", "petrified", "stunned", "unconscious"].includes(status));
+}
+
+function effectData({name, img, origin, identifier, role, source, target, linkedEffectUuid, statuses = []}) {
   return {
     name,
     img,
@@ -222,7 +157,7 @@ function effectData({name, img, origin, identifier, role, source, target, reach,
       [MODULE_ID]: {
         [GRAPPLE_STATE]: {
           role,
-          reach: reach ?? grappleReach(actorOf(source)),
+          ...(role === "source" && isGrapplerIncapacitated(actorOf(source)) ? {startedIncapacitated: true} : {}),
           sourceTokenUuid: tokenDocument(source)?.uuid,
           targetTokenUuid: tokenDocument(target)?.uuid,
           linkedEffectUuid: linkedEffectUuid ?? null
@@ -300,10 +235,6 @@ async function releaseGrappleEffect(effect) {
   return deleted;
 }
 
-async function releaseAllGrapplesForActor(actor) {
-  for (const effect of actorEffects(actor)) await releaseGrappleEffect(effect);
-}
-
 async function applyGrapple(item, source, target) {
   const sourceActor = actorOf(source);
   const targetActor = actorOf(target);
@@ -321,7 +252,6 @@ async function applyGrapple(item, source, target) {
     img: item.img,
     origin: item.uuid,
     identifier: SOURCE_EFFECT_IDENTIFIER,
-    reach: grappleReach(sourceActor, item),
     role: "source",
     source,
     target
@@ -334,7 +264,6 @@ async function applyGrapple(item, source, target) {
       img: item.img,
       origin: item.uuid,
       identifier: TARGET_EFFECT_IDENTIFIER,
-      reach: grappleReach(sourceActor, item),
       role: "target",
       source,
       target,
@@ -358,16 +287,8 @@ async function applyGrapple(item, source, target) {
 export async function useGrapple({workflow, item} = {}) {
   item ??= workflow?.item;
   if (!workflow || itemIdentifier(item) !== GRAPPLE_IDENTIFIER) return false;
-  const context = await validateTarget(workflow, item, {condition: "grappled"});
+  const context = resolveContestants(workflow, item);
   if (!context) return false;
-  // Equipped does not identify the occupied hands in dnd5e. Ask the owner
-  // instead of inferring a free hand from an unreliable equipment count.
-  if (actorItems(context.sourceActor).some(entry => entry.system?.equipped
-    && ["weapon", "equipment"].includes(entry.type))) {
-    const freeHand = await globalThis.cat.utils.dialogUtils.confirm(item.name,
-      "Hai almeno una mano libera con cui afferrare il bersaglio?", {userId: ownerUserId(context.sourceActor)});
-    if (!freeHand) return abort(workflow, `${item.name}: serve una mano libera.`);
-  }
 
   const targetSkill = await chooseSkill(
     context.targetActor,
@@ -442,7 +363,7 @@ export async function useGrappleEscape({workflow, item} = {}) {
 export async function useShove({workflow, item} = {}) {
   item ??= workflow?.item;
   if (!workflow || itemIdentifier(item) !== SHOVE_IDENTIFIER) return false;
-  const context = await validateTarget(workflow, item);
+  const context = resolveContestants(workflow, item);
   if (!context) return false;
 
   const targetSkill = await chooseSkill(
@@ -459,18 +380,10 @@ export async function useShove({workflow, item} = {}) {
     return false;
   }
 
-  const proneAllowed = !hasConditionImmunity(context.targetActor, "prone")
-    && !values(context.targetActor.statuses).includes("prone");
-  const buttons = [["Spingi di 5 ft", "push", {image: "icons/skills/movement/arrow-right-white.webp"}]];
-  if (proneAllowed) buttons.push(["Butta a terra", "prone", {image: "icons/svg/falling.svg"}]);
-  const choice = proneAllowed
-    ? await globalThis.cat?.utils?.dialogUtils?.buttonDialog?.(
-      item.name,
-      "Scegli l'esito della spinta riuscita.",
-      buttons,
-      {displayAsRows: true, userId: ownerUserId(context.sourceActor)}
-    )
-    : "push";
+  const choice = await globalThis.cat.utils.dialogUtils.buttonDialog(item.name, "Scegli l'esito della spinta riuscita.", [
+    ["Spingi di 5 ft", "push", {image: "icons/skills/movement/arrow-right-white.webp"}],
+    ["Butta a terra", "prone", {image: "icons/svg/falling.svg"}]
+  ], {displayAsRows: true, userId: ownerUserId(context.sourceActor)});
   if (!choice) return abort(workflow, `${item.name}: scelta annullata.`);
 
   if (choice === "prone") {
@@ -483,22 +396,23 @@ export async function useShove({workflow, item} = {}) {
     distance: 5,
     action: "catForce"
   });
-  await cleanupSeparatedGrapples(tokenDocument(context.target));
   return true;
 }
 
-export async function cleanupSeparatedGrapples(token, {deleted = false} = {}) {
-  const actor = token?.actor;
+export async function reconcileGrapplerStatus(actor) {
   if (!actor) return;
-  for (const effect of actorEffects(actor)) {
+  const incapacitated = isGrapplerIncapacitated(actor);
+  for (const effect of actorEffects(actor, "source")) {
+    if (grappleState(effect).startedIncapacitated) {
+      if (!incapacitated) await updateDocumentSafely(effect, {[`flags.${MODULE_ID}.${GRAPPLE_STATE}.startedIncapacitated`]: false});
+    } else if (incapacitated) await releaseGrappleEffect(effect);
+  }
+}
+
+export async function cleanupDeletedGrappleToken(token) {
+  for (const effect of actorEffects(token?.actor)) {
     const state = grappleState(effect);
-    if (![state.sourceTokenUuid, state.targetTokenUuid].includes(token.uuid)) continue;
-    const source = await resolveUuid(state.sourceTokenUuid);
-    const target = await resolveUuid(state.targetTokenUuid);
-    if (deleted || !source || !target || !sameScene(source, target)
-      || tokenDistanceFeet(source, target) > Number(state.reach ?? grappleReach(source.actor)) + 0.001) {
-      await releaseGrappleEffect(effect);
-    }
+    if ([state.sourceTokenUuid, state.targetTokenUuid].includes(token.uuid)) await releaseGrappleEffect(effect);
   }
 }
 
@@ -525,16 +439,6 @@ export function cleanupDeletedGrappleEffect(effect) {
   return true;
 }
 
-/** Il grapple 2014 termina immediatamente se il grappler è incapacitato. */
-export function cleanupGrapplesIfIncapacitated(actor) {
-  if (!actor) return false;
-  globalThis.setTimeout?.(async () => {
-    if (!isIncapacitated(actor)) return;
-    for (const effect of actorEffects(actor, "source")) await releaseGrappleEffect(effect);
-  }, 50);
-  return true;
-}
-
 export const COMBAT_ACTION_AUTOMATIONS = Object.freeze([
   {
     source: MODULE_ID,
@@ -543,7 +447,7 @@ export const COMBAT_ACTION_AUTOMATIONS = Object.freeze([
     version: VERSION,
     uuid: GRAPPLE_UUID,
     type: "feat",
-    notes: "Azione Grapple 2014: distanza e taglia, prova Atletica contro Atletica/Acrobazia scelta dal difensore, effetti collegati e azione di fuga automatica."
+    notes: "Azione Grapple 2014: prova Atletica contro Atletica/Acrobazia scelta dal difensore, effetti collegati e azione di fuga automatica."
   },
   {
     source: MODULE_ID,

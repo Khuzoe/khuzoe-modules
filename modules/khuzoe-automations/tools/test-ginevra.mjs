@@ -115,6 +115,7 @@ await call("actorRollFinished", {document: item, workflow: damage});
 assert.equal(garun.effects[0].flags[MODULE].charges, 65, "La stessa workflow non conta due volte");
 await call("actorRollFinished", {document: item, workflow: {...damage, id: "hit2"}});
 assert.equal(garun.effects[0].flags[MODULE].charges, 100);
+ally.token.x = garun.token.x + 150;
 assert.equal(ginevra.validateEmbraceAction({document: item, workflow: {activity: {id: "KhzGinLife000001"}, token: garun.token, targets: [ally.token]}}), undefined);
 await call("itemRollFinished", {document: item, workflow: {activity: {id: "KhzGinLife000001"}, token: garun.token, targets: [ally.token]}});
 assert.equal(ally.system.attributes.hp.value, 100);

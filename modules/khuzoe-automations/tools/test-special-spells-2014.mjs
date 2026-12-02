@@ -309,7 +309,7 @@ assert.match(blind.system.changes[0].value, /saveDC=17/);
 assert.match(blind.system.changes[0].value, /turn=end/);
 const burstDialog = calls.dialogs.find(call => call.prompt?.startsWith("Scegli le creature da colpire"));
 assert.ok(burstDialog.targets.includes(allyT), "Choice is not hardcoded to enemies");
-assert.ok(!burstDialog.targets.includes(distantT));
+assert.ok(burstDialog.targets.includes(distantT), "The player can select a distant target");
 
 // Vampiric Touch: effective necrotic only, immunity, generic reductions, overkill, one heal per attack.
 const vamp = await makeSpell("vampiric-touch");
@@ -360,8 +360,9 @@ const bounce = workflow(chaos, "chaosBoltBounce", [allyT]);
 bounce.workflowOptions.khuzoeSpecial = {castLevel: 3, chain: {visited: [enemyT.uuid, casterT.uuid]}};
 bounce.damageRolls = [{terms: [{faces: 8, results: [{result: 2}, {result: 2}]}], options: {}}];
 await changeChaosDamage({workflow: bounce});
+tokenSelections.push([enemyT]);
 await bounceChaosBolt(bounce);
-assert.equal(calls.rolls.length, beforeType + 1, "No target in range can be hit twice in the same chain");
+assert.equal(calls.rolls.length, beforeType + 1, "No target can be hit twice in the same chain");
 const miss = workflow(chaos, "chaosBolt", [enemyT]);
 miss.hitTargets.clear();
 miss.damageRolls = [{terms: [{faces: 8, results: [{result: 2}, {result: 2}]}], options: {}}];

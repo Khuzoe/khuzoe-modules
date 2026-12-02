@@ -139,6 +139,8 @@ const bladesongItem = {
 };
 const bladeWorkflow = {activity: {id: WIZARD_ACTIVITY_IDS.bladesongStart}, item: bladesongItem};
 registerDocuments(wizardActor, bladesongItem);
+wizardActor.items = [{type: "equipment", system: {equipped: true, type: {value: "heavy"}}}];
+wizardActor.statuses.add("incapacitated");
 const bladeMacros = byIdentifier(WIZARD_IDS.bladesong).roll;
 await bladeMacros.find(entry => entry.pass === "itemPreItemRoll").macro({workflow: bladeWorkflow, document: bladesongItem});
 assert.deepEqual(bladeWorkflow.khuzoeBladesong, {mode: "start"});
@@ -153,6 +155,11 @@ assert.ok(createdEffect.system.changes.some(change => change.key === "flags.midi
 assert.ok(createdEffect.system.changes.some(change => change.key === "system.attributes.concentration.bonuses.save" && change.value === "4"));
 assert.equal(itemUseUpdate["system.uses.spent"], 2);
 
+wizardActor.effects = [{...activeEffect, flags: createdEffect.flags}];
+assert.equal(await endBladesongIfIncapacitated(wizardActor), false);
+wizardActor.effects = [];
+wizardActor.items = [];
+wizardActor.statuses.clear();
 wizardActor.system.abilities.int.mod = -1;
 await bladeMacros.find(entry => entry.pass === "itemRollFinished").macro({workflow: {...bladeWorkflow}, document: bladesongItem});
 assert.ok(createdEffect.system.changes.some(change => change.key === "system.attributes.ac.bonus" && change.value === "1"));
@@ -197,7 +204,7 @@ assert.equal(syntheticDefense.options.consumeUsage, false);
 assert.equal(syntheticDefense.options.spellSlot, false);
 
 const recoveryActor = {
-  flags: {"khuzoe-automations": {arcaneRecoveryRest: true}},
+  flags: {},
   classes: {wizard: {system: {levels: 7}}},
   system: {
     spells: {
@@ -229,8 +236,7 @@ assert.equal(recoveryWorkflow.khuzoeArcaneRecovery.length, 2);
 await recoveryMacros.find(entry => entry.pass === "itemRollFinished").macro({workflow: recoveryWorkflow, document: recoveryItem});
 assert.deepEqual(actorSlotUpdate, {
   "system.spells.spell1.value": 3,
-  "system.spells.spell3.value": 1,
-  "flags.khuzoe-automations.arcaneRecoveryRest": false
+  "system.spells.spell3.value": 1
 });
 assert.equal(itemUseUpdate["system.uses.spent"], 1);
 

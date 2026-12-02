@@ -1,7 +1,6 @@
 import {RELEASE_VERSION} from "./release.mjs";
 import {sceneUnitsPerFoot} from "./geometry.mjs";
 import {adjustAppliedDamage, appliedDamageAmount, damageDealt} from "./damage-adjustment.mjs";
-import {distanceInScene} from "./movement-compat.mjs";
 import {grantTemporaryHP} from "./temporary-hp.mjs";
 import {runSyntheticActivity} from "./activity-compat.mjs";
 import {healActor} from "./healing.mjs";
@@ -50,7 +49,7 @@ const EFFECT_IDS = Object.freeze({
 
 const DOCUMENTS = Object.freeze([
   [NPC_IDS.nanissAura, "KhzNpcNanAura001", "feat", "Crea e mantiene l'Aura Rinvigorente da 15 ft, con 1d6 cure all'inizio e alla fine del turno di ogni alleato."],
-  [NPC_IDS.nanissSummon, "KhzNpcNanSumm001", "feat", "Evoca lo Spirito Elementale Fatato entro 30 ft e lo collega all'iniziativa di Na'Niss."],
+  [NPC_IDS.nanissSummon, "KhzNpcNanSumm001", "feat", "Evoca lo Spirito Elementale Fatato nella posizione scelta e lo collega all'iniziativa di Na'Niss."],
   [NPC_IDS.nanissDance, "KhzNpcNanDance01", "feat", "Propone 1d10+5 come reazione ai d20 degli alleati dentro l'aura."],
   [NPC_IDS.nanissMultiattack, "KhzNpcNanMulti01", "feat", "Esegue tre Colpi Purificanti sul bersaglio selezionato."],
   [NPC_IDS.purifyingStrike, "KhzNpcNanStrike1", "weapon", "Cura un alleato dentro le aure per i danni effettivamente inflitti e gestisce la soglia di due colpi."],
@@ -737,14 +736,11 @@ async function executeRepeatedAttack(multiattack, workflow, attack, count) {
     return;
   }
   for (let index = 0; index < count; index += 1) {
-    let candidates = targets.filter(target => Number(target.actor?.system?.attributes?.hp?.value ?? 1) > 0);
-    if (!candidates.length) candidates = selectedTargets({}).filter(target => Number(target.actor?.system?.attributes?.hp?.value ?? 1) > 0);
-    if (!candidates.length) candidates = values(tokenDocument(workflow.token)?.parent?.tokens).filter(target => target.actor
-      && !sameToken(target, tokenDocument(workflow.token)) && Number(target.actor.system?.attributes?.hp?.value ?? 1) > 0);
-    if (!candidates.length) break;
+    const retargeted = index ? selectedTargets({}) : [];
+    const candidates = retargeted.length ? retargeted : targets;
     const selected = candidates.length === 1 ? candidates[0] : await cat.utils.dialogUtils.selectTargetDialog(
       multiattack.name, `Scegli il bersaglio dell'attacco ${index + 1} di ${count}.`, candidates,
-      {type: "one", userId: ownerUserId(multiattack.actor)}
+      {type: "one", userId: ownerUserId(multiattack.actor), skipDeadAndUnconscious: false}
     );
     const target = tokenDocument(selected?.result ?? selected);
     if (!target?.actor) break;
@@ -752,6 +748,7 @@ async function executeRepeatedAttack(multiattack, workflow, attack, count) {
       consumeUsage: false,
       consumeResources: false,
       spellSlot: false,
+      options: {workflowOptions: {khuzoeManualTarget: true}},
       userId: ownerUserId(multiattack.actor)
     });
     if (!result || result.aborted) break;
@@ -826,7 +823,7 @@ async function summonFeySpirit({workflow, document, item} = {}) {
     dismissAtZero: false,
     updates: {flags: {[MODULE_ID]: {npcSummonerUuid: actor.uuid}}}
   });
-  placed = await summon.place(distanceInScene(30, workflow.token), {token: tokenDocument(workflow.token)});
+  placed = await summon.place(0, {token: tokenDocument(workflow.token)});
   if (!placed) throw new Error("Posizionamento annullato.");
   } catch (error) {
     try { if (summon) await manager.deleteSummon(summon); }

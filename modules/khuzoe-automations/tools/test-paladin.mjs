@@ -220,6 +220,8 @@ globalThis.cat.utils.documentUtils = {
 };
 
 registerDocuments(layActor, layItem);
+healedActor.creatureType = "undead";
+healedActor.system.attributes.hp.value = healedActor.system.attributes.hp.max;
 const layWorkflow = {
   activity: {id: PALADIN_ACTIVITY_IDS.layHeal},
   item: layItem,

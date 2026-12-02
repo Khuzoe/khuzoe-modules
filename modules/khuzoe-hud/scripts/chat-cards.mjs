@@ -1,4 +1,4 @@
-import { damageTypes, hpChange } from "./damage.mjs";
+import { damageTypes, hpChange, indexReceiptDamage } from "./damage.mjs";
 import { cssImageUrl } from "./artwork.mjs";
 import { registerChatComposer } from "./chat-composer.mjs";
 import { registerChatStartup } from "./chat-startup.mjs";
@@ -8,7 +8,7 @@ import { registerConcentration } from "./concentration.mjs";
 import { bindReceiptReversal, syncReceiptState } from "./receipt-reversal.mjs";
 import { addTokenLayer, themeFromSpeaker } from "./message-theme.mjs";
 import { addCardDeleteOption, registerChatHistory, syncReceiptPalette, watchReceiptGroups } from "./receipt-groups.mjs";
-import { externalRowStyle, nativeDamageMessage, prepareAttackControls, prepareRollSummary, registerRollSummary } from "./roll-summary.mjs";
+import { nativeDamageMessage, prepareAttackControls, prepareRollSummary, registerRollSummary, rowMutationFilter } from "./roll-summary.mjs";
 import { isHiddenChatCopy, registerReducedCards } from "./reduced-cards.mjs";
 import { registerAttackRetries } from "./attack-retry.mjs";
 import { registerRollPresentation } from "./roll-presentation.mjs";
@@ -424,9 +424,21 @@ function themeFromRolls(message, html, content) {
 // instead records the portrait at roll time alongside the target's actor UUID.
 const nativeTarget = ".targets-tray ul.evaluation > li.target[data-uuid][data-miss]";
 
-function addNativeTargetPortrait(row, targets) {
+function targetPortraitLookup(targets) {
+  if (!targets?.length) return;
+  let byUuid;
+  return uuid => {
+    if (!byUuid) {
+      byUuid = new Map();
+      for (const target of targets) if (!byUuid.has(target.uuid)) byUuid.set(target.uuid, target);
+    }
+    return byUuid.get(uuid);
+  };
+}
+
+function addNativeTargetPortrait(row, findTarget) {
   if (row.querySelector("img") || row.closest(`${hidden}, [data-concealed], .secret:not(.revealed)`)) return;
-  const target = targets.find(t => t.uuid === row.dataset.uuid);
+  const target = findTarget(row.dataset.uuid);
   if (!target?.img) return;
   if (!game.user.isGM && !globalThis.fromUuidSync(target.uuid, { strict: false })?.testUserPermission?.(game.user, "OBSERVER")) return;
   const portrait = node("img", "khhud-target-portrait");
@@ -451,13 +463,13 @@ function syncTargetTray(tray) {
   tray.classList.toggle("collapsible", !empty);
 }
 
-function prepareTargets(root, targets) {
+function prepareTargets(root, findTarget) {
   bindSaveDetails(root);
   for (const tray of root.matches(targetTray) ? [root] : root.querySelectorAll(targetTray)) syncTargetTray(tray);
   const rows = root.matches(targetRow) ? [root] : root.querySelectorAll(targetRow);
   for (const row of rows) {
     if (!row.hasAttribute("tabindex")) row.tabIndex = 0;
-    if (targets?.length && row.matches(nativeTarget)) addNativeTargetPortrait(row, targets);
+    if (findTarget && row.matches(nativeTarget)) addNativeTargetPortrait(row, findTarget);
   }
 }
 
@@ -478,7 +490,7 @@ function decorateActivity(message, html, content) {
   const selector = damageRollSelector(message);
   const targets = message.flags?.dnd5e?.targets;
   const hasTargets = Array.isArray(targets) && targets.length > 0;
-  prepareTargets(content, targets);
+  prepareTargets(content, targetPortraitLookup(targets));
   const dnd = message.flags?.dnd5e;
   const pendingItem = dnd?.roll && (dnd.item || dnd.originatingMessage);
   if (!selector && !hasTargets && !pendingItem && !content.querySelector(`${sourceSummary}, .midi-buttons, .card-buttons, ${targetTray}, .midi-qol-hits-display, .midi-qol-saves-display`)) return;
@@ -496,16 +508,12 @@ function decorateActivity(message, html, content) {
   // from Foundry and other modules, including their CSS custom properties.
   const attack = ["attack", "midiAttack"].includes(dnd?.activity?.type) || dnd?.roll?.type === "attack"
     || message.flags?.["midi-qol"]?.attackRoll || content.querySelector(".midi-qol-attack-roll");
-  let lastStyle = (selector || attack) && externalRowStyle(html);
+  const filterMutations = (selector || attack) && rowMutationFilter(html);
   const resultNodes = ".midi-qol-attack-roll, .midi-qol-damage-roll, .midi-qol-other-damage-roll, .midi-qol-bonus-damage-roll";
   const targetNodes = `.midi-qol-hits-display, .midi-qol-saves-display, .targets-tray, li.target, .card-buttons, .midi-qol-attack-buttons, .midi-qol-damage-buttons, button[data-action], ${resultNodes}, .dice-total`;
-  const observer = new MutationObserver(records => {
-    if ((selector || attack) && records.some(r => r.target === html && r.attributeName === "style")) {
-      const current = externalRowStyle(html);
-      const onlyOuterStyle = records.every(r => r.target === html && r.attributeName === "style");
-      if (onlyOuterStyle && current === lastStyle) return;
-      lastStyle = current;
-    }
+  const observer = new MutationObserver(mutations => {
+    const records = filterMutations ? filterMutations(mutations) : mutations;
+    if (!records.length) return;
     if (attack && html.isConnected && records.some(record => {
       if (record.type === "attributes") return record.target === html || record.target.matches(targetNodes);
       if (record.type === "characterData") return record.target.parentElement?.matches(".dice-total");
@@ -528,6 +536,7 @@ function decorateActivity(message, html, content) {
       compactSaveLabels(content);
     }
     const showDice = selector && showRollDetails(message);
+    const findTarget = inserted && targetPortraitLookup(targets);
     for (const record of records) {
       if (record.type !== "childList") continue;
       const tray = record.target.closest(targetTray);
@@ -541,7 +550,7 @@ function decorateActivity(message, html, content) {
           if (roll) prepareRollSummary(roll, message);
           added.querySelectorAll(".dice-roll").forEach(child => prepareRollSummary(child, message));
         }
-        if (added.firstElementChild || added.matches("li.target, .midi-qol-save-total, .midi-qol-save-tooltip")) prepareTargets(added, targets);
+        if (added.firstElementChild || added.matches("li.target, .midi-qol-save-total, .midi-qol-save-tooltip")) prepareTargets(added, findTarget);
         if (showDice) {
           if (added.matches(selector)) decorateRoll(added);
           else added.querySelectorAll(selector).forEach(decorateRoll);
@@ -582,9 +591,9 @@ function targetName(row, actor) {
   return actor?.name || tr("Target");
 }
 
-function appendBreakdown(body, entry) {
+function appendBreakdown(body, breakdown, ward) {
   const types = node("khhud-damage-types", "khhud-types");
-  for (const { type, rolled, result, reasons } of damageTypes(entry)) {
+  for (const { type, rolled, result, reasons } of breakdown) {
     const metadata = CONFIG.DND5E.damageTypes[type] ?? CONFIG.DND5E.healingTypes?.[type];
     const label = metadata?.label ?? (type === "none" ? tr("Untyped") : type);
     const amount = result === undefined ? `${tr("Rolled")} ${number(rolled)}` : number(result);
@@ -594,7 +603,6 @@ function appendBreakdown(body, entry) {
     types.append(badge);
   }
   if (types.childElementCount) body.append(types);
-  const ward = entry.calcDamageOptions?.khuzoeArcaneWard?.absorbed;
   if (Number.isFinite(ward) && ward > 0) {
     body.append(node("span", "khhud-ward", game.i18n.format("KHUZOE_HUD.Ward", { amount: number(ward) })));
   }
@@ -604,21 +612,28 @@ function targetSummary(entry, name, state, showTypes, row) {
   const hp = hpChange(entry.oldHP, entry.newHP);
   const temp = hpChange(entry.oldTempHP, entry.newTempHP);
   if (!hp && !temp) return null;
-  const body = node("div", "khhud-body");
-  if (showTypes) appendBreakdown(body, entry);
+  const breakdown = showTypes ? damageTypes(entry) : [];
+  const ward = showTypes && entry.calcDamageOptions?.khuzoeArcaneWard?.absorbed;
+  const hasDetails = breakdown.length || (Number.isFinite(ward) && ward > 0);
   const card = node("div", "khhud-target");
-  const header = node(body.childElementCount ? "button" : "div", "khhud-summary");
+  const header = node(hasDetails ? "button" : "div", "khhud-summary");
   const heading = node("span", "khhud-heading");
   const status = node("span", "khhud-state", tr(state));
   status.hidden = state !== "Pending";
   heading.append(node("strong", "khhud-name", name), status);
   header.append(heading);
-  if (body.childElementCount) {
+  if (hasDetails) {
     header.type = "button";
-    body.hidden = true;
     header.setAttribute("aria-expanded", "false");
     header.append(node("span", "khhud-chevron"));
+    let body;
     header.addEventListener("click", () => {
+      if (!body) {
+        body = node("div", "khhud-body");
+        appendBreakdown(body, breakdown, ward);
+        body.hidden = true;
+        card.append(body);
+      }
       body.hidden = !body.hidden;
       header.setAttribute("aria-expanded", String(!body.hidden));
     });
@@ -670,7 +685,6 @@ function targetSummary(entry, name, state, showTypes, row) {
     }
   }
   card.append(header, line);
-  if (body.childElementCount) card.append(body);
   return card;
 }
 
@@ -681,12 +695,14 @@ function decorateResults(message, html, content, midi) {
   html.classList.add("khhud-hp-message");
   html.classList.toggle("khhud-player-receipt", !!midi.playerDamageCard);
   shell.classList.add("khhud-results");
+  let findDamage;
   for (const row of rows) {
     if (row.dataset.khhud || row.closest(hidden)) continue;
     const portrait = row.querySelector("img.midi-qol-target-name");
-    const candidates = midi.undoDamage.filter(entry => entry.actorUuid?.replaceAll(".", "") === row.dataset.actorUuid);
-    const entry = candidates.length === 1 ? candidates[0] : candidates.find(entry => portrait?.id && entry.targetUuid?.endsWith(`.${portrait.id}`));
-    if (!entry) continue;
+    findDamage ??= indexReceiptDamage(midi.undoDamage);
+    const match = findDamage(row.dataset.actorUuid, portrait?.id);
+    if (!match) continue;
+    const { entry, index } = match;
     const actor = globalThis.fromUuidSync(entry.actorUuid);
     if (!game.user.isGM && !actor?.isOwner) continue;
     const state = initialState(row, content, midi.playerDamageCard);
@@ -713,7 +729,7 @@ function decorateResults(message, html, content, midi) {
         cell.remove();
       }
     } else row.prepend(card);
-    bindReceiptReversal(message, row, entry, midi.undoDamage.indexOf(entry), state);
+    bindReceiptReversal(message, row, entry, index, state);
   }
   // Keep Midi's header and native disclosure on unfamiliar or partially decorated records.
   if (rows.length && rows.every(row => row.dataset.khhud) && !shell.querySelector(".midi-qol-dmg-row:not([data-khhud])")) {

@@ -1,4 +1,5 @@
 import {RELEASE_VERSION} from "./release.mjs";
+import {SUMMONS, VERSION as SUMMON_VERSION} from "./summon-profiles.mjs";
 export const FOLLOW_UP_ACTIVITIES = new Set([
   "farStepTeleport", "fireShieldDismiss", "flameBladeScimitar", "flameBladeEvoke",
   "hexMove", "huntersMarkMove", "investitureOfFlameFire", "investitureOfIceCone",
@@ -13,7 +14,7 @@ export function normalizeAutomationData(item) {
       "crown-of-stars": "0.28.0",
       "difesa-impenetrabile": "0.28.4",
       "abbraccio-di-ginevra": "0.28.8"
-    })[item.system?.identifier] ?? RELEASE_VERSION;
+    })[item.system?.identifier] ?? (SUMMONS.some(d => d.identifier === item.system?.identifier) ? SUMMON_VERSION : RELEASE_VERSION);
   }
   if (!item?.system?.activities) return item;
   const identifier = item.system.identifier;

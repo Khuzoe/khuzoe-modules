@@ -2,6 +2,26 @@ import {combatCallback} from "./combat-events.mjs";
 /** Khuzoe's boundary with CAT. Never changes the source Item or CAT's public API. */
 const clone = value => globalThis.foundry?.utils?.deepClone?.(value) ?? structuredClone(value);
 
+/** Only the transient copies used for this Midi roll may ignore targeting limits. */
+export function prepareManualActivity(activity, usage) {
+  const workflow = usage?.workflow;
+  const item = activity?.item;
+  const options = workflow?.workflowOptions;
+  if (!workflow || !item || options?.isOverTime || (options?.khuzoeInternalActivity && !options.khuzoeManualTarget)) return;
+  const flags = item.flags?.["khuzoe-automations"];
+  if (item.flags?.cat?.automation?.source !== "khuzoe-automations" && !flags?.weaponCantrip
+    && !flags?.grantedBy && !options?.khuzoeManualTarget && item.system?.identifier !== "khuzoe-shadow-blade-weapon") return;
+  if (item.actor?.items?.get?.(item.id) === item) return;
+  workflow.workflowOptions ??= {};
+  workflow.workflowOptions.allowIncapacitated = true;
+  usage.midiOptions ??= {};
+  usage.midiOptions.workflowOptions ??= {};
+  usage.midiOptions.workflowOptions.allowIncapacitated = true;
+  if (activity.range && !activity.target?.template?.type && activity.target?.affects?.type !== "self") {
+    Object.assign(activity.range, {value: null, reach: null, long: null, units: "any"});
+  }
+}
+
 export function runnableItemData(item) {
   const data = clone(item.toObject ? item.toObject() : item);
   data.flags ??= {};

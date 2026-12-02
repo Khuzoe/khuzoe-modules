@@ -1,6 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { damageTypes, hpChange } from "../scripts/damage.mjs";
+import { damageTypes, hpChange, indexReceiptDamage } from "../scripts/damage.mjs";
+
+test("receipt indices preserve token selection and native undo keys for repeated actors", () => {
+  const entries = [
+    { actorUuid: "Actor.A", targetUuid: "Scene.X.Token.a" },
+    { actorUuid: "Actor.B" },
+    { actorUuid: "Actor.A", targetUuid: "Scene.X.Token.b" },
+    { actorUuid: "Actor.A", targetUuid: "Scene.Y.Token.a" }
+  ];
+  const select = indexReceiptDamage(entries);
+  for (const [key, id, index] of [["ActorA", "a", 0], ["ActorB", undefined, 1], ["ActorA", "b", 2], ["ActorA", "Token.b", 2]]) {
+    assert.deepEqual(select(key, id), { entry: entries[index], index });
+  }
+  assert.equal(select("ActorA", ""), undefined);
+  assert.equal(select("ActorA", "other"), undefined);
+  assert.equal(select("ActorC", "b"), undefined);
+});
 
 test("uses the selected target calculation even though Midi saves raw parts in undoDamage.damageDetail", () => {
   const raw = [{ type: "slashing", value: 8 }, { type: "fire", value: 10 }];
