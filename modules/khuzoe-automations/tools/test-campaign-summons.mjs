@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
+import {existsSync} from "node:fs";
 import {readFile} from "node:fs/promises";
 import {ACTIONS, MODULE, PROP_UUID, SUMMONS, prepareSummonUpdate, summonDefinition, summonState} from "../scripts/summon-profiles.mjs";
 import {configureSummon, pickPoint, planSummon} from "../scripts/summon-dialog.mjs";
-import {concentrationEnded, sendSummon, setupSummonSocket, summonsOf} from "../scripts/summon-service.mjs";
-import {controlSummon} from "../scripts/summon-commands.mjs";
+import {concentrationEnded, sendSummon, summonsOf} from "../scripts/summon-service.mjs";
 import {interceptSummon, registerSummonHooks} from "../scripts/campaign-summons.mjs";
 
 const clone = structuredClone;
 const docs = new Map(), summons = new Map(), plans = [], aimResults = [];
-let serial = 0, failAt = null, spawnCount = 0, rolls = 0;
+const localRolls = [], remoteRolls = [];
+let serial = 0, failAt = null, spawnCount = 0;
 const id = () => String(++serial).padStart(16, "0");
 function set(object, path, value) {
   const keys = path.split("."), last = keys.pop();
@@ -29,10 +30,43 @@ let assignments = [], dialogResult;
 globalThis.game = {user: gm, users, time: {worldTime: 1234}, world: {id: "test"}, actors: new Map(), combats: [],
   scenes: new Map([[scene.id, scene]]), settings: {get: () => assignments, set: async (_m,_k,list) => { assignments = list; }}};
 globalThis.fromUuid = async uuid => docs.get(uuid);
+globalThis.fromUuidSync = uuid => docs.get(uuid);
 globalThis.canvas = {scene, stage: {pivot: {x: 100, y: 100}}, dimensions: {distance: 5}};
-globalThis.foundry = {utils: {setProperty: set, randomID: id, deepClone: clone}, applications: {api: {DialogV2: {
+const property = (data, path) => path.split(".").reduce((o, key) => o?.[key], data);
+globalThis.foundry = {utils: {setProperty: set, getProperty: property, getType: v => typeof v, randomID: id, deepClone: clone}, applications: {api: {DialogV2: {
   wait: async config => { plans.push(config); return dialogResult; }
 }}}};
+// Run the installed system's attack, ability, bonus and exhaustion calculations on the test documents.
+const systemMapPath = ["../../../", "../../../../"].map(base => new URL(base + "systems/dnd5e/dnd5e-compiled.mjs.map", import.meta.url)).find(existsSync);
+assert.ok(systemMapPath, "Installa D&D5e nel Foundry di test per verificare il tiro delle torrette.");
+const systemMap = JSON.parse(await readFile(systemMapPath, "utf8"));
+function systemMethod(file, signature) {
+  const source = systemMap.sourcesContent[systemMap.sources.findIndex(path => path.endsWith("/" + file + ".mjs"))];
+  const start = source.indexOf("  " + signature);
+  assert.notEqual(start, -1, signature);
+  return source.slice(start, source.indexOf("\n  }", start) + 4).trimStart().replace(/^static /, "");
+}
+globalThis.Roll = class {
+  static replaceFormulaData(formula, data, {missing, recursive = false} = {}) {
+    return formula.replace(/@([\w.]+)/g, (term, key) => {
+      const value = property(data, key) ?? missing ?? term;
+      return recursive && typeof value === "string" && value.includes("@") && value !== term ? this.replaceFormulaData(value, data) : value;
+    });
+  }
+};
+const BasicRoll = new Function("BasicRoll", "return ({" + systemMethod("dice/basic-roll", "static constructParts(") + "})")(Roll);
+class AttackActivity {
+  constructor(data, {parent}) { Object.assign(this, data); this.item = parent.parent; this.actor = this.item.actor; }
+  getRollData() { return {...this.actor.system, mod: this.actor.system.abilities?.[this.ability]?.mod ?? 0}; }
+}
+const nativeAttack = new Function("return ({" + [
+  systemMethod("data/activity/attack-data", "getAttackData("), systemMethod("data/activity/attack-data", "get ability()"),
+  systemMethod("data/activity/attack-data", "get actionType()"), systemMethod("data/activity/base-activity", "getActionType(")
+].join(",") + "})")();
+Object.defineProperties(AttackActivity.prototype, Object.getOwnPropertyDescriptors(nativeAttack));
+globalThis.CONFIG = {DND5E: {activityTypes: {attack: {documentClass: AttackActivity}}, abilities: {int: {}, wis: {}},
+  conditionTypes: {exhaustion: {reduction: {rolls: 2}}}}, Dice: {BasicRoll}};
+globalThis.dnd5e = {settings: {rulesVersion: "legacy"}};
 globalThis.ui = {notifications: {info() {}, warn() {}}};
 globalThis.cat = {utils: {
   crosshairUtils: {aimCrosshair: async options => {
@@ -40,7 +74,7 @@ globalThis.cat = {utils: {
     assert.equal(options.crosshairsConfig.anchorTopLeft, false);
     return aimResults.shift();
   }},
-  workflowUtils: {syntheticActivityDataRoll: async () => { rolls++; return {aborted: false}; }},
+  workflowUtils: {syntheticActivityDataRoll: async (activity, item, targets) => { localRolls.push({activity, item, targets}); return {aborted: false}; }},
   queryUtils: {gmUser: () => gm}
 }, lib: {constants: {summons: {
   async createSummon(owner, source, _created, opts) {
@@ -54,7 +88,7 @@ globalThis.cat = {utils: {
         return {getCenterPoint: () => ({x: width * parent.grid.size / 2, y: height * parent.grid.size / 2})};
       }});
     for (const raw of data.items) {
-      const item = document({...clone(raw), id: id(), actor});
+      const item = document({...clone(raw), id: id(), actor, toObject: () => clone(raw)});
       for (const a of Object.values(item.system.activities ?? {})) a.toObject = () => clone(raw.system.activities[a._id]);
       actor.items.push(item);
     }
@@ -65,7 +99,8 @@ globalThis.cat = {utils: {
   },
   async spawnSummon(entry, sc, point, {elevation}) {
     if (++spawnCount === failAt) throw Error("spawn-failure");
-    const token = document({id: id(), actorId: entry.actor.id, actor: entry.actor, name: entry.actor.name, ...point, elevation});
+    const tokenId = id();
+    const token = document({id: tokenId, uuid: "Scene.scene.Token." + tokenId, actorId: entry.actor.id, actor: entry.actor, name: entry.actor.name, ...point, elevation});
     sc.tokens.set(token.id, token);
     entry.token = token;
     return token;
@@ -76,7 +111,9 @@ globalThis.cat = {utils: {
     game.actors.delete(entry.actor.id); summons.delete(entry.actor.id);
   }
 }}}};
-globalThis.MidiQOL = {setBonusActionUsed: async () => {}};
+globalThis.MidiQOL = {setBonusActionUsed: async () => {}, socket: () => ({
+  executeAsUser: async (command, userId, payload) => { remoteRolls.push({command, userId, payload}); return {workflowOptions: {}}; }
+})};
 const handlers = new Map();
 globalThis.socketlib = {registerModule: () => ({
   register(name, fn) { handlers.set(name, fn); },
@@ -86,9 +123,18 @@ globalThis.socketlib = {registerModule: () => ({
     finally { game.user = sender; }
   }
 })};
-setupSummonSocket(controlSummon);
+const hooks = new Map();
+globalThis.Hooks = {on: (name, fn) => hooks.set(name, fn)};
+globalThis.libWrapper = {register(module, path, wrapper, type) {
+  assert.equal(module, MODULE); assert.equal(path, "CONFIG.DND5E.activityTypes.attack.documentClass.prototype.getAttackData");
+  assert.equal(type, "MIXED");
+  const original = AttackActivity.prototype.getAttackData;
+  AttackActivity.prototype.getAttackData = function(options) { return wrapper.call(this, original.bind(this), options); };
+}};
+registerSummonHooks();
 const owner = document({id: "owner", uuid: "Actor.owner", name: "Evocatore", documentName: "Actor", isOwner: true, flags: {}, items: new Map(),
-  classes: {artificer: {system: {levels: 20}}, wizard: {system: {levels: 8}}}, concentration: {effects: new Set()},
+  classes: {artificer: {system: {levels: 20, spellcasting: {ability: "int"}}}, wizard: {system: {levels: 8}}}, concentration: {effects: new Set()},
+  addRollExhaustion: new Function("return ({" + systemMethod("documents/actor/actor", "addRollExhaustion(") + "}).addRollExhaustion")(),
   statuses: new Set(), getActiveTokens: () => [],
   system: {details: {level: 20}, attributes: {prof: 7, concentration: {limit: 1}, spellcasting: "int", hp: {max: 100}},
     abilities: {int: {mod: 5}}, spells: {spell1: {value: 1, max: 1}, spell4: {value: 1, max: 1}, spell6: {value: 1, max: 1}, pact: {value: 1, max: 1, level: 4}}},
@@ -104,6 +150,9 @@ function addItem(raw) {
   const uid = raw._id ?? id(), data = clone(raw);
   const item = document({...data, id: uid, uuid: owner.uuid + ".Item." + uid, actor: owner, documentName: "Item", isOwner: true,
     setFlag: async function(m,k,v) { set(this, "flags." + m + "." + k, v); }});
+  Object.defineProperties(item.system, {
+    parent: {value: item}, prof: {get: () => ({term: owner.proficiencyTerm ?? String(owner.system.attributes.prof)})}
+  });
   if (item.system.activities) item.system.activities = new Map(Object.entries(item.system.activities));
   owner.items.set(uid, item);
   return item;
@@ -164,9 +213,68 @@ assert.equal(ballista.system.attributes.hp.max, 120); assert.equal(ballista.syst
 assert.equal(lightning.system.attributes.movement.walk, 30);
 assert.equal(lightning.items[0].system.activities.KhzSummonRoll001.damage.parts[0].custom.formula, "7d8");
 await assert.rejects(cast("cannon", "ballista", "1", [point("ballista","1")]), /limite/);
+
+// A turret already in the scene follows its artificer's current ranged spell attack on both clients.
+const power = ballista.items[0], savedAttack = power.system.activities.KhzSummonRoll001.toObject();
+assert.equal(savedAttack.attack.bonus, "5 + 7");
+const target = summons.get(lightning.id).token, targets = {targets: {[ballista.id]: [target.id]}};
+owner.system.abilities.int.mod = 6;
+owner.system.abilities.wis = {mod: 3};
+owner.system.bonuses = {rsak: {attack: "2"}, msak: {attack: "80"}, rwak: {attack: "90"}};
+ballista.system.bonuses = {rsak: {attack: "100"}};
+assert.equal(await cmd("cannon", "command", ballista, targets), true);
+const local = localRolls.at(-1);
+assert.equal(local.activity.attack.bonus, "6 + 7 + 2");
+assert.equal(local.item.actor, ballista); assert.deepEqual(local.targets, [target]);
+assert.deepEqual(local.activity.damage, savedAttack.damage);
+
+// The persisted flat +12 on a 0.28.20 turret is ignored even on a direct attack/reroll.
+savedAttack.attack.bonus = "12";
+const oldActivity = new AttackActivity(savedAttack, {parent: {parent: power}});
+function resolveAttack(activity, options) {
+  const {parts, data} = activity.getAttackData(options);
+  return Roll.replaceFormulaData(parts.join(" + "), data, {recursive: true});
+}
+assert.equal(resolveAttack(oldActivity, {situational: "1"}), "6 + 7 + 2 + 1");
+const direct = oldActivity.getAttackData();
+assert.deepEqual(direct.parts, ["@toHit"]);
+assert.equal(direct.data.bonuses, ballista.system.bonuses);
+owner.classes.artificer.system.spellcasting.ability = "wis";
+assert.equal(resolveAttack(oldActivity), "3 + 7 + 2");
+owner.classes.artificer.system.spellcasting.ability = "int";
+owner.system.bonuses.rsak.attack = "1d4 + @abilities.wis.mod";
+owner.proficiencyTerm = "1d12";
+dnd5e.settings.rulesVersion = "modern"; owner.system.attributes.exhaustion = 1;
+assert.equal(resolveAttack(oldActivity), "6 + 1d12 + 1d4 + 3 + -2");
+game.user = player;
+assert.equal(await cmd("cannon", "command", ballista, targets), true);
+game.user = gm;
+const remote = remoteRolls.at(-1);
+assert.equal(remote.command, "completeItemUse"); assert.equal(remote.userId, player.id);
+assert.equal(remote.payload.actorUuid, ballista.uuid);
+assert.deepEqual(remote.payload.config.midiOptions.targetUuids, [target.uuid]);
+const remoteAttack = remote.payload.itemData.system.activities.KhzSummonRoll001;
+assert.equal(remoteAttack.attack.bonus, resolveAttack(oldActivity));
+assert.deepEqual(remoteAttack.damage, savedAttack.damage);
+// A receiving client without the original item still has the GM's resolved formula.
+docs.delete(items.cannon.uuid);
+assert.equal(resolveAttack(new AttackActivity(remoteAttack, {parent: {parent: power}})), remoteAttack.attack.bonus);
+docs.set(items.cannon.uuid, items.cannon);
+delete owner.proficiencyTerm; delete owner.system.attributes.exhaustion;
+dnd5e.settings.rulesVersion = "legacy";
+owner.system.bonuses.rsak.attack = "";
+assert.equal(resolveAttack(oldActivity), "6 + 7");
+assert.equal(items.cannon.system.uses.spent, 2);
+
 await cmd("cannon", "switch", ballista, {mode: "protector"});
 assert.equal(summonState(ballista).mode, "protector"); assert.equal(ballista.system.attributes.hp.value, 120);
+assert.equal(power.system.activities.KhzSummonRoll001.type, "heal");
 await assert.rejects(cmd("cannon","switch",ballista,{mode:"ballista"}), /più recenti/);
+await cmd("cannon","switch",ballista,{mode:"flame"});
+assert.equal(power.system.activities.KhzSummonRoll001.type, "save");
+await cmd("cannon","switch",ballista,{mode:"ballista"});
+assert.equal(power.system.activities.KhzSummonRoll001.attack.bonus, "6 + 7");
+owner.system.abilities.int.mod = 5;
 await cmd("cannon","dismiss",lightning);
 await cast("cannon","flame","1",[point("flame","1")]); assert.equal(owner.system.spells.spell1.value, 0);
 
@@ -190,7 +298,7 @@ await assert.rejects(cmd("hand","firstStrike", hand, {...handTargets, castReques
 fight.round = 2;
 assert.equal(await cmd("hand","command",hand,handTargets),true);
 await assert.rejects(cmd("hand","command",hand,handTargets),/bonus già/);
-assert.equal(rolls,2); game.combat = null;
+assert.equal(localRolls.filter(roll => roll.item.actor === hand).length, 2); game.combat = null;
 
 // A hidden model must be explicitly associated by the GM. The request sender is the player.
 game.user = guest;
@@ -254,9 +362,6 @@ const nested = {get item() {examined = true;}};
 interceptSummon(nested, {workflow:{workflowOptions:{}}, midiOptions:{workflowOptions:{khuzoeInternalActivity:true}}});
 assert.equal(examined,false);
 // Foundry hooks process repair, destruction, death and expiry even after a reload.
-const hooks = new Map();
-globalThis.Hooks = {on: (name, fn) => hooks.set(name, fn)};
-registerSummonHooks();
 async function until(predicate) {
   for (let i=0; i<50; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve,2)); }
   assert.ok(predicate());
@@ -294,4 +399,4 @@ assert.equal(hooks.get("midi-qol.preTargetingV2")({workflow:{activity:sourceActi
 assert.equal(hooks.get("dnd5e.preUseActivity")(sourceActivity,{}),false);
 await until(() => summonsOf(owner,"cannon").some(a => summons.get(a.id)?.token));
 assert.equal(summonsOf(owner,"cannon").length,1); assert.equal(items.cannon.system.uses.spent,1);
-console.log("Evocazioni 0.28.20: configurazione, piazzamento libero, risorse, concorrenza, comandi, iniziativa e concentrazione verificati.");
+console.log("Evocazioni: verificati piazzamento, risorse, comandi, iniziativa, concentrazione e tiro della Ballista da GM e giocatore.");

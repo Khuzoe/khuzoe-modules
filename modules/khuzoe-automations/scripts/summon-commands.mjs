@@ -1,6 +1,6 @@
 import {runSnapshotActivityData} from "./activity-compat.mjs";
 import {MODULE, cannonModes, feature, isProp, modes, propImage, summonState, values} from "./summon-profiles.mjs";
-import {objectPower} from "./summon-models.mjs";
+import {ballistaAttackFormula, objectPower} from "./summon-models.mjs";
 import {actorTurn, dismiss, markCasterAction, sendSummon, summonToken, summonsOf, turnId} from "./summon-service.mjs";
 import {select, summonDialog} from "./summon-dialog.mjs";
 
@@ -17,11 +17,14 @@ async function spendBonus(owner) {
   await owner.update({[bonusPath]: {turn, used: used + 1}});
   return old ?? null;
 }
-async function attackWith(owner, summoned, targets, user, key) {
+async function attackWith(sourceItem, summoned, targets, user, key) {
   const power = values(summoned.items).find(i => i.flags?.[MODULE]?.summonedPower === key);
   const activity = values(power?.system.activities)[0];
   if (!activity) throw Error("Azione dell’evocazione non disponibile.");
-  const result = await runSnapshotActivityData(activity.toObject(), power, targets, {userId: user.id,
+  const data = activity.toObject();
+  // The receiving client can also roll from this snapshot if it cannot resolve the summoner.
+  if (key === "ballista") data.attack = {...data.attack, flat: true, bonus: ballistaAttackFormula(sourceItem)};
+  const result = await runSnapshotActivityData(data, power, targets, {userId: user.id,
     workflowOptions: {khuzoeManualTarget: true, khuzoeSummonRoll: true}});
   return result && !result.aborted;
 }
@@ -41,7 +44,7 @@ export async function controlSummon(item, def, action, args, user) {
     if (chosen.length !== 1 || [state.mode, state.previousMode].includes(args.mode) || (turn && state.switchTurn === turn)) throw Error("Scegli un cannone diverso dai due più recenti. È consentito un cambio per turno.");
     const power = values(first.items).find(i => i.flags?.[MODULE]?.summonedPower === state.mode);
     if (!power) throw Error("Cannone attivo non trovato.");
-    const img = propImage(item, args.mode), data = objectPower(owner, "cannon", args.mode, img);
+    const img = propImage(item, args.mode), data = objectPower(item, "cannon", args.mode, img);
     const token = summonToken(first, scene);
     await power.update(data, {diff: false});
     await first.update({name: "Torretta · " + modes[args.mode], img, "prototypeToken.texture.src": img,
@@ -106,7 +109,7 @@ export async function controlSummon(item, def, action, args, user) {
   try {
     for (const [i,a] of chosen.entries()) {
       const key = action === "detonate" ? "detonate" : summonState(a).mode;
-      if (await attackWith(owner, a, targetLists[i], user, key)) {
+      if (await attackWith(item, a, targetLists[i], user, key)) {
         used = true;
         if (action === "firstStrike") await a.update({[statePath + "firstStrike"]: null});
         if (action === "detonate") await dismiss(a);

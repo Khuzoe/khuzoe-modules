@@ -4,6 +4,7 @@ import {ACTIONS, MODULE, SUMMONS, summonDefinition, summonState, values} from ".
 import {configureSummon, planSummon, summonDialog} from "./summon-dialog.mjs";
 import {concentrationEnded, dismiss, groupInitiative, sendSummon, setupSummonSocket, summonsOf, summonToken} from "./summon-service.mjs";
 import {controlSummon, manageSummons} from "./summon-commands.mjs";
+import {linkedBallistaAttackData} from "./summon-models.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 
 const warn = e => { console.error("Khuzoe Automations | Evocazione", e); ui.notifications.warn(e.message ?? String(e)); };
@@ -103,6 +104,7 @@ async function offerNythera(actor) {
 }
 export function registerSummonHooks() {
   setupSummonSocket(controlSummon);
+  globalThis.libWrapper?.register(MODULE, "CONFIG.DND5E.activityTypes.attack.documentClass.prototype.getAttackData", linkedBallistaAttackData, "MIXED");
   Hooks.on("dnd5e.preUseActivity", interceptSummon);
   Hooks.on("midi-qol.preTargetingV2", data => interceptSummon(data?.workflow?.activity, data?.usage));
   Hooks.on("renderApplicationV2", (app, html) => {

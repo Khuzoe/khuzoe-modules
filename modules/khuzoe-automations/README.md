@@ -1,8 +1,12 @@
 # Khuzoe Automations
 
-Versione **0.28.20** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
+Versione **0.28.21** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
 
 Automazioni D&D 5e per Foundry VTT v14 basate su Coven's Automation Toolkit, Midi-QOL e DAE.
+
+## Tiro per colpire di T.R.O.I.A. nella 0.28.21
+
+La Ballista di Forza usa a ogni colpo il modificatore di attacco con incantesimo a distanza di Archimede. Foundry tiene conto della sua competenza, della caratteristica da artefice e dei bonus attivi sulla sua scheda, compresi quelli espressi in dadi. Il colpo parte dal token della torretta. La correzione vale anche per le torrette già evocate con la .20.
 
 ## Evocazioni nella 0.28.20
 

@@ -1,4 +1,4 @@
-import {MODULE, cannonStats, feature, modes, moods, propImage, slug, thunderPool} from "./summon-profiles.mjs";
+import {MODULE, cannonStats, feature, modes, moods, propImage, slug, summonState, thunderPool} from "./summon-profiles.mjs";
 
 const clone = data => foundry.utils.deepClone(data);
 const part = (formula, type) => ({custom: {enabled: true, formula}, types: [type], scaling: {mode: ""}});
@@ -22,11 +22,33 @@ function attack(name, dice, type, bonus, melee, img, key) {
   return power(name, "attack", {attack: {flat: true, bonus: String(bonus), type: {value: melee ? "melee" : "ranged", classification: "spell"}},
     damage: {includeBase: false, parts: [part(dice, type)]}}, img, key);
 }
-export function objectPower(actor, key, mode, img) {
+export function ballistaAttackFormula(sourceItem, options) {
+  const classes = sourceItem.actor.classes;
+  const artificer = classes?.artificer ?? classes?.artefice;
+  const ability = artificer?.system?.spellcasting?.ability || "int";
+  // Let D&D5e build a normal ranged spell attack on the artificer's own feature.
+  // This includes prepared effects, formula bonuses, proficiency dice and exhaustion.
+  const activity = new CONFIG.DND5E.activityTypes.attack.documentClass({
+    _id: "KhzSummonRoll001", type: "attack", attack: {ability, type: {value: "ranged", classification: "spell"}}
+  }, {parent: sourceItem.system});
+  const {parts, data} = activity.getAttackData(options);
+  return Roll.replaceFormulaData(parts.join(" + "), data, {missing: "0", recursive: true}) || "0";
+}
+export function linkedBallistaAttackData(wrapped, options) {
+  if (this.item?.flags?.[MODULE]?.summonedPower !== "ballista") return wrapped(options);
+  const state = summonState(this.actor);
+  if (state?.key !== "cannon" || !state.item) return wrapped(options);
+  const sourceItem = fromUuidSync(state.item, {strict: false});
+  if (!sourceItem?.actor || sourceItem.actor.uuid !== state.owner) return wrapped(options);
+  const toHit = ballistaAttackFormula(sourceItem, options);
+  return CONFIG.Dice.BasicRoll.constructParts({toHit}, this.getRollData());
+}
+export function objectPower(item, key, mode, img) {
+  const actor = item.actor;
   const {attack: bonus, dc} = casting(actor, "int");
   if (key === "hand") return attack("Schiaffone Tonante", Number(thunderPool(actor)?.system.uses.max ?? 5) + "d6", "thunder", bonus, true, img, key);
   const {dice} = cannonStats(actor);
-  if (mode === "ballista") return attack(modes[mode], dice + "d8", "force", bonus, false, img, mode);
+  if (mode === "ballista") return attack(modes[mode], dice + "d8", "force", ballistaAttackFormula(item), false, img, mode);
   if (mode === "protector") return power(modes[mode], "heal", {healing: part("1d8 + " + mod(actor, "int"), "temphp")}, img, mode);
   return power(modes[mode], "save", {save: {ability: ["dex"], dc: {calculation: "", formula: String(dc)}},
     damage: {onSave: "half", parts: [part(dice + "d8", mode === "flame" ? "fire" : "lightning")]}}, img, mode);
@@ -104,7 +126,7 @@ export function summonOptions(owner, item, def, source, plan, batch, level) {
     set("system.attributes.hp", {value: hp, max: hp, formula: String(hp)});
     set("system.attributes.movement", {walk: hand ? 0 : stats.speed, climb: hand ? 0 : stats.speed, fly: hand ? 60 : 0, hover: hand, units: "ft"});
     set("prototypeToken.bar1.attribute", "attributes.hp");
-    const actions = [objectPower(owner, key, mode, opts.tokenImg)];
+    const actions = [objectPower(item, key, mode, opts.tokenImg)];
     if (!hand && knows(owner, "Explosive Cannon")) actions.push(detonation(owner, opts.tokenImg));
     set("items", actions);
     state.repairable = !hand && knows(owner, "Sistema Elettrico Ridondante");
