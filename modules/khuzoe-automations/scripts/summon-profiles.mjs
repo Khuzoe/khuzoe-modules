@@ -75,7 +75,7 @@ export function prepareSummonUpdate(item, changes) {
 }
 
 export const cannonFreeMax = actor => feature(actor, "Sistema Elettrico Ridondante") ? 2 : 1;
-export const cannonLimit = actor => feature(actor, "Fortified Position", "Posizione Fortificata") ? 2 : 1;
+export const cannonsPerAction = actor => feature(actor, "Fortified Position", "Posizione Fortificata") ? 2 : 1;
 export const cannonModes = actor => Object.keys(modes).filter(k => k !== "lightning" || feature(actor, "Accelleratore di Protoni", "Acceleratore di Protoni"));
 export function cannonPool(actor, fallback) {
   return values(actor.items).find(i => slug(i.name) === "create-eldritch-cannon") ?? feature(actor, "create-eldritch-cannon", "eldritch-cannon") ?? fallback;

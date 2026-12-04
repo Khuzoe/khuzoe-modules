@@ -13,7 +13,8 @@ const running = new Set();
 async function placeFromSheet(item, def, requestId) {
   const preview = new SummonPlacementPreview(canvas.scene, item.uuid, requestId);
   try {
-    const plan = await planSummon(item, def, summonsOf(item.actor, def.key).length, preview);
+    const activeCount = def.key === "nythera" ? summonsOf(item.actor, def.key).length : 0;
+    const plan = await planSummon(item, def, activeCount, preview);
     if (!plan) return;
     const created = await sendSummon(item, "cast", {plan, requestId});
     if (created?.length) preview.finish();
@@ -161,7 +162,9 @@ export function registerSummonHooks() {
   Hooks.on("deleteToken", (t, options) => {
     if (options?.cat?.summonRemove || !isCombatExecutor()) return;
     const actor = game.actors.get(t.actorId);
-    if (summonState(actor) && !values(game.scenes).some(scene => summonToken(actor, scene))) void dismiss(actor).catch(warn);
+    const state = summonState(actor);
+    // A cannon's paid Actor stays recoverable after its token is removed, also when CAT is not indexing it.
+    if (state && state.key !== "cannon" && !values(game.scenes).some(scene => summonToken(actor, scene))) void dismiss(actor).catch(warn);
   });
   const expire = () => {
     if (!isCombatExecutor()) return;

@@ -25,11 +25,15 @@ export function validateMidiRollConfig(config, activities) {
   return config;
 }
 
-/** One uniform draw, before keep/drop, rerolls, critical detection and animation. */
-export function midiFace(faces, percentage, uniform) {
-  const p = percentage / 100;
-  if (uniform < p || p === 1) return faces;
-  return Math.min(faces - 1, 1 + Math.floor((uniform - p) / (1 - p) * (faces - 1)));
+/** Partition one uniform draw per die into forced low, forced maximum, and a normal roll. */
+export function midiFace(faces, maxChance, uniform, normalFace = u => Math.ceil((1 - u) * faces), lowChance = 0, lowFaces = 0) {
+  const low = lowChance / 100;
+  if (low === 1 || uniform < low) return Math.min(lowFaces, 1 + Math.floor(uniform / low * lowFaces));
+  const forced = Math.min(100, lowChance + maxChance) / 100;
+  if (forced === 1 || uniform < forced) return faces;
+  // Within the remaining interval the draw is uniform again over the full die.
+  const normalUniform = Math.min((uniform - forced) / (1 - forced), 1 - Number.EPSILON / 2);
+  return normalFace(normalUniform);
 }
 
 function incomingLowChance(config, message, kind) {
@@ -55,18 +59,6 @@ function incomingLowChance(config, message, kind) {
   return sharedChance;
 }
 
-function incomingFace(faces, lowFaces, lowChance, maxChance, uniform) {
-  const low = lowChance / 100;
-  if (uniform < low || low === 1) return Math.min(lowFaces, 1 + Math.floor(uniform / low * lowFaces));
-  const upperFaces = faces - lowFaces;
-  if (maxChance == null || upperFaces === 1) {
-    return Math.min(faces, lowFaces + 1 + Math.floor((uniform - low) / (1 - low) * upperFaces));
-  }
-  const maximum = Math.min(maxChance / 100, 1 - low);
-  if (maximum > 0 && uniform >= 1 - maximum) return faces;
-  return Math.min(faces - 1, lowFaces + 1 + Math.floor((uniform - low) / (1 - maximum - low) * (upperFaces - 1)));
-}
-
 export function configureMidiRolls(rolls, config, kind, message) {
   const activity = config?.subject;
   if (!activity?.item || !activity.id) return;
@@ -84,7 +76,7 @@ export function configureMidiRolls(rolls, config, kind, message) {
     if (!roll || roll._evaluated) continue;
     const healing = kind === "damage" && Object.hasOwn(globalThis.CONFIG?.DND5E?.healingTypes ?? {}, roll.options?.type);
     const incoming = healing ? undefined : lowChance;
-    if (chance != null || incoming != null) policies.set(roll, {kind, chance, lowChance: incoming});
+    if (chance > 0 || incoming > 0) policies.set(roll, {kind, chance, lowChance: incoming});
   }
 }
 
@@ -93,12 +85,9 @@ export function midiMapRandomFace(wrapped, uniform) {
   const policy = root && policies.get(root);
   if (!policy || !Number.isInteger(this.faces) || this.faces < 2) return wrapped(uniform);
   if (policy.kind === "attack" && (this.faces !== 20 || root.dice.find(die => die.faces === 20) !== this)) return wrapped(uniform);
-  const maxChance = SUPPORTED_FACES.has(this.faces) ? policy.chance : undefined;
-  if (policy.lowChance != null) {
-    const lowFaces = policy.kind === "attack" ? 7 : Math.floor(this.faces / 2);
-    return incomingFace(this.faces, lowFaces, policy.lowChance, maxChance, uniform);
-  }
-  return maxChance == null ? wrapped(uniform) : midiFace(this.faces, maxChance, uniform);
+  const maxChance = SUPPORTED_FACES.has(this.faces) ? (policy.chance ?? 0) : 0;
+  const lowFaces = policy.kind === "attack" ? 7 : Math.floor(this.faces / 2);
+  return midiFace(this.faces, maxChance, uniform, wrapped, policy.lowChance ?? 0, lowFaces);
 }
 
 export function midiClone(wrapped, ...args) {

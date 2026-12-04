@@ -1,8 +1,8 @@
 import {runSnapshotActivityData} from "./activity-compat.mjs";
-import {MODULE, cannonModes, feature, isProp, modes, propImage, summonState, values} from "./summon-profiles.mjs";
+import {CANNON_SIZE, MODULE, cannonModes, feature, isProp, modes, propImage, summonState, values} from "./summon-profiles.mjs";
 import {ballistaAttackFormula, objectPower} from "./summon-models.mjs";
-import {actorTurn, dismiss, markCasterAction, sendSummon, summonToken, summonsOf, turnId} from "./summon-service.mjs";
-import {select, summonDialog} from "./summon-dialog.mjs";
+import {actorTurn, dismiss, markCasterAction, redeployCannon, sendSummon, summonToken, summonsOf, turnId} from "./summon-service.mjs";
+import {pickPoint, select, summonDialog} from "./summon-dialog.mjs";
 
 const statePath = "flags." + MODULE + ".campaignSummon.";
 const bonusPath = "flags." + MODULE + ".summonBonus";
@@ -31,9 +31,23 @@ async function attackWith(sourceItem, summoned, targets, user, key) {
 export async function controlSummon(item, def, action, args, user) {
   const owner = item.actor, scene = game.scenes.get(args.sceneId);
   const owned = summonsOf(owner, def.key);
-  const chosen = [...new Set(args.summons ?? [])].map(id => owned.find(a => a.uuid === id));
-  if (!scene || !chosen.length || chosen.some(a => !a || !summonToken(a, scene))) throw Error("Evocazione non presente in questa scena.");
+  const ids = [...new Set(args.summons ?? [])];
+  const chosen = ids.map(id => owned.find(a => a.uuid === id));
+  if (!ids.length) throw Error("Scegli un’evocazione.");
+  if (def.key === "cannon" && action === "dismiss") {
+    // Two players can dismiss the same clone. Reject live foreign Actors and ignore clones already gone.
+    for (const [i, id] of ids.entries()) {
+      if (!chosen[i] && (typeof id !== "string" || !/^Actor\.[A-Za-z0-9]{16}$/.test(id) || game.actors.has(id.slice(6)))) {
+        throw Error("La torretta non appartiene a questa evocazione.");
+      }
+    }
+    for (const actor of chosen.filter(Boolean)) await dismiss(actor);
+    return true;
+  }
+  if (!scene || chosen.some(a => !a)) throw Error("Evocazione non disponibile.");
   const first = chosen[0], state = summonState(first);
+  if (def.key === "cannon" && action === "redeploy" && chosen.length === 1) return redeployCannon(first, scene, args.point);
+  if (chosen.some(a => !summonToken(a, scene))) throw Error("Evocazione non presente in questa scena.");
   if (action === "dismiss") {
     for (const a of chosen) await dismiss(a);
     return true;
@@ -126,33 +140,66 @@ export async function controlSummon(item, def, action, args, user) {
 }
 
 export async function manageSummons(item, def, {readyHand, castRequest, direct, directPower} = {}) {
-  const scene = canvas.scene, owned = summonsOf(item.actor, def.key).filter(a => summonToken(a, scene));
+  const scene = globalThis.canvas?.scene, cannon = def.key === "cannon";
+  const all = summonsOf(item.actor, def.key);
+  const local = all.filter(a => scene && summonToken(a, scene));
+  const owned = cannon ? all : local;
+  const unplaced = cannon ? owned.filter(a => !values(game.scenes).some(s => summonToken(a, s))) : [];
   // The GM may acknowledge a cast before the player's client has rendered the new documents.
   if (readyHand && !owned.some(a => a.uuid === readyHand)) owned.push({id: readyHand.split(".").at(-1), uuid: readyHand, name: item.name});
-  if (!owned.length) return ui.notifications.info("Nessuna evocazione di questa capacità nella scena.");
+  if (!owned.length) return ui.notifications.info(cannon ? "Nessuna torretta da gestire." : "Nessuna evocazione di questa capacità nella scena.");
   const commands = [["dismiss", "Congeda"]];
-  if (isProp(def.key)) commands.unshift(["command", "Comanda · azione bonus"]);
+  if (isProp(def.key) && local.length) commands.unshift(["command", "Comanda · azione bonus"]);
   if (def.key === "nythera") commands.unshift(["return", "Rinasci con i PF residui di Nythera"]);
   if (def.level && feature(item.actor, "Muovere le Pedine")) commands.unshift(["pedine", "Muovere le Pedine · turno aggiuntivo"]);
-  if (def.key === "cannon") {
-    if (feature(item.actor, "Switch Rapido")) commands.push(["switch", "Switch Rapido"]);
-    if (feature(item.actor, "Explosive Cannon")) commands.push(["detonate", "Detonazione"]);
+  if (cannon) {
+    if (scene && unplaced.length) commands.push(["redeploy", "Ripiazza torretta senza token"]);
+    if (local.length && feature(item.actor, "Switch Rapido")) commands.push(["switch", "Switch Rapido"]);
+    if (local.length && feature(item.actor, "Explosive Cannon")) commands.push(["detonate", "Detonazione"]);
   }
   let action = readyHand ? "firstStrike" : directPower === "detonate" ? "detonate" : direct ? "command" : null;
   let chosen = readyHand ? [owned.find(a => a.uuid === readyHand)] : direct ? [direct] : [];
   let mode;
   if (!action) {
-    const choices = owned.map(a => [a.uuid, a.name + " (" + a.system.attributes.hp.value + " PF)"]);
-    if (owned.length > 1 && (def.key === "cannon" || def.level)) choices.unshift(["all","Tutte"]);
-    const fields = select("action","Comando",commands) + select("summon","Evocazione",choices)
+    const candidates = action => action === "redeploy" ? unplaced : action === "dismiss" ? owned : local;
+    const choices = action => {
+      const actors = candidates(action);
+      const rows = actors.map(a => {
+        const location = !cannon || local.includes(a) ? "" : unplaced.includes(a) ? " · senza token" : " · altra scena";
+        return [a.uuid, `${a.name} (${a.system.attributes.hp.value} PF)${location}`];
+      });
+      if (actors.length > 1 && (cannon || def.level) && !["redeploy", "switch", "detonate"].includes(action)) {
+        if (cannon && action === "dismiss") rows.push(["all", "Tutte le torrette elencate"]);
+        else rows.unshift(["all","Tutte"]);
+      }
+      return rows;
+    };
+    const fields = select("action","Comando",commands) + select("summon","Evocazione",choices(commands[0][0]))
       + (commands.some(([k])=>k==="switch") ? select("mode","Cannone per Switch Rapido",cannonModes(item.actor).map(m => [m,modes[m]])) : "");
-    const f = await summonDialog(item.name, fields, "Continua");
+    const f = await summonDialog(item.name, fields, "Continua", el => {
+      if (!cannon) return;
+      const command = el.querySelector('[name="action"]'), summon = el.querySelector('[name="summon"]');
+      command.onchange = () => {
+        const previous = summon.value;
+        const rows = choices(command.value);
+        summon.replaceChildren(...rows.map(([value, name]) => new Option(name, value)));
+        if (previous !== "all" && rows.some(([value]) => value === previous)) summon.value = previous;
+      };
+    });
     if (!f) return;
     action = f.get("action"); mode = f.get("mode");
-    chosen = f.get("summon") === "all" ? owned : owned.filter(a => a.uuid === f.get("summon"));
+    const available = candidates(action);
+    chosen = f.get("summon") === "all" ? available : available.filter(a => a.uuid === f.get("summon"));
     if (action === "switch" && chosen.length !== 1) throw Error("Scegli una sola torretta per Switch Rapido.");
   }
   if (!chosen.length || chosen.some(a => !a)) return;
+  if (action === "redeploy") {
+    if (!scene || chosen.length !== 1) return;
+    const [actor] = chosen;
+    const point = await pickPoint(item.actor, actor.prototypeToken?.texture?.src ?? actor.img, actor.name, CANNON_SIZE);
+    if (!point || scene !== canvas.scene) return;
+    return sendSummon(item, action, {sceneId: scene.id, summons: [actor.uuid], point});
+  }
   const targets = {};
   if (["firstStrike","command","detonate"].includes(action)) {
     const selected = new Set(values(game.user.targets).map(t => (t.document ?? t).id));
@@ -167,5 +214,5 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
       if (!targets[a.id].length) throw Error("Scegli almeno un bersaglio.");
     }
   }
-  return sendSummon(item, action, {sceneId: scene.id, summons: chosen.map(a => a.uuid), mode, targets, castRequest});
+  return sendSummon(item, action, {sceneId: scene?.id, summons: chosen.map(a => a.uuid), mode, targets, castRequest});
 }

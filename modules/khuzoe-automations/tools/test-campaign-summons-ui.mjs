@@ -14,6 +14,7 @@ async function exercise() {
     const {ACTIONS, MODULE} = await import("/scripts/summon-profiles.mjs");
     const {SummonPlacementPreview} = await import("/scripts/summon-placement.mjs");
     const {interceptSummon} = await import("/scripts/campaign-summons.mjs");
+    const {manageSummons} = await import("/scripts/summon-commands.mjs");
     const a = {name:"Driade",uuid:"Actor.dryad",documentName:"Actor",visible:true};
     const b = {name:"Spirito",uuid:"Compendium.fey.test.Actor.spirit",documentName:"Actor",visible:true};
     const t = {uuid:"Scene.cast.Token.flame",documentName:"Token",texture:{src:"tokens/fire.webm"}};
@@ -111,7 +112,7 @@ async function exercise() {
     }
     points = [firstPoint, () => { checkFirstMarker(); return {x:275,y:325}; }];
     const previews = new SummonPlacementPreview(scene,item.uuid,"cast-a");
-    const plan = await planSummon(item,{key:"cannon"},0,previews);
+    const plan = await planSummon(item,{key:"cannon"},8,previews);
     check(plan.placements.length===2 && canvas.controls.children.length===2 && images[0]==="tokens/ballista.webp","Entrambe le immagini al posto scelto");
     check(canvas.controls.children[1].children.some(c=>c instanceof PIXI.Sprite && !(c instanceof PIXI.Text)),"Illustrazione della torretta");
     const drawn = (index, request) => Hooks.callAll("drawToken",{document:{parent:scene},actor:{flags:{[MODULE]:{campaignSummon:{item:item.uuid,placement:{index,request}}}}}});
@@ -141,6 +142,24 @@ async function exercise() {
     reply.resolve({error:"Usi esauriti"});
     for (let i=0;i<30 && !warnings.length;i++) await new Promise(resolve=>setTimeout(resolve,5));
     check(warnings.includes("Usi esauriti") && !canvas.controls.children.length && !events.get("drawToken").size,"Pulizia dopo il rifiuto della risorsa");
+    const turret = id => ({id,uuid:"Actor."+id,name:"Torretta",system:{attributes:{hp:{value:12}}},
+      flags:{[MODULE]:{campaignSummon:{owner:owner.uuid,key:"cannon"}}}});
+    const live=turret("live"), missing=turret("missing"), other=turret("other");
+    for (const actor of [live,missing,other]) game.actors.set(actor.id,actor);
+    scene.tokens=new Map([["active",{actorId:live.id}]]);
+    game.scenes=new Map([[scene.id,scene],["elsewhere",{tokens:[{actorId:other.id}]}]]);
+    interact=async el=>{
+      const action=el.querySelector('[name="action"]'), choice=el.querySelector('[name="summon"]');
+      const change=value=>{action.value=value;action.dispatchEvent(new Event("change"));};
+      check(action.value==="command" && choice.options.length===1 && choice.value===live.uuid,"Comanda elenca le torrette in scena");
+      change("dismiss");
+      check([...choice.options].some(o=>o.value===missing.uuid && o.text.includes("senza token")),"Congeda include la torretta cancellata");
+      check([...choice.options].some(o=>o.value===other.uuid && o.text.includes("altra scena")),"Congeda include un’altra scena");
+      change("redeploy");
+      check(choice.options.length===1 && choice.value===missing.uuid,"Ripiazza propone solo la torretta senza token");
+      return "cancel";
+    };
+    await manageSummons(item,{key:"cannon"});
     let load;
     foundry.canvas.loadTexture=()=>new Promise(resolve=>{load=resolve;});
     const pending = new SummonPlacementPreview(scene,item.uuid,"cast-b");
@@ -176,7 +195,7 @@ try {
   try {
     const exit=await new Promise((resolve,reject)=>{browser.on("error",reject);browser.on("exit",resolve);});
     assert.equal(exit,0,log.slice(-900));assert.match(html,/<html[^>]+data-result="passed"/,html.slice(-1300));
-    console.log("Interfaccia evocazioni: associazioni, immagini, anteprime PixiJS durante il secondo piazzamento, annullamento e cambio scena verificati in Edge.");
+    console.log("Interfaccia evocazioni: associazioni, anteprime, annullamento, cambio scena, Congeda e Ripiazza verificati in Edge.");
   } finally {clearTimeout(timeout);}
 } finally {
   await new Promise(resolve=>server.close(resolve));

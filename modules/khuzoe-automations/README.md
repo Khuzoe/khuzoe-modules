@@ -1,8 +1,14 @@
 # Khuzoe Automations
 
-Versione **0.28.24** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
+Versione **0.28.26** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
 
 Automazioni D&D 5e per Foundry VTT v14 basate su Coven's Automation Toolkit, Midi-QOL e DAE.
+
+## Torrette di Archimede nella 0.28.26
+
+Puoi evocare un’altra torretta anche quando ne hai già sulla mappa. Scegli una delle quattro modalità e paga un uso gratuito o uno slot per ciascuna. Con *Fortified Position* puoi piazzarne due nella stessa azione.
+
+Se cancelli un token per sbaglio, apri **Gestisci evocazioni** dalla capacità di Archimede. Scegli **Ripiazza torretta senza token** e indica la nuova posizione. La stessa torretta conserva PF e durata residua e il ripiazzamento è gratuito. Per rimuoverla definitivamente scegli **Congeda**. Il congedo elenca anche le tue torrette senza token e quelle su altre scene.
 
 ## Boon del Verdetto Radiante nella 0.28.24
 

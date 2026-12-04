@@ -5,6 +5,7 @@ import {ACTIONS, MODULE, PROP_UUID, SUMMONS, prepareSummonUpdate, summonDefiniti
 import {configureSummon, pickPoint, planSummon} from "../scripts/summon-dialog.mjs";
 import {concentrationEnded, groupInitiative, resizeExistingCannons, sendSummon, summonsOf} from "../scripts/summon-service.mjs";
 import {interceptSummon, registerSummonHooks} from "../scripts/campaign-summons.mjs";
+import {manageSummons} from "../scripts/summon-commands.mjs";
 
 const clone = structuredClone;
 const docs = new Map(), summons = new Map(), plans = [], aimResults = [];
@@ -238,7 +239,7 @@ await configureSummon(items.hand, summonDefinition(items.hand));
 assert.equal(items.hand.flags[MODULE].summonConfig.images.hand, "tokens/valdor.webp");
 dialogResult = new Map([["mode","ballista"],["payment","free"],["second","flame"],["secondPayment","free"]]);
 aimResults.push({x: 99999, y: 99999}, {cancelled: true});
-assert.equal(await planSummon(items.cannon, summonDefinition(items.cannon), 0), undefined);
+assert.equal(await planSummon(items.cannon, summonDefinition(items.cannon), 6), undefined);
 assert.equal(items.cannon.system.uses.spent, 0);
 aimResults.push({x: 99999, y: 99999});
 assert.deepEqual(await pickPoint(owner, "", "Grande", 6), {x: 99999,y: 99999,elevation: 0});
@@ -276,7 +277,87 @@ assert.deepEqual(cannonToken.getCenterPoint(),oldCenter); game.scenes.delete(oth
 assert.equal(ballista.system.attributes.hp.max, 120); assert.equal(ballista.system.attributes.ac.flat, 20);
 assert.equal(lightning.system.attributes.movement.walk, 30);
 assert.equal(lightning.items[0].system.activities.KhzSummonRoll001.damage.parts[0].custom.formula, "7d8");
-await assert.rejects(cast("cannon", "ballista", "1", [point("ballista","1")]), /limite/);
+// Two live cannons already exist. A third cast spends one slot regardless of earlier clones.
+owner.system.spells.spell2 = {value: 1, max: 1, level: 2};
+await assert.rejects(cast("cannon","unknown","2",[point("unknown","2")]), /sconosciuto/);
+const [thirdUuid] = await cast("cannon","flame","2",[point("flame","2")]);
+const third = await fromUuid(thirdUuid), thirdEntry = summons.get(third.id);
+assert.equal(owner.system.spells.spell2.value, 0); assert.equal(summonsOf(owner,"cannon").length, 3);
+await assert.rejects(cast("cannon","flame","2",[point("flame","2")]), /Slot non disponibile/);
+await assert.rejects(cast("cannon","flame","free",[point("flame","free")]), /esaurita/);
+function removeCannonToken(actor, catRemoval = true) {
+  const token = summons.get(actor.id).token;
+  token.parent.tokens.delete(token.id);
+  hooks.get("deleteToken")(token, catRemoval ? {cat: {summonRemove: true}} : {});
+}
+removeCannonToken(third);
+third.system.attributes.hp.value = 11;
+const expiry = summonState(third).endsAt;
+const castCount = summons.size;
+const cannonDef = summonDefinition(items.cannon);
+game.user = player;
+dialogResult = new Map([["action","redeploy"],["summon",thirdUuid]]);
+aimResults.push({cancelled:true});
+await manageSummons(items.cannon, cannonDef);
+assert.equal(scene.tokens.has(thirdEntry.token.id), false);
+aimResults.push({x:90000,y:80000});
+await manageSummons(items.cannon, cannonDef);
+assert.equal(summons.size, castCount); assert.equal(thirdEntry.token.actor, third);
+assert.deepEqual([thirdEntry.token.x,thirdEntry.token.y,thirdEntry.token.width,thirdEntry.token.height],[89975,79975,0.5,0.5]);
+assert.equal(third.system.attributes.hp.value,11); assert.equal(summonState(third).endsAt,expiry);
+assert.equal(items.cannon.system.uses.spent,2); assert.equal(owner.system.spells.spell2.value,0);
+await assert.rejects(cmd("cannon","redeploy",third,{point:point("flame","free")}), /già un token/);
+removeCannonToken(third, false);
+await new Promise(resolve => setTimeout(resolve,0));
+assert.ok(game.actors.has(third.id));
+await assert.rejects(cmd("cannon","command",third), /questa scena/);
+
+// The GM checks every scene. A token on another map can be dismissed but cannot be cloned by redeploying.
+game.scenes.set(otherScene.id,otherScene);
+otherScene.tokens.set(thirdEntry.token.id,{...thirdEntry.token,parent:otherScene});
+await assert.rejects(cmd("cannon","redeploy",third,{point:point("flame","free")}), /già un token/);
+otherScene.tokens.delete(thirdEntry.token.id); game.scenes.delete(otherScene.id);
+game.user = guest;
+await assert.rejects(cmd("cannon","dismiss",third), /Non puoi gestire/);
+game.user = player;
+await assert.rejects(sendSummon(items.cannon,"dismiss",{summons:[thirdUuid,owner.uuid]}), /non appartiene/);
+assert.equal(game.actors.has(third.id),true);
+const savedScene = canvas.scene; canvas.scene = null;
+dialogResult = new Map([["action","dismiss"],["summon",thirdUuid]]);
+assert.equal(await manageSummons(items.cannon, cannonDef), true);
+assert.match(plans.at(-1).content,/senza token/);
+canvas.scene = savedScene;
+assert.equal(game.actors.has(third.id),false);
+assert.equal(await cmd("cannon","dismiss",third),true);
+assert.equal(items.cannon.system.uses.spent,2); assert.equal(owner.system.spells.spell2.value,0);
+delete owner.system.spells.spell2;
+game.user = gm;
+
+// A previously saved clone can lack both the current CAT index and its old CAT flag.
+const legacyId = id();
+const legacyCannon = document({id:legacyId, uuid:"Actor." + legacyId, name:"Torretta precedente",
+  flags:{[MODULE]:{campaignSummon:clone(summonState(third))}}, prototypeToken:{width:0.5,height:0.5},
+  getTokenDocument: async function(position,{parent}) {
+    assert.equal(parent,legacyScene);
+    return {toObject: () => ({...this.prototypeToken, ...position, actorId:this.id})};
+  },
+  async delete(options) { assert.equal(options.cat.summonDelete,true); game.actors.delete(this.id); }
+});
+const legacyScene = {...scene,id:"recovery",tokens:new Map(),
+  async createEmbeddedDocuments(type,[data],options) {
+    assert.equal(type,"Token"); assert.equal(options.cat.summonCreate,true);
+    const token = {id:id(),actor:legacyCannon,parent:this,...data}; this.tokens.set(token.id,token); return [token];
+  },
+  async deleteEmbeddedDocuments(type,ids,options) {
+    assert.equal(type,"Token"); assert.equal(options.cat.summonRemove,true); ids.forEach(id=>this.tokens.delete(id));
+  }};
+game.actors.set(legacyId,legacyCannon); game.scenes.set(legacyScene.id,legacyScene);
+assert.equal(await cmd("cannon","redeploy",legacyCannon,{sceneId:legacyScene.id,point:point("flame",null)}),true);
+const [recovered] = legacyScene.tokens.values();
+assert.deepEqual([recovered.actorId,recovered.actorLink,recovered.x,recovered.y],[legacyId,true,49975,39975]);
+assert.equal(await cmd("cannon","dismiss",legacyCannon),true);
+assert.equal(legacyScene.tokens.size,0); assert.equal(game.actors.has(legacyId),false);
+game.scenes.delete(legacyScene.id);
 
 // A turret already in the scene follows its artificer's current ranged spell attack on both clients.
 const power = ballista.items[0], savedAttack = power.system.activities.KhzSummonRoll001.toObject();
@@ -598,4 +679,4 @@ assert.equal(hooks.get("midi-qol.preTargetingV2")({workflow:{activity:sourceActi
 assert.equal(hooks.get("dnd5e.preUseActivity")(sourceActivity,{}),false);
 await until(() => summonsOf(owner,"cannon").some(a => summons.get(a.id)?.token));
 assert.equal(summonsOf(owner,"cannon").length,1); assert.equal(items.cannon.system.uses.spent,1);
-console.log("Evocazioni: verificati piazzamento, risorse, concentrazione, Ballista e iniziativa casuale condivisa di Conjure Woodland Beings.");
+console.log("Evocazioni: verificati risorse, piazzamento, congedo e ripristino delle torrette, concentrazione, Ballista e iniziativa di Conjure Woodland Beings.");

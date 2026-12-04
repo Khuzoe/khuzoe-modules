@@ -1,6 +1,6 @@
 import {withDocumentLock} from "./operation-locks.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
-import {ACTIONS, CANNON_SIZE, MODULE, PROP_UUID, associations, cannonFreeMax, cannonLimit, cannonModes, cannonPool, isProp, moods, spellPools, summonDefinition, summonState, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
+import {ACTIONS, CANNON_SIZE, MODULE, PROP_UUID, associations, cannonFreeMax, cannonsPerAction, cannonPool, isProp, modes, moods, spellPools, summonDefinition, summonState, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
 import {summonOptions} from "./summon-models.mjs";
 import {tokenFootprint} from "./summon-placement.mjs";
 
@@ -17,7 +17,7 @@ export function actorTurn(actor) {
   const index = c.turns.findIndex(t => t.actor?.uuid === actor.uuid && t.flags?.[MODULE]?.extraRound == null);
   return index < 0 ? null : c.id + "/" + (c.round - Number(c.turn < index));
 }
-export function summonToken(actor, scene = canvas.scene) {
+export function summonToken(actor, scene = globalThis.canvas?.scene) {
   return values(scene?.tokens).find(t => t.actorId === actor.id || t.actor?.uuid === actor.uuid);
 }
 export async function resizeExistingCannons() {
@@ -49,9 +49,14 @@ export async function markCasterAction(owner) {
 }
 async function removeSummon(actor) {
   const entry = manager()?.getSummonData(actor);
-  if (entry) return manager().deleteSummon(entry);
+  if (entry?.actor?.id === actor.id) return manager().deleteSummon(entry);
   // CAT rebuilds its in-memory index on ready. Handle a persisted clone even during that window.
-  if (!summonState(actor) || !actor.flags?.cat?.summon) return;
+  const state = summonState(actor);
+  if (!state) return;
+  if (!actor.flags?.cat?.summon) {
+    if (state.key !== "cannon") return;
+    if (!state.owner || !state.item || !state.batch || actor.uuid === state.owner) throw Error("Copia evocata non riconosciuta.");
+  }
   for (const scene of values(game.scenes)) {
     const ids = values(scene.tokens).filter(t => t.actorId === actor.id).map(t => t.id);
     if (ids.length) await scene.deleteEmbeddedDocuments("Token", ids, {cat: {summonRemove: true}});
@@ -75,6 +80,30 @@ export async function dismiss(actor, {endConcentration = true} = {}) {
     const effect = values(owner.concentration?.effects).find(e => e.flags?.[MODULE]?.summonBatch === state.batch);
     if (effect) await owner.endConcentration(effect);
   }
+}
+function validPlacement(point) {
+  return point && [point.x, point.y, point.elevation].every(Number.isFinite);
+}
+
+async function spawnAt(actor, entry, scene, placement) {
+  const {center} = tokenFootprint(scene, actor.prototypeToken);
+  const point = {x: Math.round(placement.x - center.x), y: Math.round(placement.y - center.y)};
+  if (entry?.actor?.id === actor.id) return manager().spawnSummon(entry, scene, point, {elevation: placement.elevation});
+  // An older clone can still exist in the world before CAT rebuilds its index.
+  const token = await actor.getTokenDocument({...point, elevation: placement.elevation, actorLink: true}, {parent: scene});
+  return (await scene.createEmbeddedDocuments("Token", [token.toObject()], {cat: {summonCreate: true}}))[0];
+}
+
+export async function redeployCannon(actor, scene, placement) {
+  if (!scene || !validPlacement(placement)) throw Error("Scegli una posizione sulla scena.");
+  return withDocumentLock(actor, "remove-summon", async () => {
+    const state = summonState(actor);
+    if (game.actors.get(actor.id) !== actor || state?.key !== "cannon" || state.destroyed
+      || (state.endsAt != null && state.endsAt <= time())) throw Error("La torretta è scaduta o è già stata rimossa.");
+    if (values(game.scenes).some(s => summonToken(actor, s))) throw Error("La torretta ha già un token sulla mappa.");
+    if (!await spawnAt(actor, manager()?.getSummonData(actor), scene, placement)) throw Error("Piazzamento interrotto.");
+    return true;
+  });
 }
 async function pay(item, def, plan) {
   const owner = item.actor, key = def.key;
@@ -151,10 +180,10 @@ export async function createBatch(item, def, plan, requestId, user = game.user) 
   const batch = foundry.utils.randomID();
   const places = plan.placements;
   const level = spellPools(owner, def.level || 1).find(p => p.key === plan.payment)?.level ?? def.level;
-  const maximum = key === "woodland" ? woodlandMaximum(level, plan.base) : key === "cannon" ? cannonLimit(owner) : 1;
+  const maximum = key === "woodland" ? woodlandMaximum(level, plan.base) : key === "cannon" ? cannonsPerAction(owner) : 1;
   if (!scene || !Array.isArray(places) || !places.length || places.length > maximum
-      || places.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.elevation))) throw Error("Piazzamento non valido.");
-  if (key === "cannon" && (places.some(p => !cannonModes(owner).includes(p.mode)) || summonsOf(owner, key).length + places.length > maximum)) throw Error("Hai raggiunto il limite di torrette oppure il cannone scelto non è disponibile.");
+      || places.some(p => !validPlacement(p))) throw Error("Piazzamento non valido.");
+  if (key === "cannon" && places.some(p => !Object.hasOwn(modes, p.mode))) throw Error("Tipo di torretta sconosciuto.");
   if (key === "spirit" && !Object.hasOwn(moods, plan.mode)) throw Error("Scegli un temperamento.");
   if (key === "hand" && plan.mode !== "hand") throw Error("Tipo di evocazione non valido.");
   const allowed = associations(item, key === "spirit" ? plan.mode : null).map(row => row.uuid);
@@ -184,9 +213,7 @@ export async function createBatch(item, def, plan, requestId, user = game.user) 
     if (key === "hand") Object.assign(state, {castTurn: actorTurn(owner), firstStrike: {turn: turnId(), request: requestId}});
     const entry = await manager().createSummon(owner, source, time(), opts);
     created[index] = entry;
-    const {center} = tokenFootprint(scene, entry.actor.prototypeToken);
-    const point = {x: Math.round(p.x - center.x), y: Math.round(p.y - center.y)};
-    if (!await manager().spawnSummon(entry, scene, point, {elevation: p.elevation})) throw Error("Piazzamento interrotto.");
+    if (!await spawnAt(entry.actor, entry, scene, p)) throw Error("Piazzamento interrotto.");
   }
   try {
     for (const payment of key === "cannon" ? places.map(p => p.payment) : [plan.payment]) {

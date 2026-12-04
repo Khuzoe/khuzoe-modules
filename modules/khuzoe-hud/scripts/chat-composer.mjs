@@ -1,3 +1,5 @@
+import { wrapMethod } from "./wrap-method.mjs";
+
 let openPanel;
 let nextPanelId = 0;
 
@@ -93,6 +95,15 @@ function mountComposer(app, root) {
 }
 
 export function registerChatComposer() {
+  // The native flush prompt supplies sidebar coordinates. A centered modal
+  // shares the browser's top layer with the tray and keeps its native actions.
+  wrapMethod("foundry.applications.api.DialogV2", foundry.applications.api.DialogV2, "confirm", (wrapped, ...args) => {
+    const [config] = args;
+    if (config?.window?.title === "CHAT.FlushTitle") {
+      args[0] = { ...config, modal: true, position: { ...config.position, left: null, top: null } };
+    }
+    return wrapped(...args);
+  });
   Hooks.on("renderChatLog", mountComposer);
   Hooks.on("renderChatInput", (_app, parts) => {
     if (openPanel && !openPanel.form.contains(parts["#chat-message"])) openPanel.close();

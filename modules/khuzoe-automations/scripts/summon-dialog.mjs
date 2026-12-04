@@ -1,4 +1,4 @@
-import {CANNON_SIZE, MODULE, artwork, associations, cannonFreeMax, cannonLimit, cannonModes, cannonPool, isProp, modes, moods, propImage, remaining, settings, spellPools, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
+import {CANNON_SIZE, MODULE, artwork, associations, cannonFreeMax, cannonsPerAction, cannonPool, isProp, modes, moods, propImage, remaining, settings, spellPools, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 
 const esc = s => String(s ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -118,17 +118,16 @@ export async function planSummon(item, def, activeCount, preview) {
   const payments = slots.map(s => [s.key, `Slot ${s.level}°${s.key === "pact" ? " del Patto" : ""} (${s.available})`]);
   const fields = [];
   if (key === "cannon") {
-    if (activeCount >= cannonLimit(actor)) throw Error("Hai già tutte le torrette attive. Puoi comandarle o congedarle da Gestisci evocazioni.");
     const free = cannonFreeMax(actor) - Number(cannonPool(actor, item).system?.uses?.spent ?? 0);
     if (free > 0) payments.unshift(["free", `Uso gratuito (${free})`]);
-    fields.push(select("mode", "Cannone", cannonModes(actor).map(k => [k, modes[k]])));
+    fields.push(select("mode", "Cannone", Object.entries(modes)));
   }
   if (def.level || key === "cannon") {
     if (!payments.length) throw Error("Usi e slot disponibili esauriti.");
     fields.push(select("payment", "Risorsa", payments));
   }
-  if (key === "cannon" && cannonLimit(actor) - activeCount >= 2) {
-    fields.push(select("second", "Seconda torretta", [["", "Nessuna"], ...cannonModes(actor).map(k => [k, modes[k]])]),
+  if (key === "cannon" && cannonsPerAction(actor) > 1) {
+    fields.push(select("second", "Seconda torretta", [["", "Nessuna"], ...Object.entries(modes)]),
       select("secondPayment", "Risorsa della seconda torretta", payments));
   }
   if (key === "hand" && remaining(thunderPool(actor)) < 5) throw Error("Servono 5 Cariche Tonanti.");

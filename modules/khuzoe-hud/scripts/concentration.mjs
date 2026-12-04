@@ -1,4 +1,5 @@
 import { readHistoryRows } from "./history-cards.mjs";
+import { wrapMethod } from "./wrap-method.mjs";
 
 const scope = "khuzoe-hud";
 const flags = message => message?.flags?.[scope] ?? {};
@@ -14,16 +15,6 @@ export function concentrationLink(message) {
   const state = flags(message);
   const request = state.concentrationRequest;
   return state.concentrationSource ?? (request && flags(messageOf(request)).concentrationSource);
-}
-
-function wrap(target, object, method, fn) {
-  const original = object?.[method];
-  if (typeof original !== "function") return;
-  if (globalThis.libWrapper?.register) {
-    libWrapper.register(scope, `${target}.${method}`, fn, "WRAPPER");
-  } else {
-    object[method] = function(...args) { return fn.call(this, original.bind(this), ...args); };
-  }
 }
 
 export function registerConcentration() {
@@ -66,7 +57,7 @@ export function registerConcentration() {
     if (id && amount > 0 && updates) nativeUpdates.set(updates, id);
   });
   Hooks.on("ready", () => {
-    const wrapActor = (name, fn) => wrap("CONFIG.Actor.documentClass.prototype", CONFIG.Actor.documentClass.prototype, name, fn);
+    const wrapActor = (name, fn) => wrapMethod("CONFIG.Actor.documentClass.prototype", CONFIG.Actor.documentClass.prototype, name, fn);
     // D&D5e passes the exact update delta, but drops its originatingMessage
     // option at Actor.update. Carry only the ID through the database operation.
     wrapActor("update", function(wrapped, changes, options, ...rest) {
@@ -87,7 +78,7 @@ export function registerConcentration() {
     });
     // Midi creates its automatic prompt synchronously inside challengeConcentration.
     // By the next microtask damageActor has identified the exact HP operation.
-    wrap("CONFIG.ChatMessage.documentClass", CONFIG.ChatMessage?.documentClass, "create", function(wrapped, data, ...rest) {
+    wrapMethod("CONFIG.ChatMessage.documentClass", CONFIG.ChatMessage?.documentClass, "create", function(wrapped, data, ...rest) {
       const challenge = creatingChallenge;
       if (!challenge || !data?.content?.includes('data-type="midi-concentration"')) return wrapped(data, ...rest);
       return Promise.resolve().then(() => {
