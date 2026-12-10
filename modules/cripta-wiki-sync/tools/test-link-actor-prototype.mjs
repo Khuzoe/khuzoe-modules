@@ -11,6 +11,7 @@ import * as operators from '../../../../App/resources/app/common/data/operators.
 import * as documents from '../../../../App/resources/app/common/documents/_module.mjs';
 import {PrototypeToken} from '../../../../App/resources/app/common/data/data.mjs';
 import BasePackage from '../../../../App/resources/app/common/packages/base-package.mjs';
+import {registerManagedActorSync} from '../scripts/services/managed-actor-sync.js';
 
 // Actual v14 schema and update pipeline, operating exclusively in memory.
 globalThis.CONST = constants;
@@ -20,6 +21,40 @@ globalThis.foundry = {abstract: {DataModel, Document}, data: {fields}, utils, do
 class MemoryActor extends DataModel {
     static defineSchema() {return {prototypeToken: new fields.EmbeddedDataField(PrototypeToken)};}
 }
+
+test('new actor prototypes use the requested link or default to linked', () => {
+    const hooks = new Map();
+    globalThis.Hooks = {on: (name, handler) => hooks.set(name, handler)};
+    game.settings = {register() {}};
+    registerManagedActorSync();
+    const preCreate = hooks.get('preCreateActor');
+    assert.equal(typeof preCreate, 'function');
+
+    const unlinkedCopy = new MemoryActor({prototypeToken: {actorLink: false}}).toObject();
+    for (const [source, expected] of [
+        [{}, true],
+        [{prototypeToken: {width: 2, texture: {src: 'icons/svg/eye.svg'}}}, true],
+        [{prototypeToken: {actorLink: true}}, true],
+        [unlinkedCopy, false],
+        [{'prototypeToken.actorLink': false}, false]
+    ]) {
+        // Foundry passes the cleaned partial input alongside a fully initialized Actor.
+        const data = MemoryActor.cleanData(source, {partial: true}, {creation: true});
+        const actor = new MemoryActor(structuredClone(data), {creation: true});
+        // D&D5e applies its character default before preCreateActor.
+        if (!expected) actor.updateSource({'prototypeToken.actorLink': true});
+        const before = actor.prototypeToken.toObject();
+        preCreate(actor, data);
+        assert.deepEqual(actor.toObject().prototypeToken, {...before, actorLink: expected});
+    }
+
+    for (const context of [{isToken: true}, {flags: {dnd5e: {isPolymorphed: true}}}]) {
+        const actor = Object.assign(new MemoryActor(), context);
+        preCreate(actor, {});
+        assert.equal(actor.prototypeToken.actorLink, false);
+    }
+});
+
 const transport = value => JSON.parse(JSON.stringify(value), (_key, entry) =>
     entry && entry[operators.OPERATOR_IDENTIFIER] ? operators.reconstructOperator(entry) : entry);
 function harness({dropFullLink = false, rejectLink = false} = {}) {

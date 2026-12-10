@@ -27,6 +27,8 @@ import { applySkillTreeActorPlan, createSkillTreeSyncQueue, isArchivedSkillTree,
 import { createOverrideSummary, formatOverrideSummary, planSiteOverrideState, recordOverrideOutcome } from "./services/site-override-state.js";
 import { readSpellPreparation, spellPreparationForWiki } from "./services/dnd5e-fields.js";
 import { isTemporaryWikiActor } from "./services/actor-sync-eligibility.mjs";
+import { createSiteIconSync, createSiteIconViews, iconEtag, siteIconPath, SITE_ICON_FLAG } from "./services/site-item-icons.mjs";
+import "./services/legendary-use.mjs";
 
 let characterSyncTimer = null;
 let suppressCharacterSync = false;
@@ -61,6 +63,41 @@ const pendingItemImageSyncQueue = new Map();
 const localFileExistsCache = new Map();
 const localDirectoryCache = new Map();
 const ensuredFoundryDirectories = new Set();
+function siteIconPathForWorld(value) {
+    let source = String(value || "").trim();
+    if (source.includes("worlds/")) {
+        const root = `worlds/${slugify(game.world?.id || game.world?.title || "world")}/${LOCAL_MEDIA_ROOT}/`;
+        if (source.startsWith(root)) source = "media/" + source.slice(root.length);
+        else {
+            try {
+                const url = new URL(source, document.baseURI);
+                const prefix = foundry.utils.getRoute(root) + "/";
+                if (url.origin === location.origin && url.pathname.startsWith(prefix)) source = "media/" + url.pathname.slice(prefix.length);
+            } catch { return ""; }
+        }
+    }
+    return siteIconPath(source, DISCORD_WORKER_URL, getCampaignId());
+}
+const siteItemIcons = createSiteIconSync({
+    canSync: canApplyRemoteChanges, items: worldIconItems, pathOf: siteIconPathForWorld, readState: readSiteIcon,
+    // The public URL of a legacy icon can resolve to its campaign-scoped R2 key.
+    metadata: paths => checkWorkerMediaPathsBatch(paths, { exact: false }),
+    localPath: buildLocalMediaPathForRemote, exists: foundryDataFileExists,
+    download: (remote, local, etag) => downloadRemoteMediaToLocal(remote, local, { skipLocalCheck: true, etag }),
+    save: async (item, state) => {
+        const updated = await item.update({ [`flags.${MODULE_ID}.${SITE_ICON_FLAG}`]: state }, {
+            criptaWikiSyncCommand: true, criptaManagedMediaMaintenance: true, render: false
+        });
+        if (!updated) throw new Error("Foundry non ha salvato la versione dell’icona.");
+    }
+});
+const siteIconViews = createSiteIconViews({
+    pathOf: siteIconPathForWorld, stateOf: readSheetIcon, openSheets: openApplications,
+    localUrl: state => state.previous || (foundry.utils.getRoute(state.local) + "?v=" + encodeURIComponent(state.etag))
+});
+let lightSyncChain = Promise.resolve();
+let iconOverrideRetryTimer;
+let iconOverrideRetryDelay = 5_000;
 let mediaCheckBatchTimer = null;
 let itemImageSyncTimer = null;
 let mediaCheckBatchUnavailableUntil = 0;
@@ -2134,7 +2171,8 @@ async function requestWorkerJson(path, options = {}) {
             ...(options.headers || {})
         },
         body: body ? JSON.stringify(body) : undefined,
-        cache: options.cache || "no-store"
+        cache: options.cache || "no-store",
+        signal: options.signal
     });
     const data = await response.json().catch(() => null);
     if (!response.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${response.status}`);
@@ -2275,7 +2313,32 @@ async function openWorkerSyncStatusDialog() {
     });
 }
 
-async function runAutomaticLightSyncFromWorkerStatus({ force = false, refreshStatus = false } = {}) {
+function runAutomaticLightSyncFromWorkerStatus(options = {}) {
+    const run = lightSyncChain.then(() => applyAutomaticLightSync(options));
+    lightSyncChain = run.catch(() => {});
+    return run;
+}
+
+function retryIconOverrides() {
+    if (iconOverrideRetryTimer || !canApplyRemoteChanges()) return;
+    iconOverrideRetryTimer = window.setTimeout(() => {
+        iconOverrideRetryTimer = null;
+        resumeIconOverrides();
+    }, iconOverrideRetryDelay);
+    iconOverrideRetryDelay = Math.min(300_000, iconOverrideRetryDelay * 2);
+}
+
+function resumeIconOverrides() {
+    if (!canApplyRemoteChanges()) return;
+    runAutomaticLightSyncFromWorkerStatus({ refreshStatus: true, retryIcons: true })
+        .then(completed => { if (!completed) retryIconOverrides(); })
+        .catch(error => {
+            console.warn(`${MODULE_ID} | Ripresa della sincronizzazione icone rimandata.`, error);
+            retryIconOverrides();
+        });
+}
+
+async function applyAutomaticLightSync({ force = false, refreshStatus = false, retryIcons = false } = {}) {
     if (!canApplyRemoteChanges()) return false;
 
     const status = await loadWorkerSyncStatus({ force: force || refreshStatus });
@@ -2288,7 +2351,8 @@ async function runAutomaticLightSyncFromWorkerStatus({ force = false, refreshSta
     const previousStateToken = String(game.settings.get(MODULE_ID, SETTINGS.LAST_LIGHT_SYNC_STATE_TOKEN) || "").trim();
     const stateMarker = `v${LIGHT_SYNC_SCHEMA_VERSION}:${stateToken}`;
     const lightSyncSchemaChanged = !previousStateToken.startsWith(`v${LIGHT_SYNC_SCHEMA_VERSION}:`);
-    if (!force && previousStateToken && previousStateToken === stateMarker) {
+    const revisitIcons = retryIcons || iconOverrideRetryTimer != null;
+    if (!force && !revisitIcons && previousStateToken && previousStateToken === stateMarker) {
         console.info(`${MODULE_ID} | Sync leggera automatica saltata: worker invariato.`, {
             campaignId: status.campaignId,
             updatedAt: status.updatedAt
@@ -2315,8 +2379,8 @@ async function runAutomaticLightSyncFromWorkerStatus({ force = false, refreshSta
         || changedCollections.has("skill-tree-states");
     const shouldRunTransformations = shouldRunAllSafe || changedCollections.has("transformations");
     const shouldRunMediaOverrides = shouldRunAllSafe || changedCollections.has("media-overrides");
-    const shouldRunAbilityOverrides = shouldRunAllSafe || changedCollections.has("ability-overrides");
-    const shouldRunItemOverrides = shouldRunAllSafe || changedCollections.has("item-overrides");
+    const shouldRunAbilityOverrides = revisitIcons || shouldRunAllSafe || changedCollections.has("ability-overrides");
+    const shouldRunItemOverrides = revisitIcons || shouldRunAllSafe || changedCollections.has("item-overrides");
     const manualChanges = Array.from(MANUAL_REMOTE_SYNC_COLLECTIONS).filter((collection) => changedCollections.has(collection));
 
     try {
@@ -2370,6 +2434,8 @@ async function runAutomaticLightSyncFromWorkerStatus({ force = false, refreshSta
             results.abilityOverrides = await applyAbilityOverridesFromWiki({ notify: false, autoSafe: true });
         } catch (error) {
             results.abilityOverrides = false;
+            failed = true;
+            retryIconOverrides();
             console.warn(`${MODULE_ID} | Sync leggera: override abilita autoSafe falliti.`, error);
         }
     } else {
@@ -2381,6 +2447,8 @@ async function runAutomaticLightSyncFromWorkerStatus({ force = false, refreshSta
             results.itemOverrides = await applyItemOverridesFromWiki({ notify: false, autoSafe: true });
         } catch (error) {
             results.itemOverrides = false;
+            failed = true;
+            retryIconOverrides();
             console.warn(`${MODULE_ID} | Sync leggera: override inventario autoSafe falliti.`, error);
         }
     } else {
@@ -2394,7 +2462,7 @@ async function runAutomaticLightSyncFromWorkerStatus({ force = false, refreshSta
     }
 
     if (failed) {
-        console.warn(`${MODULE_ID} | Sync leggera automatica incompleta: stateToken non salvato per ritentare al prossimo avvio.`, {
+        console.warn(`${MODULE_ID} | Sync leggera automatica incompleta: revisione ancora da applicare.`, {
             campaignId: status.campaignId,
             updatedAt: status.updatedAt,
             results
@@ -2404,9 +2472,12 @@ async function runAutomaticLightSyncFromWorkerStatus({ force = false, refreshSta
 
     if (hasChangesPayload) {
         const appliedAt = String(changesPayload.updatedAt || status.updatedAt || "").trim();
-        if (appliedAt) await game.settings.set(MODULE_ID, SETTINGS.LAST_REMOTE_SYNC_APPLIED_AT, appliedAt);
+        if (appliedAt && appliedAt !== lastRemoteAppliedAt) await game.settings.set(MODULE_ID, SETTINGS.LAST_REMOTE_SYNC_APPLIED_AT, appliedAt);
     }
-    await game.settings.set(MODULE_ID, SETTINGS.LAST_LIGHT_SYNC_STATE_TOKEN, stateMarker);
+    if (stateMarker !== previousStateToken) await game.settings.set(MODULE_ID, SETTINGS.LAST_LIGHT_SYNC_STATE_TOKEN, stateMarker);
+    window.clearTimeout(iconOverrideRetryTimer);
+    iconOverrideRetryTimer = null;
+    iconOverrideRetryDelay = 5_000;
     console.info(`${MODULE_ID} | Sync leggera automatica completata.`, {
         campaignId: status.campaignId,
         updatedAt: status.updatedAt,
@@ -2646,6 +2717,18 @@ function findActorInventoryItem(actor, override) {
         || null;
 }
 
+async function applyAutomaticOverrideCandidates(candidates, summary) {
+    let firstError;
+    for (const entry of candidates) {
+        try {
+            recordOverrideOutcome(summary, await withCharacterSyncSuppressed(() => entry.apply()));
+        } catch (error) {
+            firstError ??= error;
+        }
+    }
+    if (firstError) throw firstError;
+}
+
 async function applyAbilityOverridesFromWiki({ notify = false, autoSafe = false } = {}) {
     if (!game.user?.isGM) {
         ui.notifications.warn("Solo il GM puo applicare override abilita dalla wiki.");
@@ -2655,7 +2738,7 @@ async function applyAbilityOverridesFromWiki({ notify = false, autoSafe = false 
     const payload = await requestNotesApi("api/data/ability-overrides");
     const overrides = Array.isArray(payload?.data) ? payload.data : [];
     if (!overrides.length) {
-        ui.notifications.info("Nessun override abilita trovato nella wiki.");
+        if (notify) ui.notifications.info("Nessun override abilita trovato nella wiki.");
         return true;
     }
 
@@ -2730,6 +2813,7 @@ async function applyAbilityOverridesFromWiki({ notify = false, autoSafe = false 
                         entityId: identity.key,
                         actor,
                         item,
+                        deferIconDownload: !autoSafe,
                         downloadFallback: true
                     });
                     if (effectiveImage) {
@@ -2759,9 +2843,7 @@ async function applyAbilityOverridesFromWiki({ notify = false, autoSafe = false 
     }
 
     if (autoSafe) {
-        for (const entry of candidates) {
-            recordOverrideOutcome(summary, await withCharacterSyncSuppressed(() => entry.apply()));
-        }
+        await applyAutomaticOverrideCandidates(candidates, summary);
         console.info(`${MODULE_ID} | Override abilita wiki automatici sicuri.`, summary);
         if (notify) ui.notifications.info(`Override abilita. ${formatOverrideSummary(summary)}`);
         return summary.updated > 0 || summary.metadataUpdated > 0;
@@ -2793,7 +2875,7 @@ async function applyItemOverridesFromWiki({ notify = false, autoSafe = false } =
     const payload = await requestNotesApi("api/data/item-overrides");
     const overrides = Array.isArray(payload?.data) ? payload.data : [];
     if (!overrides.length) {
-        ui.notifications.info("Nessun override inventario trovato nella wiki.");
+        if (notify) ui.notifications.info("Nessun override inventario trovato nella wiki.");
         return true;
     }
 
@@ -2877,6 +2959,7 @@ async function applyItemOverridesFromWiki({ notify = false, autoSafe = false } =
                         entityId: identity.key,
                         actor,
                         item,
+                        deferIconDownload: !autoSafe,
                         downloadFallback: true
                     });
                     if (nextPatch.img) {
@@ -2912,9 +2995,7 @@ async function applyItemOverridesFromWiki({ notify = false, autoSafe = false } =
     }
 
     if (autoSafe) {
-        for (const entry of candidates) {
-            recordOverrideOutcome(summary, await withCharacterSyncSuppressed(() => entry.apply()));
-        }
+        await applyAutomaticOverrideCandidates(candidates, summary);
         console.info(`${MODULE_ID} | Override inventario wiki automatici sicuri.`, summary);
         if (notify) ui.notifications.info(`Override inventario. ${formatOverrideSummary(summary)}`);
         return summary.updated > 0 || summary.metadataUpdated > 0;
@@ -3283,7 +3364,7 @@ async function flushWorkerMediaCheckBatch() {
     try {
         const results = await checkWorkerMediaPathsBatch(batch.map(([raw]) => raw));
         batch.forEach(([raw, waiters]) => {
-            const exists = Boolean(results.get(raw));
+            const exists = Boolean(results.get(raw)?.exists);
             mediaExistsCache.set(`${getCampaignId()}:${raw}`, { exists, checkedAt: Date.now() });
             waiters.resolves.forEach((resolve) => resolve(exists));
         });
@@ -3296,30 +3377,30 @@ async function flushWorkerMediaCheckBatch() {
     }
 }
 
-async function checkWorkerMediaPathsBatch(mediaPaths) {
+async function checkWorkerMediaPathsBatch(mediaPaths, { exact = true } = {}) {
     const paths = Array.from(new Set(mediaPaths.map(normalizeManagedRemotePath).filter(Boolean))).slice(0, MEDIA_CHECK_BATCH_LIMIT);
     if (!paths.length) return new Map();
 
     const data = await runManagedMediaNetworkTask(() => requestWorkerJson("api/media/check", {
         method: "POST",
+        signal: AbortSignal.timeout(25_000),
         body: {
             paths,
-            exact: true
+            exact
         }
     }));
     const results = new Map();
     (Array.isArray(data?.results) ? data.results : []).forEach((entry) => {
-        const exists = Boolean(entry?.exists);
         [
             entry?.path,
             entry?.input,
             entry?.key ? `media/${entry.key}` : ""
         ].map(normalizeManagedRemotePath).filter(Boolean).forEach((path) => {
-            results.set(path, exists);
+            results.set(path, { exists: Boolean(entry.exists), etag: entry.etag });
         });
     });
     paths.forEach((path) => {
-        if (!results.has(path)) results.set(path, false);
+        if (!results.has(path)) results.set(path, { exists: false });
     });
     return results;
 }
@@ -3674,6 +3755,42 @@ function buildLocalMediaPathForRemote(remotePath) {
     return `worlds/${worldId}/${LOCAL_MEDIA_ROOT}/${relative}`;
 }
 
+function* worldIconItems() {
+    yield* game.items || [];
+    for (const actor of game.actors || []) yield* actor.items || [];
+}
+
+function readSiteIcon(item) {
+    const state = item?.getFlag?.(MODULE_ID, SITE_ICON_FLAG);
+    if (!state?.etag || !siteIconPathForWorld(state.remote)) return null;
+    return state.local === buildLocalMediaPathForRemote(state.remote) ? state : null;
+}
+
+function readSheetIcon(item) {
+    const saved = readSiteIcon(item);
+    if (saved) return saved;
+    const state = getManagedMediaState(item, "image");
+    if (!state.previousIcon || state.remote !== siteIconPathForWorld(item.img)) return null;
+    return { previous: state.previousIcon };
+}
+
+function queueLiveSiteIcons(collections, actorIds, reason) {
+    if (!canApplyRemoteChanges()) return;
+    const full = ["live-reconnect", "safety-fallback"].includes(reason);
+    const actorKeys = new Set(Array.from(actorIds, id => String(id).toLowerCase()));
+    const matches = [];
+    for (const item of worldIconItems()) {
+        const path = siteIconPathForWorld(item.img);
+        if (!path) continue;
+        const folder = path.replace(/^media\/(?:campaigns\/[^/]+\/)?/, "").split("/")[0];
+        if (full || (collections.has("campaign-items") && folder === "items")
+            || (collections.has("light-sync") && ["ability-icons", "ability-overrides", "item-overrides", "skill-trees", "monster-abilities", "monster-conditions"].includes(folder))
+            || (collections.has("managed-actors") && folder === "managed-actors"
+                && (!actorKeys.size || actorKeys.has(String(item.actor?.id || "").toLowerCase())))) matches.push(item);
+    }
+    siteItemIcons.queue(matches, reason === "live-reconnect");
+}
+
 function normalizeFoundryLocalMediaPath(value) {
     const raw = String(value || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
     if (!raw || /^https?:|^data:|^blob:/i.test(raw) || normalizeManagedRemotePath(raw)) return "";
@@ -3696,7 +3813,7 @@ async function browseFoundryDataDirectory(directory) {
     const cached = localDirectoryCache.get(clean);
     if (cached && Date.now() - cached.checkedAt < LOCAL_FILE_EXISTS_CACHE_TTL) return cached.files;
     try {
-        const result = await FilePicker.browse("data", clean);
+        const result = await foundry.applications.apps.FilePicker.implementation.browse("data", clean);
         const files = new Set((result?.files || []).map((file) => String(file || "").replace(/\\/g, "/")));
         localDirectoryCache.set(clean, { files, checkedAt: Date.now() });
         return files;
@@ -3746,7 +3863,7 @@ async function ensureFoundryDataDirectory(directory) {
         current = current ? `${current}/${part}` : part;
         if (ensuredFoundryDirectories.has(current)) continue;
         try {
-            await FilePicker.createDirectory("data", current, {});
+            await foundry.applications.apps.FilePicker.implementation.createDirectory("data", current, {});
         } catch (_) {
             // Directory gia esistente o non creabile: il browse/upload seguente gestisce l'errore reale.
         }
@@ -3763,21 +3880,59 @@ async function downloadRemoteMediaToLocal(remotePath, localPath = buildLocalMedi
     const blob = await runManagedMediaNetworkTask(async () => {
         const url = new URL(`${DISCORD_WORKER_URL.replace(/\/+$/, "")}/${remote}`);
         url.searchParams.set("campaign", getCampaignId());
-        url.searchParams.set("exact", "1");
-        const response = await policyFetch(url.toString(), { cache: "no-store" });
+        if (!options.etag || remote.startsWith("media/campaigns/")) url.searchParams.set("exact", "1");
+        if (options.etag) url.searchParams.set("v", options.etag);
+        const response = await policyFetch(url.toString(), { cache: "no-store", signal: AbortSignal.timeout(30_000) });
         markWorkerMediaPathExists(remote, response.ok);
-        if (!response.ok) return null;
-        return response.blob();
+        if (!response.ok) {
+            if (options.etag) throw new Error(`Download icona HTTP ${response.status}.`);
+            return null;
+        }
+        if (options.etag && iconEtag(response.headers.get("ETag")) !== options.etag) {
+            throw new Error("La versione dell’icona è cambiata durante il download.");
+        }
+        const data = await response.blob();
+        if (options.etag) {
+            if (!data.size || !data.type.startsWith("image/")) throw new Error("Il sito ha restituito un’immagine vuota o non valida.");
+            const size = Number(response.headers.get("X-Cripta-Media-Size"));
+            if (size > 0 && data.size !== size) throw new Error("Download dell’icona incompleto.");
+            const bitmap = await createImageBitmap(data);
+            bitmap.close();
+        }
+        return data;
     });
     if (!blob?.size) return "";
 
+    if (options.etag && await foundryDataFileExists(local)) {
+        // Existing worlds may have a mirror from before ETags were recorded.
+        // Adopt it only if its bytes are identical, including same-size replacements.
+        try {
+            const response = await fetch(foundry.utils.getRoute(local), { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+            if (response.ok) {
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                if (bytes.length === blob.size) {
+                    const incoming = new Uint8Array(await blob.arrayBuffer());
+                    if (bytes.every((byte, index) => byte === incoming[index])) return local;
+                }
+            }
+        } catch { /* The verified download can still replace an unreadable mirror. */ }
+    }
     const directory = getDirectoryPath(local);
     const filename = getFilename(local);
     await ensureFoundryDataDirectory(directory);
+    if (options.etag && !canApplyRemoteChanges()) throw new Error("Il GM attivo è cambiato.");
     const type = blob.type || (filename.toLowerCase().endsWith(".webp") ? "image/webp" : "application/octet-stream");
     const file = new File([blob], filename, { type });
-    const result = await FilePicker.upload("data", directory, file, {}, { notify: false });
-    const uploadedLocalPath = String(result?.path || local).replace(/\\/g, "/");
+    const result = await foundry.applications.apps.FilePicker.implementation.upload("data", directory, file, {}, { notify: false });
+    if (!result?.path) {
+        // A failed mkdir must not permanently suppress directory creation on retry.
+        for (const parent of [...ensuredFoundryDirectories]) {
+            if (directory === parent || directory.startsWith(parent + "/")) ensuredFoundryDirectories.delete(parent);
+        }
+        throw new Error("Foundry non ha salvato la copia locale di " + filename);
+    }
+    const uploadedLocalPath = String(result.path).replace(/\\/g, "/");
+    if (options.etag && uploadedLocalPath !== local) throw new Error("Foundry ha restituito un percorso icona inatteso.");
     markFoundryDataFileExists(uploadedLocalPath, true);
     return uploadedLocalPath;
 }
@@ -3826,6 +3981,7 @@ async function registerManagedMedia(document, slot, {
     actor = null,
     item = null,
     name = "",
+    previousIcon,
     downloadFallback = false,
     activateRemote = true
 } = {}) {
@@ -3850,6 +4006,7 @@ async function registerManagedMedia(document, slot, {
     const state = await setManagedMediaState(document, slot, {
         local: localPath || "",
         remote: remotePath || "",
+        ...(previousIcon !== undefined ? { previousIcon } : {}),
         entityType,
         entityId: String(entityId || "").trim(),
         foundryActorId: actor?.id || item?.actor?.id || "",
@@ -3864,6 +4021,25 @@ async function registerManagedMedia(document, slot, {
 
 async function resolveAndRegisterManagedMedia(document, slot, options = {}) {
     const normalizedOptions = normalizeManagedMediaOptions(options);
+    const iconPath = document?.documentName === "Item" && slot === "image" && options.downloadFallback && canApplyRemoteChanges()
+        && siteIconPathForWorld(options.remote);
+    if (iconPath) {
+        // A confirmed manual request can link the Item immediately. Its last image
+        // stays available to open sheets while the GM retries the shared download.
+        if (options.deferIconDownload) {
+            const previousIcon = siteIconPathForWorld(document.img) === iconPath
+                ? getManagedMediaState(document, slot).previousIcon || "" : document.img || "";
+            await registerManagedMedia(document, slot, {
+                ...normalizedOptions, previousIcon, downloadFallback: false, activateRemote: false
+            });
+            return resolveWikiAssetUrl(iconPath);
+        }
+        const icon = await siteItemIcons.prepare(iconPath, null, [document]);
+        await registerManagedMedia(document, slot, {
+            ...normalizedOptions, local: icon.local, downloadFallback: false, activateRemote: false
+        });
+        return resolveWikiAssetUrl(iconPath);
+    }
     if (!normalizeManagedRemotePath(options.remote)) {
         return resolveWikiAssetUrl(options.remote) || options.remote || options.local || "";
     }
@@ -5248,10 +5424,12 @@ async function applyAssetJobToFoundry(job) {
             entityId: record.entityId || record.id || item.id || item.name,
             actor,
             item,
+            deferIconDownload: true,
             downloadFallback: true
         });
         if (!effectiveImage) throw new Error("Immagine remota non disponibile e fallback locale assente.");
         await item.update({ img: effectiveImage });
+        siteItemIcons.queue([item]);
         return;
     }
     if (slot === "description") {
@@ -9213,6 +9391,7 @@ Hooks.once("init", () => {
     });
     registerEconomySync();
     registerFoundryLiveSync({
+        queueSiteIcons: queueLiveSiteIcons,
         pullManagedActors: pullManagedActorVariants,
         pullManagedActorCommands: pullManagedActorCommandsNow,
         reconcileCampaignItems: reconcileCampaignItemsNow,
@@ -9222,6 +9401,33 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", () => {
+    siteItemIcons.queue();
+    window.addEventListener("online", () => {
+        siteItemIcons.queue(undefined, true);
+        resumeIconOverrides();
+    });
+    // Older site clients can replace a file without changing the catalog record.
+    // Recheck open GM sheets and a rotating slice of the world using metadata only.
+    let iconCursor = 0;
+    window.setInterval(() => {
+        if (!canApplyRemoteChanges()) return;
+        const byPath = new Map();
+        for (const item of worldIconItems()) {
+            const path = siteIconPathForWorld(item.img);
+            if (path) byPath.set(path, item);
+        }
+        const list = [...byPath.values()];
+        const selected = new Set();
+        for (const app of openApplications()) {
+            if (!app.rendered) continue;
+            const doc = app.document || app.object;
+            if (doc?.documentName === "Item") selected.add(doc);
+            if (doc?.documentName === "Actor") for (const item of doc.items || []) selected.add(item);
+        }
+        for (let i = 0; i < Math.min(list.length, 40); i++) selected.add(list[(iconCursor + i) % list.length]);
+        iconCursor = list.length ? (iconCursor + 40) % list.length : 0;
+        siteItemIcons.queue(selected);
+    }, 60_000);
     const mod = game.modules.get(MODULE_ID);
     if (mod) {
         mod.api = {
@@ -9283,11 +9489,7 @@ Hooks.once("ready", () => {
             ui.notifications?.warn?.("Khuzoe Wiki Sync è in modalità Diagnostica: nessun dato Foundry o Cloudflare verrà modificato.", { permanent: true });
         }
         if (canAuthenticateRemote()) promptDeviceLoginIfNeeded().catch(() => {});
-        if (canPullFromWorker()) {
-            runAutomaticLightSyncFromWorkerStatus().catch((error) => {
-                console.warn(`${MODULE_ID} | Sync leggera automatica fallita.`, error);
-            });
-        }
+        resumeIconOverrides();
         const bootstrapManagedActors = async () => {
             if (canPullFromWorker()) {
                 try {
@@ -9541,5 +9743,16 @@ Hooks.on("renderActorSheetV2", (app, element) => {
     refreshManagedActorShareIndicator(app, element);
 });
 
+for (const hook of ["renderActorSheet", "renderActorSheetV2", "renderItemSheet", "renderItemSheetV2"]) {
+    Hooks.on(hook, (sheet, element) => siteIconViews.render(sheet, element));
+}
+Hooks.on("createItem", item => siteItemIcons.queue([item]));
+Hooks.on("createActor", actor => siteItemIcons.queue(actor.items));
+Hooks.on("updateItem", (item, changes, options) => {
+    if (Object.hasOwn(changes, "img")) siteItemIcons.queue([item]);
+    if (Object.hasOwn(changes, "img") || options?.criptaManagedMediaMaintenance
+        || changes.flags?.[MODULE_ID]?.[SITE_ICON_FLAG] || Object.hasOwn(changes, `flags.${MODULE_ID}.${SITE_ICON_FLAG}`)) siteIconViews.refresh();
+});
+Hooks.on("userConnected", () => siteItemIcons.queue());
 
 

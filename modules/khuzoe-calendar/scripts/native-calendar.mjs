@@ -1,4 +1,4 @@
-import { calendarConfig, clone, units } from "./calendar-math.mjs";
+import { MODULE_ID, calendarConfig, clone, units } from "./calendar-math.mjs";
 
 // Absolute dates use an epoch offset. Elapsed time remains unchanged, so linking
 // a calendar never advances core.time or rebases existing ActiveEffects.
@@ -58,7 +58,7 @@ export class NativeCalendarBridge {
     if (!binding?.enabled) return this.restore();
     const signature = JSON.stringify([binding.definition, binding.offset]);
     if (signature === this.signature && CONFIG.time.worldCalendarClass?.khuzoeCalendar) return;
-    if (!this.original) this.original = { config: clone(CONFIG.time.worldCalendarConfig), Class: CONFIG.time.worldCalendarClass, advance: game.time.advance, set: game.time.set };
+    if (!this.original) this.original = { config: clone(CONFIG.time.worldCalendarConfig), Class: CONFIG.time.worldCalendarClass, advance: game.time.advance, set: game.time.set, sync: game.time.sync };
     CONFIG.time.worldCalendarConfig = calendarConfig(binding.definition);
     CONFIG.time.worldCalendarClass = createCalendarClass(this.original.Class, binding.offset);
     if (!this.advance) {
@@ -77,9 +77,28 @@ export class NativeCalendarBridge {
       };
       game.time.set = this.set;
     }
+    if (!this.sync) {
+      // Foundry v14's periodic sync can correct worldTime without an updateWorldTime hook.
+      const original = this.original.sync, bridge = this;
+      this.sync = async function sync(...args) {
+        const before = bridge.lastWorldTime;
+        const result = await original.apply(this, args);
+        // A world-time update or another sync may have overtaken this reply.
+        if (bridge.sync === sync && bridge.lastWorldTime !== before && this.worldTime !== bridge.lastWorldTime) {
+          await original.apply(this, args);
+        }
+        if (bridge.sync === sync && this.worldTime !== bridge.lastWorldTime) {
+          bridge.lastWorldTime = this.worldTime;
+          Hooks.callAll(`${MODULE_ID}.clockSynchronized`, this.worldTime);
+        }
+        return result;
+      };
+      game.time.sync = this.sync;
+    }
     game.time.initializeCalendar();
+    this.lastWorldTime = game.time.worldTime;
     this.signature = signature;
-    Hooks.callAll("khuzoe-calendar.calendarChanged", game.time.calendar);
+    Hooks.callAll(`${MODULE_ID}.calendarChanged`, game.time.calendar);
     globalThis.dnd5e?.ui?.calendar?.render?.();
   }
   restore() {
@@ -88,10 +107,12 @@ export class NativeCalendarBridge {
       CONFIG.time.worldCalendarClass = this.original.Class;
       CONFIG.time.worldCalendarConfig = this.original.config;
       game.time.initializeCalendar();
+      Hooks.callAll(`${MODULE_ID}.calendarChanged`, game.time.calendar);
     }
     if (game.time.advance === this.advance) game.time.advance = this.original.advance;
     if (game.time.set === this.set) game.time.set = this.original.set;
-    this.original = null; this.advance = null; this.set = null; this.signature = "";
+    if (game.time.sync === this.sync) game.time.sync = this.original.sync;
+    this.original = null; this.advance = null; this.set = null; this.sync = null; this.signature = "";
   }
 }
 

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
+import { iconEtag, siteIconPath } from "../scripts/services/site-item-icons.mjs";
 import { createOverrideSummary, formatOverrideSummary, planSiteOverrideState, recordOverrideOutcome } from "../scripts/services/site-override-state.js";
 
 const MODULE = "cripta-wiki-sync";
@@ -18,7 +19,7 @@ const loaded = [
     "normalizeOverrideCompareValue", "normalizeOverrideImageValue", "hashOverrideFieldValue", "hashOverrideImageValue", "hashOverrideDescriptionValue",
     "resolveAbilityOverrideImageUrl", "renderAbilityOverrideDescription", "getSiteOverrideState", "getManagedMediaState",
     "canAutoApplyItemImageOverride", "canAutoApplyItemDescriptionOverride", "updateSiteOverrideState",
-    "applyAbilityOverridesFromWiki", "applyItemOverridesFromWiki"
+    "applyAutomaticOverrideCandidates", "applyAbilityOverridesFromWiki", "applyItemOverridesFromWiki"
 ].map(definition).join("\n");
 
 function harness(kind, count = 1) {
@@ -210,4 +211,106 @@ test("inventory: registering an existing managed image is metadata-only, then be
     await h.run(); assert.equal(h.calls.length, 1);
     assert.deepEqual(h.summary(), {updated: 0, metadataUpdated: 1, unchanged: 0, skipped: 0});
     h.calls.length = 0; await h.run(); assert.equal(h.calls.length, 0);
+});
+
+test("a routed mirror in this world maps to its site icon behind a Foundry route prefix", () => {
+    const ctx = vm.createContext({ URL, siteIconPath, DISCORD_WORKER_URL: WORKER, getCampaignId: () => "test",
+        game: {world: {id: "test"}}, slugify: value => value, LOCAL_MEDIA_ROOT: MODULE,
+        document: {baseURI: "https://vtt.test/table/game"}, location: {origin: "https://vtt.test"},
+        foundry: {utils: {getRoute: root => "/table/" + root.replace(/\/$/, "")}} });
+    const pathOf = vm.runInContext("(" + definition("siteIconPathForWorld") + ")", ctx);
+    const key = "campaigns/test/items/a.webp", local = "worlds/test/" + MODULE + "/" + key;
+    for (const path of [local, "/table/" + local, "https://vtt.test/table/" + local + "?v=one", WORKER + "/media/" + key]) {
+        assert.equal(pathOf(path), "media/" + key);
+    }
+    assert.equal(pathOf("https://else.test/table/" + local), "");
+    assert.equal(pathOf("worlds/test/my-icons/a.webp"), "");
+});
+
+test("the public metadata lookup associates a legacy URL with the ETag of its resolved campaign file", async () => {
+    const alias = "media/items/a.webp", key = "campaigns/test/items/a.webp", path = "media/" + key;
+    const ctx = vm.createContext({ MEDIA_CHECK_BATCH_LIMIT: 100, AbortSignal,
+        normalizeManagedRemotePath: value => String(value || "").startsWith("media/") ? value : "",
+        runManagedMediaNetworkTask: task => task(), requestWorkerJson: async (_route, {body}) => ({
+            results: [{input: alias, key, path, exists: !body.exact, etag: body.exact ? null : '"new"'}]
+        })
+    });
+    const lookup = vm.runInContext("(" + definition("checkWorkerMediaPathsBatch") + ")", ctx);
+    assert.equal((await lookup([alias])).get(alias).exists, false);
+    const records = await lookup([alias], {exact:false});
+    assert.equal(records.get(alias).etag, '"new"'); assert.equal(records.get(path).exists, true);
+});
+
+test("the mirror adopts identical legacy bytes, validates replacements, and requires Foundry to confirm the upload", async () => {
+    const remote = "media/campaigns/test/items/a.webp", directory = "worlds/test/" + MODULE + "/campaigns/test/items";
+    const local = directory + "/a.webp", bytes = Uint8Array.of(3, 5, 8);
+    const defaults = {status: 200, mime: "image/webp", etag: '"new"', size: bytes.length, body: bytes};
+    let response = {...defaults}, prior = bytes, decodeError = false, uploadResult = {path:local}, targetPath = remote;
+    const uploads = [], confirmed = [], ensured = new Set([directory]);
+    const ctx = vm.createContext({
+        URL, File, Uint8Array, AbortSignal, iconEtag, DISCORD_WORKER_URL: WORKER, getCampaignId: () => "test",
+        normalizeManagedRemotePath: value => value, runManagedMediaNetworkTask: task => task(), foundryDataFileExists: async () => true,
+        policyFetch: async (target, options) => {
+            const url = new URL(target);
+            assert.equal(url.pathname, "/" + targetPath); assert.equal(url.searchParams.get("v"), "new");
+            assert.equal(url.searchParams.get("exact"), targetPath === remote ? "1" : null); assert.equal(options.cache, "no-store");
+            return new Response(response.body, {status: response.status, headers: {
+                "Content-Type": response.mime, ETag: response.etag, "X-Cripta-Media-Size": String(response.size)
+            }});
+        },
+        fetch: async target => { assert.equal(target, "/" + local); return new Response(prior); },
+        createImageBitmap: async () => {
+            if (decodeError) throw new Error("Cannot decode image");
+            return { close() {} };
+        },
+        markWorkerMediaPathExists() {}, markFoundryDataFileExists: path => confirmed.push(path), ensuredFoundryDirectories: ensured,
+        getDirectoryPath: () => directory, getFilename: () => "a.webp", ensureFoundryDataDirectory: async () => {}, canApplyRemoteChanges: () => true,
+        foundry: {utils: {getRoute: path => "/" + path}, applications: {apps: {FilePicker: {implementation: {
+            upload: async (source, dir, file) => {
+                assert.equal(source, "data"); assert.equal(dir, directory); assert.equal(file.name, "a.webp");
+                uploads.push(new Uint8Array(await file.arrayBuffer())); return uploadResult;
+            }
+        }}}}}
+    });
+    const download = vm.runInContext("(" + definition("downloadRemoteMediaToLocal") + ")", ctx);
+    const run = () => download(targetPath, local, {etag: "new", skipLocalCheck: true});
+    assert.equal(await run(), local); assert.equal(uploads.length, 0);
+    targetPath = "media/items/a.webp";
+    assert.equal(await run(), local); assert.equal(uploads.length, 0);
+    targetPath = remote;
+    prior = Uint8Array.of(8, 5, 3);
+    for (const invalid of [{status:503}, {etag:'"old"'}, {size:4}, {mime:"text/html"}, {body:new Uint8Array()}]) {
+        response = {...defaults, ...invalid};
+        await assert.rejects(run()); assert.equal(uploads.length, 0);
+    }
+    response = {...defaults}; decodeError = true;
+    await assert.rejects(run(), /decode/); assert.equal(uploads.length, 0);
+    decodeError = false; uploadResult = false;
+    await assert.rejects(run(), /salvato/); assert.equal(ensured.has(directory), false); assert.deepEqual(confirmed, []);
+    uploadResult = {path:local};
+    assert.equal(await run(), local); assert.deepEqual(uploads.at(-1), bytes); assert.deepEqual(confirmed, [local]);
+});
+
+test("an interrupted site override keeps the sync cursor and is retried even when the change list is empty", async () => {
+    const settings = new Map([["token", "v4:old"], ["applied", "before"]]);
+    let failed = true, attempts = 0, inventoryChecks = 0, scheduled = 0;
+    const ctx = vm.createContext({
+        MODULE_ID: MODULE, SETTINGS: {LAST_LIGHT_SYNC_STATE_TOKEN: "token", LAST_REMOTE_SYNC_APPLIED_AT: "applied"},
+        LIGHT_SYNC_SCHEMA_VERSION: 4, MANUAL_REMOTE_SYNC_COLLECTIONS: new Set(), console: {info() {}, warn() {}},
+        game: {settings: {get: (_module, key) => settings.get(key), set: async (_module, key, value) => settings.set(key, value)}},
+        window: {clearTimeout() {}}, canApplyRemoteChanges: () => true, getLastRemoteSyncAppliedAt: () => settings.get("applied"),
+        loadWorkerSyncStatus: async () => ({stateToken: "new", updatedAt: "after"}),
+        loadWorkerSyncChanges: async () => ({updatedAt: "after"}), getRemoteChangedCollectionSet: () => new Set(),
+        ensureManagedRemotePathsActive: async () => true, retryIconOverrides: () => { ctx.iconOverrideRetryTimer = ++scheduled; },
+        applyAbilityOverridesFromWiki: async () => { attempts++; if (failed) throw new Error("offline"); return true; },
+        applyItemOverridesFromWiki: async () => { inventoryChecks++; return true; }
+    });
+    const run = vm.runInContext("(" + definition("applyAutomaticLightSync") + ")", ctx);
+    assert.equal(await run({retryIcons:true}), false);
+    assert.equal(settings.get("token"), "v4:old"); assert.equal(settings.get("applied"), "before");
+    assert.equal(scheduled, 1); assert.equal(inventoryChecks, 1);
+    failed = false;
+    assert.equal(await run(), true); assert.equal(attempts, 2); assert.equal(inventoryChecks, 2);
+    assert.equal(settings.get("token"), "v4:new"); assert.equal(settings.get("applied"), "after");
+    assert.equal(await run(), false); assert.equal(attempts, 2);
 });

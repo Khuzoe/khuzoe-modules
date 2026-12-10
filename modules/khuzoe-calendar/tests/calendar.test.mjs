@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { clockSeconds, secondsClock, units, calendarConfig, eventsForDate } from "../scripts/calendar-math.mjs";
+import { MODULE_ID, clockSeconds, secondsClock, units, calendarConfig, eventsForDate, formatDate, formatTime } from "../scripts/calendar-math.mjs";
 import { createCalendarClass, NativeCalendarBridge } from "../scripts/native-calendar.mjs";
 import { CalendarController, POLL_MS, CLOCK_BATCH_MS } from "../scripts/controller.mjs";
 import { renderCalendar, renderEventEditor } from "../scripts/view.mjs";
@@ -116,7 +116,7 @@ function fixture() {
   const gm = { id: "gm", isGM: true, active: true };
   globalThis.game = { ready: true, user: gm, users: Object.assign(new Map([["gm", gm]]), { activeGM: gm }),
     modules: new Map(), socket: { emit: (...args) => hints.push(args) }, settings: { get: (_scope, key) => structuredClone(key === "realtime" ? realtime : key === "showClock" ? showClock : binding), set: async (_scope, key, value) => { if (key === "realtime") realtime = structuredClone(value); else { assert.equal(key, "binding"); binding = structuredClone(value); } return value; } },
-    time: { worldTime: 700, initializeCalendar() { this.calendar = new CONFIG.time.worldCalendarClass(CONFIG.time.worldCalendarConfig); },
+    time: { worldTime: 700, async sync() { return this; }, initializeCalendar() { this.calendar = new CONFIG.time.worldCalendarClass(CONFIG.time.worldCalendarConfig); },
       async set(value, options) { const old = this.worldTime; this.worldTime = typeof value === "number" ? value : this.calendar.componentsToTime(value); timeWrites.push({ value: this.worldTime, options }); controller?.onWorldTime(this.worldTime, this.worldTime - old, options); },
       async advance(delta, options) { return this.set(this.worldTime + (typeof delta === "number" ? delta : this.calendar.componentsToTime(delta)), options); } } };
   game.time.initializeCalendar();
@@ -662,4 +662,152 @@ test("calendar navigation only selects the displayed month and never changes wor
   assert.deepEqual(app.view.selected, initialClock.date);
   assert.equal(game.time.worldTime, 700);
   assert.equal(f.writes.length, 0);
+});
+
+test("a late native sync response cannot repaint an older time over a delivered GM advance", async () => {
+  const f = fixture();
+  let release, reads = 0, serverTime = game.time.worldTime;
+  const delayed = new Promise(resolve => { release = resolve; });
+  const nativeSync = game.time.sync = async function() {
+    const sample = serverTime;
+    if (++reads === 1) await delayed;
+    this.worldTime = sample;
+    return this;
+  };
+  await f.controller.link();
+  const repainted = [];
+  Hooks.callAll = (name, time) => { if (name === `${MODULE_ID}.clockSynchronized`) repainted.push(time); };
+  const pending = game.time.sync();
+  await game.time.advance(120);
+  serverTime = game.time.worldTime;
+  release(); await pending;
+  assert.equal(reads, 2);
+  assert.equal(game.time.worldTime, serverTime);
+  assert.deepEqual(repainted, []);
+  await f.controller.unlink();
+  assert.equal(game.time.sync, nativeSync);
+});
+
+test("the player's widget and SmallTime recover a missed midnight update from Foundry's native sync", async t => {
+  const gm = fixture();
+  gm.remote.calendar.definition.timeSystem.hoursPerDay = 24;
+  gm.remote.calendar.clock.time.hour = 23;
+  const before = 44_382_953_196;
+  game.time.worldTime = before;
+  await gm.controller.link();
+  const binding = gm.binding, yesterday = gm.controller.clock;
+  await game.time.advance(3665);
+  const after = game.time.worldTime, today = gm.controller.clock;
+  assert.notDeepEqual(today.date, yesterday.date);
+
+  // Start an independent player client with the saved world binding and no wiki account/API.
+  const player = fixture();
+  game.user = { id: "player", active: true, isGM: false };
+  await game.settings.set(MODULE_ID, "binding", structuredClone(binding));
+  player.showClock(true);
+  game.modules.delete("cripta-wiki-sync");
+  game.modules.set(MODULE_ID, {});
+  const getSetting = game.settings.get, bindingKey = `${MODULE_ID}.binding`;
+  let local = { id: "binding", value: structuredClone(binding) }, saved = structuredClone(local);
+  let holdBindingRead;
+  const storage = {
+    getSetting(key) { assert.equal(key, bindingKey); return local; },
+    set(id, record) { assert.equal(id, record.id); local = record; },
+    delete(id) { assert.equal(id, local.id); local = undefined; },
+    documentClass: { database: { async get(_type, { query }, user) {
+      assert.deepEqual(query, { key: bindingKey }); assert.equal(user, game.user);
+      const result = structuredClone(saved);
+      await holdBindingRead;
+      return result ? [result] : [];
+    } } }
+  };
+  game.settings.storage = new Map([["world", storage]]);
+  game.settings.settings = new Map([["cripta-wiki-sync.campaignId", {}]]);
+  game.settings.register = (namespace, key, config) => game.settings.settings.set(`${namespace}.${key}`, config);
+  game.settings.registerMenu = () => {};
+  game.keybindings = { register() {} };
+  game.settings.get = (namespace, key) => {
+    if (namespace === "cripta-wiki-sync" && key === "campaignId") return binding.campaignId;
+    if (namespace === MODULE_ID && key === "binding") return local?.value ?? { enabled: false };
+    if (namespace === "smalltime" && key === "date-format") return 7;
+    return getSetting(namespace, key);
+  };
+  t.mock.method(game.settings, "set", () => assert.fail("display recovery wrote a setting"));
+  const handlers = new Map();
+  const on = (name, fn) => handlers.set(name, [...(handlers.get(name) || []), fn]);
+  globalThis.Hooks = { on, once: on, callAll(name, ...args) { for (const fn of handlers.get(name) || []) fn(...args); } };
+  let serverTime = before;
+  game.socket = { connected: true, on, emit(event, reply) {
+    assert.equal(event, "time");
+    reply({ serverTime: Date.now(), worldTime: serverTime });
+  } };
+  for (const name of ["setTimeout", "clearTimeout", "setInterval", "clearInterval"]) {
+    t.mock.method(globalThis, name, player.timers[name].bind(player.timers));
+  }
+  globalThis.ui = { notifications: { error: message => assert.fail(message) } };
+  globalThis.foundry = { utils: { deepClone: structuredClone }, applications: { api: { ApplicationV2: class {}, HandlebarsApplicationMixin: Base => Base } } };
+  CONFIG.debug = {};
+  Object.assign(CONFIG.time, { earthCalendarClass: CoreCalendar, earthCalendarConfig: calendarConfig(def) });
+  const timeSource = await readFile(new URL("../../../../App/resources/app/client/helpers/time.mjs", import.meta.url), "utf8");
+  const gameTimeSource = timeSource.replace(/^import .*;\r?\n/gm, "");
+  const { default: GameTime } = await import("data:text/javascript;base64," + Buffer.from(gameTimeSource).toString("base64"));
+  game.time = new GameTime();
+  await game.time.sync();
+  game.i18n = { localize: value => value };
+
+  function element() {
+    const nodes = new Map();
+    return { style: {}, addEventListener() {}, setAttribute() {}, querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ width: 200, height: 80 }),
+      querySelector(selector) { if (!nodes.has(selector)) nodes.set(selector, element()); return nodes.get(selector); } };
+  }
+  const widget = element(), smallTime = element();
+  globalThis.document = { hidden: false, addEventListener: on, createElement: () => widget, body: { append() {} } };
+  globalThis.window = { innerWidth: 1000, innerHeight: 700, addEventListener() {}, removeEventListener() {} };
+  class SmallTimeApp {
+    rendered = true; element = smallTime;
+    static convertTimeIntegerToDisplay(minutes) { return { hours: Math.floor(minutes / 60), minutes: String(minutes % 60).padStart(2, "0") }; }
+  }
+  game.modules.set("smalltime", { active: true, myApp: new SmallTimeApp() });
+  await import("../scripts/main.mjs");
+  Hooks.callAll("init");
+  Hooks.callAll("ready");
+  await player.timers.advance(0);
+
+  const assertClocks = expected => {
+    const { date, time } = expected;
+    assert.deepEqual(game.modules.get(MODULE_ID).api.getClock(), expected);
+    assert.equal(widget.querySelector(".kc-hud-date").textContent, formatDate(binding.definition, date));
+    assert.equal(widget.querySelector(".kc-hud-time").textContent, formatTime(time));
+    assert.equal(smallTime.querySelector("#hourString").textContent, time.hour);
+    assert.equal(smallTime.querySelector("#minuteString").textContent, String(time.minute).padStart(2, "0"));
+    assert.equal(smallTime.querySelector("#secondString").textContent, String(time.second).padStart(2, "0"));
+    const month = binding.definition.months.find(m => m.id === date.monthId);
+    assert.equal(smallTime.querySelector("#dateDisplay").textContent, `${date.day} ${month.name}, ${date.year}`);
+  };
+  assertClocks(yesterday);
+  serverTime = after;
+  // Only the server knows the new time. No updateWorldTime or wiki notifications arrive.
+  assert.equal(await game.time.sync(), game.time);
+  assertClocks(today);
+  serverTime = before;
+  await handlers.get("visibilitychange")[0]();
+  assertClocks(yesterday);
+
+  // The GM also corrected the epoch while the player was disconnected.
+  serverTime = after;
+  saved.value.offset += 86400;
+  await handlers.get("connect")[0]();
+  assertClocks(secondsClock(binding.definition, after + saved.value.offset));
+
+  // The response to a reconnect must not overwrite a newer setting notification.
+  let release;
+  holdBindingRead = new Promise(resolve => { release = resolve; });
+  const reconnect = handlers.get("connect")[0]();
+  local.value.offset += 120;
+  game.settings.settings.get(bindingKey).onChange();
+  release(); await reconnect;
+  assertClocks(secondsClock(binding.definition, after + saved.value.offset + 120));
+  assert.equal(player.reads.length, 0);
+  assert.equal(player.writes.length, 0);
 });

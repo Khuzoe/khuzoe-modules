@@ -1,0 +1,14 @@
+{"KTS":{
+  "party":"Party","moveParty":"Move the party panel by dragging or using the arrow keys","minimize":"Minimize the party","expand":"Expand the party",
+  "buffs":"Buffs","buffsOf":"Buffs · {name}","onMap":"On map","temporary":"Temporary","passive":"Passive","noEffects":"No active effects.",
+  "hideIcon":"Hide the {name} icon on the map","showIcon":"Show the {name} icon on the map","resetIcon":"Restore the default {name} icon",
+  "removeEffect":"Remove the {name} effect","removeEffectTitle":"Remove effect","remove":"Remove","cancel":"Cancel",
+  "confirmEffect":"Remove “{name}” from {actor}?","confirmItemEffect":"Remove “{name}” from {actor}’s item “{item}”?",
+  "current":"HP","max":"Max","temp":"Temp","editNamed":"Edit hit points for {name}","close":"Close","apply":"Apply",
+  "maxMode":"Maximum HP change","effective":"Adjust the effective maximum","base":"Set a fixed base","auto":"Restore the automatic base",
+  "currentHint":"−8 deals damage, +8 heals, =20 sets current HP.","tempHint":"Enter the total temporary HP.","maxHint":"The adjustment uses the temporary maximum HP modifier.",
+  "permission":"You need permission to edit this character.","noHp":"This actor has no hit points.","integer":"Enter a valid whole number.",
+  "configureParty":"Configure party","partyHint":"Everyone can see these members’ HP in the party panel. Players can see HP bars on the map only for party members. To add an individual unlinked token, select its scene.",
+  "gmOnly":"Only the GM can configure the party.","rosterSource":"Member source","worldActors":"World actors","chosenMembers":"Current party","independentTokens":"Unlinked tokens by scene","findMember":"Search by name","saveParty":"Save party","memberCount":"Selected members: {count}","missingMember":"Unavailable member","noMatches":"No members in this list.",
+  "orderHint":"Everyone will see members in this order in the Party panel.","emptyParty":"The party is empty. Select a member from the list below.","chooseMembers":"Choose PCs and NPCs","moveUp":"Move {name} up","moveDown":"Move {name} down","removeMember":"Remove {name} from the party"
+}}

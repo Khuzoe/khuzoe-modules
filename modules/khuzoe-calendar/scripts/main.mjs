@@ -29,6 +29,7 @@ Hooks.on("userConnected", () => { if (game.ready) controller.onUsersChanged(); }
 Hooks.on("khuzoeWikiSync.authChanged", () => controller.onContextChanged());
 Hooks.on(`${MODULE_ID}.change`, () => { if (game.ready) updateViews(); });
 Hooks.on(`${MODULE_ID}.tick`, () => { if (game.ready) updateViews(true); });
+Hooks.on(`${MODULE_ID}.clockSynchronized`, () => { if (game.ready) updateViews(true); });
 for (const hook of ["pauseGame", "updateCombat", "deleteCombat", "createCombat"]) Hooks.on(hook, () => {
   if (game.ready) { controller.realtime.reset(); controller.emit(true); }
 });
@@ -42,7 +43,13 @@ Hooks.once("ready", () => {
     getClock: () => structuredClone(controller.clock), getDefinition: () => structuredClone(controller.definition),
     getClockStatus: () => ({ running: controller.realtime.requested, speed: controller.realtime.speed, status: controller.realtime.status }) });
   game.socket.on(`module.${MODULE_ID}`, message => controller.onRemoteChanged(message));
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) controller.scheduleHint(); });
+  const reportSyncError = error => console.warn(`${MODULE_ID} | Errore durante la sincronizzazione dell'orologio Foundry`, error);
+  game.socket.on("connect", () => controller.onReconnect().catch(reportSyncError));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    controller.scheduleHint();
+    return controller.syncWorldTime().catch(reportSyncError);
+  });
   // Let dependency ready hooks expose their service before the first request.
   setTimeout(async () => {
     try { await installSmallTimeAdapter(); }

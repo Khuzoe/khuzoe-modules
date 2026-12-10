@@ -1,5 +1,13 @@
 # Khuzoe Tokenizer
 
+## 1.3.1 — Copia immagine per i giocatori
+
+Chi si collega al tavolo via HTTP può usare **M → Copia** nei browser che supportano il comando di copia per le immagini. Se il browser richiede un gesto manuale, fai clic destro sul ritratto (oppure tienilo premuto su touch) e scegli **Copia immagine**.
+
+## 1.3.0 — Copia immagine
+
+Premi **M** con il cursore su un token e scegli **Copia** nella barra del titolo. Puoi incollare il ritratto o l’immagine del bottino come PNG alla risoluzione originale, con la trasparenza.
+
 ## 1.2.0 — Avatar opzionali delle varianti
 
 - In **Gestisci varianti** ogni variante offre **Associa avatar**, **Sostituisci** e **Usa avatar base**. Nell'editor Tokenizer il pulsante ritratto accanto a ciascuna variante apre la gestione. Le varianti esistenti usano il ritratto base fino a un'associazione esplicita.

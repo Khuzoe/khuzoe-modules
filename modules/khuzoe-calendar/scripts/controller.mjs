@@ -15,7 +15,13 @@ export class CalendarController {
     this.realtime = new RealtimeClock(this);
   }
   get client() { return game.modules.get("cripta-wiki-sync")?.api?.calendar; }
-  get context() { return this.client?.getContext() || {}; }
+  get context() {
+    if (this.client) return this.client.getContext();
+    // The world binding can be displayed before Wiki Sync exposes its account API.
+    const wiki = "cripta-wiki-sync";
+    return game.settings.settings?.has(`${wiki}.campaignId`)
+      ? { campaignId: String(game.settings.get(wiki, "campaignId") || "").trim() } : {};
+  }
   get binding() { return game.settings.get(MODULE_ID, "binding") || {}; }
   get linked() { return this.binding.enabled && this.binding.campaignId === this.context.campaignId; }
   get coordinatorId() {
@@ -67,7 +73,7 @@ export class CalendarController {
   }
   applyBinding() {
     const binding = this.binding;
-    if (binding.enabled && binding.campaignId === this.context.campaignId && this.context.localPullWrites) {
+    if (this.linked) {
       const blocking = compatibilityNotices(binding.definition).find(item => item.blocking);
       if (blocking) { this.error = blocking.text; this.bridge.restore(); }
       else this.bridge.install(binding);
@@ -75,6 +81,30 @@ export class CalendarController {
     this.emit();
   }
   async saveBinding(value) { await game.settings.set(MODULE_ID, "binding", value); this.applyBinding(); }
+  async syncWorldTime() {
+    if (this.linked && game.socket.connected) await game.time.sync();
+  }
+  async onReconnect() {
+    // Short reconnects in v14 keep the local collection, even if a setting update was missed.
+    const settings = game.settings.storage.get("world");
+    const key = `${MODULE_ID}.binding`;
+    const previous = settings.getSetting(key), previousValue = JSON.stringify(previous?.value);
+    const socketId = game.socket.id;
+    try {
+      const Setting = settings.documentClass;
+      const documents = await Setting.database.get(Setting, { query: { key } }, game.user);
+      const saved = documents.find(doc => !doc.user);
+      if (!game.socket.connected || game.socket.id !== socketId) return;
+      if (settings.getSetting(key) !== previous || JSON.stringify(previous?.value) !== previousValue) return;
+      if (previous?.id === saved?.id && previousValue === JSON.stringify(saved?.value)) return;
+      // Rehydrate only this client's cache. Setting.set/update would write back to the world.
+      if (previous && previous.id !== saved?.id) settings.delete(previous.id);
+      if (saved) settings.set(saved.id, saved);
+      this.applyBinding();
+    } finally {
+      if (game.socket.id === socketId) await this.syncWorldTime();
+    }
+  }
   ensureVisibleData() {
     if (this.context.campaignId && this.readingVisible && !this.data) return this.refresh({ flushClock: false, background: true });
     return Promise.resolve();
@@ -292,7 +322,8 @@ export class CalendarController {
       throw error;
     }
   }
-  onWorldTime(_time, _delta, options = {}) {
+  onWorldTime(time, _delta, options = {}) {
+    this.bridge.lastWorldTime = time;
     this.emit(true);
     if (!this.linked || !this.leader || options.khuzoeCalendarRemote) return;
     this.scheduleClock(Boolean(options.khuzoeCalendarImmediate));

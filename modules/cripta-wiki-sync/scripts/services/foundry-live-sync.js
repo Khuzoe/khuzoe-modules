@@ -255,6 +255,7 @@ function queueCollections(collections, actorIds, { reason = "live", consistencyR
 }
 
 async function runCollections(collections, actorIds, { reason = "live" } = {}) {
+    callbacks.queueSiteIcons?.(collections, actorIds, reason);
     const tasks = [];
     if (collections.has("managed-actors") && typeof callbacks.pullManagedActors === "function") {
         const commandOnly = String(reason || "").startsWith("managed-actor-command:")

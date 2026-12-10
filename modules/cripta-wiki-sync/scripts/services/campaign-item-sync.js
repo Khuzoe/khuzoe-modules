@@ -13,14 +13,14 @@ const CATEGORY_FOLDER_ID_FLAG = "campaignItemCategoryId";
 const CATEGORY_FOLDER_NAME_FLAG = "campaignItemCategoryName";
 const PUSH_DEBOUNCE_MS = 2_500;
 const INSTANCE_RUNTIME_PATHS = [
-    "system.quantity",
-    "system.equipped",
-    "system.attuned",
-    "system.uses.value",
-    "system.uses.spent",
-    "system.uses.max",
-    "system.prepared",
-    "system.container"
+    "quantity",
+    "equipped",
+    "attuned",
+    "uses.value",
+    "uses.spent",
+    "uses.max",
+    "prepared",
+    "container"
 ];
 
 export function isCampaignItemAttunementRequired(value) {
@@ -135,6 +135,7 @@ export async function reconcileCampaignItemsNow({ notify = false } = {}) {
         const nextItemsState = { ...(state.items || {}) };
         const snapshots = [];
         const unknownWorldItemIds = new Set();
+        const failedItemIds = [];
         let localChanges = 0;
         let importedWorldItems = false;
 
@@ -169,11 +170,18 @@ export async function reconcileCampaignItemsNow({ notify = false } = {}) {
             const projectSiteContent = Boolean(record?.sync?.pendingFoundry || repairMissingPresentation);
             if (projectSiteContent) {
                 const update = buildWorldItemUpdate(record, item, targetFolder);
-                if (hasMeaningfulUpdate(item, update)) {
-                    await item.update(update, { criptaCampaignItemSync: true });
-                    localChanges += 1;
+                try {
+                    if (hasMeaningfulUpdate(item, update)) {
+                        await item.update(prepareCampaignItemUpdate(item, update), { criptaCampaignItemSync: true });
+                        verifyCampaignItemType(item, update);
+                        localChanges += 1;
+                    }
+                    await propagateWorldItemToLinkedInstances(item);
+                } catch (error) {
+                    failedItemIds.push(id);
+                    console.warn(`${MODULE_ID} | Sincronizzazione oggetto da ritentare (${id}).`, error);
+                    continue;
                 }
-                await propagateWorldItemToLinkedInstances(item);
             } else if (folderChanged || categoryIdentityChanged) {
                 // Una migrazione o rinomina di categoria non deve mai proiettare
                 // sul documento contenuti eventualmente piu recenti in Foundry.
@@ -245,6 +253,7 @@ export async function reconcileCampaignItemsNow({ notify = false } = {}) {
         // Un oggetto appena scoperto viene prima salvato senza perdere il documento
         // Foundry e poi, in un secondo passaggio, collocato nella cartella canonica.
         if (importedWorldItems) reconcileRequested = true;
+        if (failedItemIds.length) throw new Error(`Oggetti di campagna da ritentare: ${failedItemIds.join(", ")}.`);
         if (notify) ui.notifications.info(`Catalogo oggetti sincronizzato${localChanges ? `: ${localChanges} modifiche applicate` : ""}.`);
         return Boolean(localChanges || snapshots.length);
     } finally {
@@ -421,8 +430,20 @@ function applyCampaignItemSnapshotResults(response, snapshots, nextItemsState) {
     return acceptedIds;
 }
 
-function hasMeaningfulLinkedInstanceUpdate(item, update) {
-    const source = item.toObject();
+function prepareCampaignItemUpdate(item, update) {
+    if (item.type === update.type) return update;
+    return { ...update, system: foundry.data.operators.ForcedReplacement.create(update.system) };
+}
+
+function verifyCampaignItemType(item, desired) {
+    // Foundry può risolvere la richiesta anche quando scarta un documento.
+    const subtype = desired.system?.type?.value;
+    if (item.type !== desired.type || (subtype && item.system?.type?.value !== subtype)) {
+        throw new Error(`Tipo ${[desired.type, subtype].filter(Boolean).join(" / ")} non applicato a ${item.uuid}.`);
+    }
+}
+
+function hasMeaningfulLinkedInstanceUpdate(item, source, update) {
     const costPath = "flags.khuzoe-merchant.cost";
     const currentCost = source.flags?.["khuzoe-merchant"]?.cost ?? null;
     const desiredCost = Object.prototype.hasOwnProperty.call(update, costPath) ? update[costPath] : currentCost;
@@ -465,13 +486,16 @@ async function propagateWorldItemToLinkedInstances(worldItem) {
     if (!id) return 0;
     const source = worldItem.toObject();
     const sourceRequiresAttunement = isCampaignItemAttunementRequired(source?.system?.attunement);
+    const runtimePaths = INSTANCE_RUNTIME_PATHS.filter(path =>
+        getProperty(source.system, path) !== undefined || worldItem.system?.schema?.getField?.(path));
     const changedActors = [];
+    let firstError;
     let changed = 0;
     for (const actor of Array.from(game.actors || [])) {
         const updates = [];
         for (const embedded of Array.from(actor.items || [])) {
             if (getCampaignItemId(embedded) !== id) continue;
-            const runtime = Object.fromEntries(INSTANCE_RUNTIME_PATHS.map((path) => [path, getProperty(embedded, path)]));
+            const embeddedSource = embedded.toObject();
             const update = {
                 _id: embedded.id,
                 name: source.name,
@@ -483,22 +507,38 @@ async function propagateWorldItemToLinkedInstances(worldItem) {
                 [`flags.${MODULE_ID}.campaignLibraryUuid`]: worldItem.uuid,
                 ...merchantCostUpdate(source.flags)
             };
-            for (const [path, value] of Object.entries(runtime)) {
-                if (path === "system.attuned" && !sourceRequiresAttunement) {
-                    setProperty(update, path, false);
-                } else if (value !== undefined) {
-                    setProperty(update, path, deepClone(value));
+            for (const path of runtimePaths) {
+                const value = getProperty(embeddedSource.system, path);
+                if (path === "attuned" && !sourceRequiresAttunement) {
+                    setProperty(update.system, path, false);
+                } else if (value !== undefined && !(path === "uses.max" && !value && source.system.uses?.max)) {
+                    setProperty(update.system, path, deepClone(value));
                 }
             }
-            if (hasMeaningfulLinkedInstanceUpdate(embedded, update)) updates.push(update);
+            for (const [activityId, activity] of Object.entries(update.system.activities || {})) {
+                const spent = embeddedSource.system?.activities?.[activityId]?.uses?.spent;
+                if (activity?.uses && Number.isFinite(spent)) activity.uses.spent = spent;
+            }
+            if (hasMeaningfulLinkedInstanceUpdate(embedded, embeddedSource, update)) {
+                updates.push(prepareCampaignItemUpdate(embedded, update));
+            }
         }
-        if (updates.length) {
-            await actor.updateEmbeddedDocuments("Item", updates, {
+        if (!updates.length) continue;
+        try {
+            const saved = await actor.updateEmbeddedDocuments("Item", updates, {
                 criptaCampaignItemSync: true,
                 criptaWikiSyncCommand: true
             });
-            changed += updates.length;
-            changedActors.push(actor);
+            const count = saved?.length ?? updates.length;
+            if (count) {
+                changed += count;
+                changedActors.push(actor);
+            }
+            for (const update of updates) {
+                verifyCampaignItemType(actor.items.get(update._id, { strict: true }), source);
+            }
+        } catch (error) {
+            firstError ??= error;
         }
     }
     if (changedActors.length && typeof callbacks.onLinkedActorsUpdated === "function") {
@@ -508,6 +548,7 @@ async function propagateWorldItemToLinkedInstances(worldItem) {
             console.warn(`${MODULE_ID} | Accodamento Actor collegati fallito.`, error);
         }
     }
+    if (firstError) throw firstError;
     return changed;
 }
 

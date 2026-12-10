@@ -1,4 +1,16 @@
 export const NPC_NATIVE_EDITOR_VERSION = 1;
+export const LEGENDARY_USE_PATH = "flags.cripta-wiki-sync.legendaryUse";
+export function nativeLegendaryUse(flags) {
+  const use = flags?.["cripta-wiki-sync"]?.legendaryUse;
+  return typeof use?.activityId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(use.activityId) && !protectedSegments.has(use.activityId)
+    && Number.isSafeInteger(use.cost) && use.cost > 0 ? {activityId:use.activityId,cost:use.cost} : null;
+}
+export function canUseAsLegendary(activity, system={}) {
+  const activation = activity?.activation?.override === false && system.activation?.type
+    ? system.activation.type : activity?.activation?.type;
+  return Boolean(activity?.type) && !["forward","cast"].includes(activity.type)
+    && !["legendary","mythic","longRest","shortRest","encounter","turnStart","turnEnd","special"].includes(activation);
+}
 const protectedSegments = new Set(["__proto__", "prototype", "constructor"]);
 const actorDerivedFields=['system.attributes.prof','system.attributes.ac.value','system.attributes.init.total','system.attributes.spell.dc','system.attributes.spell.attack'];
 const effectFields = new Set(["name", "img", "disabled", "transfer", "origin", "duration", "changes", "statuses", "flags", "description", "system", "tint", "showIcon"]);
@@ -27,6 +39,7 @@ export function nativeEditablePath(type, path, permissions = {}) {
   if (parts.some(part => ["_id", "_stats"].includes(part))) return false;
   if (!permissions.isAdmin && nativePrivatePath(path)) return false;
   if (parts[0] === "flags") {
+    if (type === "Item" && path === LEGENDARY_USE_PATH) return !permissions.activityReadOnly;
     if (parts.length < 2 || ["core", "cripta-wiki-sync"].includes(parts[1])) return false;
     if (parts[1] === "khuzoe-automations" && parts.length < 3) return false;
     return true;
@@ -70,7 +83,8 @@ export function nativeDiff(base, next, type, permissions = {}, prefix = "") {
     const a = base?.[key], b = next?.[key], objects = hasBase && hasNext && a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b);
     const literalKeys = objects && [...Object.keys(a), ...Object.keys(b)].some(name => name.includes("."));
     const newContainer = !hasBase && hasNext && b && typeof b === "object" && !Array.isArray(b) && ["flags", "flags.khuzoe-automations"].includes(path);
-    if ((objects && !literalKeys) || newContainer) result.push(...nativeDiff(a || {},b,type,permissions,path));
+    if (path === "flags.cripta-wiki-sync" && type === "Item") result.push(...nativeDiff(a || {}, b || {}, type, permissions, path));
+    else if (path !== LEGENDARY_USE_PATH && ((objects && !literalKeys) || newContainer)) result.push(...nativeDiff(a || {},b,type,permissions,path));
     else {
       const patch = { path, op: hasNext ? "set" : "delete", baseExists: hasBase, ...(hasBase ? {baseValue: clone(a)} : {}), ...(hasNext ? {value: clone(b)} : {}) };
       nativeValidatePatch(type,patch,permissions); result.push(patch);
@@ -118,6 +132,8 @@ export function nativeEntityData(source, type, permissions) {
   if (type === "ActiveEffect") for (const key of effectFields) { if (key !== "name" && key !== "flags" && Object.hasOwn(source,key)) result[key] = clone(source[key]); }
   else result.system = clone(source.system || {});
   result.flags = visibleFlags(source.flags, permissions);
+  const legendaryUse = type === "Item" && nativeLegendaryUse(source.flags);
+  if (legendaryUse) result.flags["cripta-wiki-sync"] = {legendaryUse};
   if (!permissions.isAdmin) {
     const strip = object => { if(!object||typeof object!=="object")return;for(const key of Object.keys(object)){if(key==="midiRollConfig")delete object[key];else strip(object[key]);} };strip(result);
   }
@@ -167,7 +183,19 @@ export function nativeValidateChanges(source, target, patches, permissions = {})
   if (target.type === "Item" && nativeActivitiesAmbiguous(source) && (!nativeEqual(source.system?.activities,next.system?.activities)
     || !nativeEqual(source.flags?.["khuzoe-automations"]?.npcRules,next.flags?.["khuzoe-automations"]?.npcRules)
     || !nativeEqual(source.flags?.["khuzoe-automations"]?.midiRollConfig,next.flags?.["khuzoe-automations"]?.midiRollConfig))) throw new Error("Questa capacità contiene attività con identificativi duplicati. Correggile in Foundry prima di cambiarne le meccaniche.");
-  const immutable = ["flags.core", "flags.cripta-wiki-sync"];
+  const immutable = ["flags.core"];
+  if (target.type === "Item") {
+    const otherFlags = item => Object.fromEntries(Object.entries(item.flags?.["cripta-wiki-sync"] || {}).filter(([key]) => key !== "legendaryUse"));
+    if (!nativeEqual(otherFlags(source), otherFlags(next))) throw new Error("La modifica include dati gestiti da Wiki Sync.");
+    const use = nativeGet(next, LEGENDARY_USE_PATH), previous = nativeGet(source, LEGENDARY_USE_PATH);
+    if (use !== undefined && (!nativeEqual(previous, use) || !nativeEqual(source.system?.activities, next.system?.activities))) {
+      if (!nativeEqual(use, nativeLegendaryUse(next.flags)) || !use || nativeActivitiesAmbiguous(next)
+          || !canUseAsLegendary(next.system?.activities?.[use.activityId], next.system)
+          || next.flags?.dnd5e?.riders?.activity?.includes(use.activityId)) {
+        throw new Error("Scegli un’attività ordinaria esistente e un costo leggendario intero maggiore di zero.");
+      }
+    }
+  } else immutable.push("flags.cripta-wiki-sync");
   if (target.type === "Actor") {
     immutable.push("system.source","system.advancement","system.sourceItem",...actorDerivedFields);
     if (permissions.sharedRuntime === false) {

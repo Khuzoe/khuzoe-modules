@@ -1,4 +1,5 @@
-import { canAcknowledgeRemotePull, canAuthenticateRemote, canPushToWorker, getSyncMode, SYNC_MODES, syncPolicyError } from "./sync-policy.js";
+import { canAcknowledgeRemotePull, canAuthenticateRemote, canPullFromWorker, canPushToWorker, getSyncMode, SYNC_MODES, syncPolicyError } from "./sync-policy.js";
+import { DISCORD_WORKER_URL } from "../constants.js";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const FOUNDRY_CONTRACT_HEADER = "X-Khuzoe-Sync-Contract";
@@ -34,6 +35,11 @@ export async function policyFetch(input, init = {}) {
     if (SAFE_METHODS.has(method)) return globalThis.fetch(input, requestInit);
 
     const path = requestPath(input);
+    // This batch endpoint reads R2 metadata and performs no remote writes.
+    if (method === "POST" && path === "/api/media/check" && canPullFromWorker()
+        && new URL(input?.url || input, globalThis.location?.href).origin === new URL(DISCORD_WORKER_URL).origin) {
+        return globalThis.fetch(input, requestInit);
+    }
     if (AUTHENTICATION_PATHS.has(path) && canAuthenticateRemote()) {
         return globalThis.fetch(input, requestInit);
     }

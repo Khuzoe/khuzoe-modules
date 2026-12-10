@@ -3,7 +3,7 @@ import { applyNpcNativeSheet } from "./npc-native-sheet.mjs";
 import { applyNpcNativeEditor } from "./npc-native-editor.mjs";
 import { validateNativeAbilityItem } from "./npc-native-ability.mjs";
 import { createVerifiedNpcAbility } from "./npc-native-ability-create.mjs";
-import { nativeValuePreserved } from "./npc-native-model.mjs";
+import { nativeLegendaryUse, nativeValuePreserved } from "./npc-native-model.mjs";
 import { DISCORD_WORKER_URL, MODULE_ID, SETTINGS } from "../constants.js";
 import { canPullFromWorker, canPushToWorker } from "./sync-policy.js";
 import { policyFetch } from "./worker-gateway.js";
@@ -156,6 +156,15 @@ export function registerManagedActorSync(options = {}) {
         queueManagedActorSync(actor, event).catch((error) => {
             console.warn(`${MODULE_ID} | Impossibile accodare Managed Actor.`, { actor: actor?.name, error });
         });
+    });
+
+    Hooks.on("preCreateActor", (actor, data) => {
+        if (actor.isToken || isTemporaryWikiActor(actor)) return;
+        // D&D5e may already have applied a type default to the pending Actor.
+        const actorLink = data.prototypeToken?.actorLink ?? true;
+        if (actor.prototypeToken.actorLink !== actorLink) {
+            actor.updateSource({ "prototypeToken.actorLink": actorLink });
+        }
     });
 
     Hooks.on("updateActor", (actor, changes = {}, options = {}, userId = "") => {
@@ -3987,6 +3996,7 @@ export async function syncManagedActorNow(actor, event = {}) {
     if (unchanged) {
         const localStateNeedsUpgrade = Number(previousState.schemaVersion || 0) < MANAGED_STATE_SCHEMA_VERSION
             || (isManagedMerchant(actor) && Number(previousState.merchantSchemaVersion || 0) < MANAGED_MERCHANT_SCHEMA_VERSION)
+            || needsManagedLegendaryExport(actor, previousState)
             || !previousState.runtimeHash;
         if (localStateNeedsUpgrade) {
             await game.settings.set(MODULE_ID, STATE_SETTING, {
@@ -3994,6 +4004,7 @@ export async function syncManagedActorNow(actor, event = {}) {
                 [actor.id]: {
                     ...previousState,
                     schemaVersion: MANAGED_STATE_SCHEMA_VERSION,
+                    ...(actor.type === "npc" ? { legendaryUseExported: true } : {}),
                     merchantSchemaVersion: isManagedMerchant(actor) ? MANAGED_MERCHANT_SCHEMA_VERSION : 0,
                     runtimeHash: hashValue(buildManagedActorRuntime(actor))
                 }
@@ -4008,6 +4019,7 @@ export async function syncManagedActorNow(actor, event = {}) {
     rememberManagedActorShared(actor, worldId, actorId, document, response);
     const nextState = {
         schemaVersion: MANAGED_STATE_SCHEMA_VERSION,
+        ...(actor.type === "npc" ? { legendaryUseExported: true } : {}),
 
         contentHash: document.contentHash,
         mediaHash: document.mediaHash,
@@ -4070,6 +4082,11 @@ function queueManagedNpcNativeBackfill() {
     }
 }
 
+function needsManagedLegendaryExport(actor, state) {
+    return actor.type === "npc" && !state?.legendaryUseExported
+        && Array.from(actor.items || []).some(item => nativeLegendaryUse(item.flags));
+}
+
 async function flushManagedNpcNativeBackfill() {
     nativeSnapshotBackfillTimer = null;
     if (nativeSnapshotBackfillBusy || !canRunManagedActorSync()) return;
@@ -4086,7 +4103,10 @@ async function flushManagedNpcNativeBackfill() {
             const actor = game.actors.get(id);
             if (actor && actor === job.actor && job.identity === currentIdentity()) {
                 await syncManagedNpcNativeSnapshotNow(actor);
-                if (hasNpcAnimation(actor)) await queueManagedActorSync(actor, {reason:"activity-animation-backfill", checkAnimations:true});
+                const animations = hasNpcAnimation(actor);
+                if (animations || needsManagedLegendaryExport(actor, getWorldObjectSetting(STATE_SETTING)[id])) {
+                    await queueManagedActorSync(actor, {reason:animations ? "activity-animation-backfill" : "legendary-use-backfill", checkAnimations:animations});
+                }
             }
         };
         const task = managedActorFlushChain.then(run, run);
@@ -4120,6 +4140,7 @@ async function syncManagedNpcNativeSnapshotNow(actor) {
             nativeEditor: 1,
             activityAnimations: 1,
             nativeSheetEditor: 1,
+            legendaryUse: 1,
             nativeAbilityCreate: 1,
             nativeAbilityEdit: 1,
             npcRulesHealingTypes: Number(game.modules?.get("khuzoe-automations")?.api?.npcRules?.healingTypes || 0),
@@ -5278,6 +5299,7 @@ function buildManagedActorEntry(item, iconStates = {}) {
             save: system.save,
             activities: system.activities,
             effectiveRolls: buildManagedEntryEffectiveRolls(item, system),
+            legendaryUse: nativeLegendaryUse(flags) || undefined,
             type: system.type,
             identifier: system.identifier,
             requirements: system.requirements,

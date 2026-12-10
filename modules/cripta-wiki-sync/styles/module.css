@@ -1351,3 +1351,28 @@
   letter-spacing: 0.035em;
   text-transform: uppercase;
 }
+
+.cripta-legendary-shortcut + .cripta-legendary-shortcut,
+.item + .cripta-legendary-shortcut {
+  border-top: 1px dotted var(--color-border-light-tertiary, currentColor);
+}
+
+.cripta-legendary-shortcut button {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  width: 100%;
+  min-height: 2.5rem;
+  padding: .2rem .5rem;
+  text-align: start;
+  color: inherit;
+}
+
+.cripta-legendary-shortcut img {
+  width: 2rem;
+  height: 2rem;
+  object-fit: cover;
+}
+
+.cripta-legendary-shortcut .name-stacked { flex: 1; }
+.cripta-legendary-shortcut button > i { opacity: .7; }

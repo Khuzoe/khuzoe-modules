@@ -2101,6 +2101,9 @@ import {
     injectTokenVariantHud(app, html);
   });
 
+  Hooks.on("renderImagePopout", addAvatarPreviewCopyButton);
+  Hooks.on("closeImagePopout", releaseAvatarCopyUrl);
+
   function registerSettings() {
     game.settings.register(MODULE_ID, "webpQuality", {
       name: `${MODULE_ID}.settings.webpQuality.name`,
@@ -2387,6 +2390,108 @@ import {
       activeAvatarPreview._ktzAvatarIdentity = previewIdentity;
     }
     return true;
+  }
+
+  function addAvatarPreviewCopyButton(app, html) {
+    if (!app._ktzAvatarSource || app.isVideo) return;
+    const root = applicationRoot(html, app);
+    const title = root?.querySelector(".window-header .window-title");
+    if (!title || root.querySelector(".ktz-copy-image")) return;
+
+    const button = root.ownerDocument.createElement("button");
+    button.type = "button";
+    button.className = "header-control ktz-copy-image";
+    button.textContent = game.i18n.localize(`${MODULE_ID}.buttons.copyImage`);
+    button.addEventListener("click", () => copyAvatarPreviewImage(
+      button, root.querySelector("figure img"), app._ktzAvatarSource, root.querySelector(".ktz-copy-source")?.contentDocument
+    ));
+    title.after(button);
+
+    // Foundry cancels contextmenu at the document. Keep the browser's Copy Image action on this preview.
+    root.addEventListener("contextmenu", event => {
+      if (event.target.matches?.("figure img")) event.stopPropagation();
+    });
+    if (!hasImageClipboard(root.ownerDocument.defaultView) && root.ownerDocument.execCommand) {
+      prepareAvatarCopyDocument(app, root, button);
+    }
+  }
+
+  function hasImageClipboard(view) {
+    return typeof view?.navigator.clipboard?.write === "function" && typeof view.ClipboardItem === "function";
+  }
+
+  function releaseAvatarCopyUrl(app) {
+    if (!app._ktzAvatarCopyUrl) return;
+    URL.revokeObjectURL(app._ktzAvatarCopyUrl);
+    delete app._ktzAvatarCopyUrl;
+  }
+
+  async function prepareAvatarCopyDocument(app, root, button) {
+    button.disabled = true;
+    try {
+      const png = await avatarPreviewPng(root.querySelector("figure img"), app._ktzAvatarSource);
+      if (!button.isConnected) return;
+
+      // The browser's native Copy command can copy pixels from a standalone image document.
+      const frame = root.ownerDocument.createElement("iframe");
+      frame.className = "ktz-copy-source";
+      frame.tabIndex = -1;
+      frame.setAttribute("aria-hidden", "true");
+      frame.setAttribute("sandbox", "allow-same-origin");
+      frame.onload = frame.onerror = () => { button.disabled = false; };
+      releaseAvatarCopyUrl(app);
+      app._ktzAvatarCopyUrl = URL.createObjectURL(png);
+      frame.src = app._ktzAvatarCopyUrl;
+      root.append(frame);
+    } catch (error) {
+      button.disabled = false;
+      console.debug(`${MODULE_ID} | Native image copy unavailable`, error);
+    }
+  }
+
+  async function copyAvatarPreviewImage(button, image, source, imageDocument) {
+    const view = button.ownerDocument.defaultView;
+    try {
+      if (hasImageClipboard(view)) {
+        button.disabled = true;
+        // Start the clipboard write during the click, even if encoding finishes later.
+        const item = new view.ClipboardItem({ "image/png": avatarPreviewPng(image, source) });
+        await view.navigator.clipboard.write([item]);
+      } else if (!copyFromPngDocument(imageDocument, button)) {
+        ui.notifications.info(game.i18n.localize(`${MODULE_ID}.notifications.copyImageManually`));
+        return;
+      }
+      ui.notifications.info(game.i18n.localize(`${MODULE_ID}.notifications.imageCopied`));
+    } catch (error) {
+      console.warn(`${MODULE_ID} | Could not copy the preview image`, error);
+      ui.notifications.warn(game.i18n.localize(`${MODULE_ID}.notifications.copyImageManually`));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function copyFromPngDocument(doc, button) {
+    if (doc?.contentType !== "image/png" || !doc.images[0]?.naturalWidth) return false;
+    try {
+      doc.defaultView.focus();
+      // A read-only image offers Copy alone. Some browsers report both commands enabled on permission alone.
+      return doc.queryCommandEnabled?.("copy") && !doc.queryCommandEnabled("cut") && doc.execCommand("copy");
+    } finally {
+      button.focus({ preventScroll: true });
+    }
+  }
+
+  async function avatarPreviewPng(image, source) {
+    if (image?.complete && image.naturalWidth) {
+      try {
+        return await canvasToBlob(imageToCanvas(image), "image/png");
+      } catch (error) {
+        // Foundry displays remote images without CORS. Retry with a CORS-enabled image.
+        if (error.name !== "SecurityError") throw error;
+      }
+    }
+    const readableImage = await loadImage(image?.currentSrc || source);
+    return canvasToBlob(imageToCanvas(readableImage), "image/png");
   }
 
   function openTokenizer(actor) {
@@ -3622,14 +3727,18 @@ import {
   }
 
   function canvasToWebpBlob(canvas, quality) {
+    return canvasToBlob(canvas, "image/webp", quality);
+  }
+
+  function canvasToBlob(canvas, type, quality) {
     return new Promise((resolve, reject) => {
       canvas.toBlob((blob) => {
         if (!blob) {
-          reject(new Error("The browser could not encode this image as WebP."));
+          reject(new Error(`The browser could not encode this image as ${type}.`));
           return;
         }
         resolve(blob);
-      }, "image/webp", quality);
+      }, type, quality);
     });
   }
 

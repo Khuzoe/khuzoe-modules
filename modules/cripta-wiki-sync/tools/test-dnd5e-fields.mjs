@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import * as fields from "../scripts/services/dnd5e-fields.js";
 import { isTemporaryWikiActor } from "../scripts/services/actor-sync-eligibility.mjs";
+import { nativeLegendaryUse } from "../scripts/services/npc-native-model.mjs";
 
 const MODULE_ID = "cripta-wiki-sync";
 const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -37,7 +38,7 @@ function actor(items = [], senses) {
         system: { attributes: senses ? { senses } : {} } };
 }
 function context(service = "managed-actor-sync") {
-    const ctx = vm.createContext({ ...fields, isTemporaryWikiActor, MODULE_ID, Map, Set, console,
+    const ctx = vm.createContext({ ...fields, nativeLegendaryUse, isTemporaryWikiActor, MODULE_ID, Map, Set, console,
         foundry: { utils: { deepClone: copy, getProperty, setProperty } },
         game: { actors: new Collection(), settings: { get: () => ({}) } },
         normalizeActiveEffectSourceV14: value => copy(value) });
@@ -104,6 +105,24 @@ test("prepared state is runtime, while casting method remains a structural diffe
         copy(ctx.managedActorLinkCanonicalItemRuntimeState({ prepared: 1 })));
     assert.equal(ctx.managedActorLinkCanonicalItemRuntimeState({ prepared: 2 }).prepared, 2);
 });
+test("the managed entry exports the same activity and legendary cost after a Foundry edit", () => {
+    const ctx = context(), activityId = "BiteActivity0001";
+    const doc = item(0, "innate", { activities: { [activityId]: { _id: activityId, type: "attack", activation: { type: "action" } } } });
+    const flag = doc.flags[MODULE_ID];
+    const owner = actor([doc]);
+    assert.equal(ctx.needsManagedLegendaryExport(owner, {}), false);
+    flag.legendaryUse = { activityId, cost: 2, unrelated: "private" };
+    assert.equal(ctx.needsManagedLegendaryExport(owner, {revision: 4}), true);
+    assert.equal(ctx.needsManagedLegendaryExport(owner, {legendaryUseExported: true}), false);
+    const entry = ctx.buildManagedActorEntry(doc);
+    assert.deepEqual(copy(entry.definition.legendaryUse), { activityId, cost: 2 });
+    assert.equal(entry.definition.activities[activityId].activation.type, "action");
+    flag.legendaryUse.cost = 1;
+    assert.equal(ctx.buildManagedActorEntry(doc).definition.legendaryUse.cost, 1);
+    delete flag.legendaryUse;
+    assert.equal(ctx.buildManagedActorEntry(doc).definition.legendaryUse, undefined);
+});
+
 test("managed website export preserves its existing boolean and mode contract", () => {
     const ctx = context();
     for (const prepared of [0, 1, 2]) {

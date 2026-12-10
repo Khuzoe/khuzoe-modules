@@ -1,7 +1,9 @@
 {
   "repository": "Khuzoe/khuzoe-modules",
   "pagesUrl": "https://khuzoe.github.io/khuzoe-modules",
-  "applications": ["khuzoe-assets-manager"],
+  "applications": [
+    "khuzoe-assets-manager"
+  ],
   "modules": [
     "khuzoe-address-sender",
     "khuzoe-auras",
@@ -15,6 +17,7 @@
     "khuzoe-tokenizer",
     "khuzoe-tiles-creator",
     "khuzoe-webp-autoconverter",
-    "cripta-wiki-sync"
+    "cripta-wiki-sync",
+    "khuzoe-token-stats"
   ]
 }

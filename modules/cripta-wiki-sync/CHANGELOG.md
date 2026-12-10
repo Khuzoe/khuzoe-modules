@@ -1,3 +1,33 @@
+# Khuzoe Wiki Sync 0.11.39 — 7 dicembre 2026
+
+- Le armi del catalogo con un focus possono lanciare gli incantesimi del portatore con i bonus indicati nella proprietà. Il lancio usa slot, cariche e concentrazione dell’incantesimo scelto.
+
+# Khuzoe Wiki Sync 0.11.38 — 7 dicembre 2026
+
+- Le copie degli oggetti negli inventari conservano le cariche già spese per ogni attività quando il catalogo aggiorna la scheda. Un oggetto che riceve il suo primo limite di utilizzi lo eredita anche nelle copie collegate.
+
+# Khuzoe Wiki Sync 0.11.37 — 5 dicembre 2026
+
+- La wiki mostra l’attività e il costo dell’uso leggendario. Le modifiche dall’editor PNG o da una proposta AI aggiornano la stessa capacità in Foundry.
+
+# Khuzoe Wiki Sync 0.11.36 — 5 dicembre 2026
+
+- Dal menu di un’abilità del PNG, «Configura uso leggendario» permette di scegliere l’attività esistente e il suo costo. La scheda la mostra anche tra le azioni leggendarie. Entrambi gli usi condividono tiro, danni, effetti e cariche dell’abilità.
+
+# Khuzoe Wiki Sync 0.11.35 — 5 dicembre 2026
+
+- I nuovi Actor creati in Foundry hanno «Link Actor Data» attivo sul token prototipo. Duplicazioni, importazioni e creazioni dalla wiki rispettano il valore indicato nei dati di origine.
+
+# Khuzoe Wiki Sync 0.11.34 — 5 dicembre 2026
+
+- Cambiare tipo a un oggetto dal catalogo aggiorna lo stesso documento Foundry e le copie collegate negli inventari. Quantità, contenitore e altri valori propri della copia si conservano quando il nuovo tipo li supporta.
+- La sincronizzazione controlla il tipo e il sottotipo applicati prima di confermare la revisione alla wiki. Gli oggetti rifiutati restano in attesa del prossimo tentativo.
+
+# Khuzoe Wiki Sync 0.11.33 — 4 dicembre 2026
+
+- Con un GM connesso, Foundry confronta l’ETag delle icone di oggetti e abilità con quello del sito. Le sostituzioni con lo stesso nome aggiornano anche le schede già aperte.
+- Se il download o il salvataggio fallisce, la scheda conserva l’ultima icona disponibile. Il primo nuovo tentativo parte dopo cinque secondi. I successivi sono distanziati fino a cinque minuti.
+
 # Khuzoe Wiki Sync 0.11.20 — 3 novembre 2026
 
 - Il messaggio ordinario «Assorbimento check» usa il livello debug anziché warning. I controlli e l'applicazione dell'assorbimento restano invariati; gli avvisi relativi a errori o dati insufficienti continuano a essere visibili. Ricaricare il client per caricare la modifica.

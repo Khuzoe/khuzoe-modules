@@ -295,6 +295,85 @@ test("shared crop renderer applies cover, zoom and framing to the exported portr
   assert.deepEqual(draws[0].slice(1), [-65, -22.5, 250, 125]);
 });
 
+test("the preview starts the clipboard write on click and encodes the displayed image at full size", async () => {
+  const { sandbox, notices, copyAvatarPreviewImage } = runtime("khuzoe-tokenizer.js", ["copyAvatarPreviewImage"]);
+  const image = { complete: true, naturalWidth: 480, naturalHeight: 640, width: 120, height: 160 };
+  let finishEncoding, writtenItem;
+  const canvas = {
+    getContext: () => ({ drawImage: (...args) => assert.deepEqual(args, [image, 0, 0, 480, 640]) }),
+    toBlob(callback, type) {
+      assert.equal(type, "image/png");
+      finishEncoding = callback;
+    }
+  };
+  sandbox.document = { createElement: () => canvas };
+  const view = {
+    ClipboardItem: class { constructor(data) { this.data = data; } },
+    navigator: { clipboard: { async write([item]) { writtenItem = item; await item.data["image/png"]; } } }
+  };
+  const button = { ownerDocument: { defaultView: view } };
+  const pending = copyAvatarPreviewImage(button, image, "fallback.webp");
+  assert.deepEqual(Object.keys(writtenItem.data), ["image/png"]);
+  assert.deepEqual([canvas.width, canvas.height], [480, 640]);
+  assert.equal(button.disabled, true);
+  assert.equal(notices.length, 0);
+
+  const blob = new Blob(["pixels"], { type: "image/png" });
+  finishEncoding(blob);
+  await pending;
+  assert.equal(await writtenItem.data["image/png"], blob);
+  assert.equal(button.disabled, false);
+  assert.deepEqual(notices, [["info", moduleId + ".notifications.imageCopied"]]);
+});
+
+test("an HTTP client copies the prepared PNG during the click without the async clipboard API", async () => {
+  const { notices, copyAvatarPreviewImage } = runtime("khuzoe-tokenizer.js", ["copyAvatarPreviewImage"]);
+  let documentFocused = false;
+  const button = { ownerDocument: { defaultView: { navigator: {} } }, focus() { documentFocused = false; } };
+  const commands = [];
+  const imageDocument = {
+    contentType: "image/png", images: [{ naturalWidth: 480 }],
+    defaultView: { focus() { documentFocused = true; } },
+    queryCommandEnabled: command => documentFocused && command === "copy",
+    execCommand(command) { commands.push(command); return true; }
+  };
+  await copyAvatarPreviewImage(button, null, "preview.webp", imageDocument);
+  assert.deepEqual(commands, ["copy"]);
+  assert.deepEqual(notices, [["info", moduleId + ".notifications.imageCopied"]]);
+  assert.equal(button.disabled, false);
+  assert.equal(documentFocused, false);
+
+  for (const doc of [
+    { ...imageDocument, contentType: "text/html" },
+    { ...imageDocument, images: [] },
+    { ...imageDocument, queryCommandEnabled: () => true },
+    { ...imageDocument, execCommand: () => false }
+  ]) {
+    await copyAvatarPreviewImage(button, null, "preview.webp", doc);
+    assert.deepEqual(notices.at(-1), ["info", moduleId + ".notifications.copyImageManually"]);
+  }
+  assert.deepEqual(commands, ["copy"]);
+});
+
+test("an unavailable or denied clipboard offers the browser image menu", async () => {
+  const { sandbox, notices, copyAvatarPreviewImage } = runtime("khuzoe-tokenizer.js", ["copyAvatarPreviewImage"]);
+  const view = { navigator: {} };
+  const button = { ownerDocument: { defaultView: view } };
+  await copyAvatarPreviewImage(button, null, "preview.webp");
+  assert.deepEqual(notices, [["info", moduleId + ".notifications.copyImageManually"]]);
+
+  sandbox.console = { warn() {} };
+  sandbox.document = { createElement: () => ({
+    getContext: () => ({ drawImage() {} }),
+    toBlob: callback => callback(new Blob(["pixels"], { type: "image/png" }))
+  }) };
+  view.ClipboardItem = class {};
+  view.navigator.clipboard = { async write() { throw new Error("Permission denied"); } };
+  await copyAvatarPreviewImage(button, { complete: true, naturalWidth: 1, naturalHeight: 1 }, "preview.webp");
+  assert.equal(button.disabled, false);
+  assert.deepEqual(notices.at(-1), ["warn", moduleId + ".notifications.copyImageManually"]);
+});
+
 test("variant portraits follow individual linked tokens, not the shared Actor", async () => {
   const r = variantRuntime(), actor = actorFixture();
   const variants = [r.createTokenVariant({ id: "one", src: "one.webp", avatarSrc: "one-portrait.webp" }), r.createTokenVariant({ id: "two", src: "two.webp", avatarSrc: "two-portrait.webp" }), r.createTokenVariant({ id: "legacy", src: "legacy.webp" })];

@@ -1,4 +1,10 @@
-# Khuzoe Calendar · 0.3.1
+# Khuzoe Calendar · 0.3.2
+
+## Correzioni 0.3.2
+
+Con il calendario collegato, il widget e SmallTime aggiornano giorno e ora anche quando Foundry recupera dal server un avanzamento perso dal client. Tornando alla scheda di gioco viene riletta l’ora del mondo. Dopo una breve disconnessione viene recuperata anche un’eventuale correzione della data fatta dal GM. Per vedere l’orologio condiviso basta entrare nel mondo, anche senza un account wiki.
+
+Dopo l’aggiornamento, il GM e i giocatori devono ricaricare una volta la pagina di Foundry.
 
 ## Correzioni 0.3.1
 

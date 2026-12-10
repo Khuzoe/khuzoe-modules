@@ -9,7 +9,7 @@ const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), "u
 
 test("manifest targets Foundry V14 and loads one ES module entry", () => {
   const manifest = JSON.parse(read("module.json"));
-  assert.equal(manifest.version, "1.2.0");
+  assert.equal(manifest.version, "1.3.1");
   assert.equal(manifest.compatibility.minimum, "14");
   assert.equal(manifest.compatibility.verified, "14.367");
   assert.deepEqual(manifest.esmodules, ["scripts/main.js"]);

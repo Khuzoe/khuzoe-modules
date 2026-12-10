@@ -1,0 +1,14 @@
+{"KTS":{
+  "party":"Gruppo","moveParty":"Sposta il gruppo trascinando o con le frecce","minimize":"Minimizza il gruppo","expand":"Espandi il gruppo",
+  "buffs":"Buff","buffsOf":"Buff di {name}","onMap":"In mappa","temporary":"Temporaneo","passive":"Passivo","noEffects":"Nessun effetto attivo.",
+  "hideIcon":"Nascondi l’icona di {name} sulla mappa","showIcon":"Mostra l’icona di {name} sulla mappa","resetIcon":"Ripristina l’icona predefinita di {name}",
+  "removeEffect":"Rimuovi l’effetto {name}","removeEffectTitle":"Rimuovi effetto","remove":"Rimuovi","cancel":"Annulla",
+  "confirmEffect":"Vuoi rimuovere «{name}» da {actor}?","confirmItemEffect":"Vuoi rimuovere «{name}» dall’oggetto «{item}» di {actor}?",
+  "current":"PF","max":"Max","temp":"Temp","editNamed":"Modifica i PF di {name}","close":"Chiudi","apply":"Applica",
+  "maxMode":"Modifica del massimo","effective":"Rettifica del massimo effettivo","base":"Imposta la base fissa","auto":"Ripristina la base automatica",
+  "currentHint":"−8 applica danni, +8 cura, =20 imposta i PF attuali.","tempHint":"Inserisci il totale dei PF temporanei.","maxHint":"La rettifica usa il modificatore temporaneo del massimo.",
+  "permission":"Servono i permessi di modifica per questo personaggio.","noHp":"Questo attore non dispone di punti ferita.","integer":"Inserisci un numero intero valido.",
+  "configureParty":"Configura gruppo","partyHint":"Tutti vedono i PF di questi membri nel pannello Gruppo. Sulla mappa i giocatori vedono le barre PF solo per i membri del gruppo. Per aggiungere una pedina indipendente, scegli la sua scena.",
+  "gmOnly":"Solo il GM può configurare il gruppo.","rosterSource":"Origine dei membri","worldActors":"Schede del mondo","chosenMembers":"Gruppo attuale","independentTokens":"Pedine indipendenti per scena","findMember":"Cerca per nome","saveParty":"Salva gruppo","memberCount":"Membri scelti: {count}","missingMember":"Membro non disponibile","noMatches":"Nessun membro in questo elenco.",
+  "orderHint":"Tutti vedranno i membri in quest’ordine nel pannello Gruppo.","emptyParty":"Il gruppo è vuoto. Seleziona un membro nell’elenco qui sotto.","chooseMembers":"Scegli PG e PNG","moveUp":"Sposta {name} su","moveDown":"Sposta {name} giù","removeMember":"Rimuovi {name} dal gruppo"
+}}
