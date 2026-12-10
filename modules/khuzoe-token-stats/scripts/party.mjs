@@ -1,4 +1,4 @@
-import {ID, cachePartyMembers, hitPoints, partyRoster as roster, tr} from "./stats.mjs";
+import {ID, cachePartyMembers, hitPoints, onMap, partyMemberUuid, partyRoster as roster, tr} from "./stats.mjs";
 
 const eligible=actor=>actor?.type==="character" || actor?.type==="npc";
 const sameHP=(a,b)=>a.current===b.current && a.max===b.max && a.temp===b.temp;
@@ -22,12 +22,29 @@ function publicVitals(uuid,{actor,token}) {
   return {uuid,name:token?.name ?? actor.name,img,...hp};
 }
 
+let savedVitals;
+function memberVitals(uuid, ref) {
+  if (ref.actor?.testUserPermission(game.user,"OBSERVER")) {
+    const live=publicVitals(uuid,ref);
+    if (live) return live;
+  }
+  savedVitals ??= new Map(game.settings.get(ID,"partyVitals").map(row=>[row.uuid,row]));
+  const share=savedVitals.get(uuid);
+  return share ? sharedVitals(share) : publicVitals(uuid,ref);
+}
+
+export function mapVitals(token) {
+  if (!onMap(token)) return null;
+  const doc=token.document, merchant=doc.flags?.["khuzoe-merchant"];
+  if (merchant?.groundLoot || merchant?.container || token.actor?.flags?.["khuzoe-merchant"]?.groundLootProxy===true) return null;
+  if (game.user.isGM) return hitPoints(token.actor);
+  const uuid=partyMemberUuid(token);
+  return uuid ? memberVitals(uuid,{actor:token.actor,token:doc}) : null;
+}
+
 export function partyMembers() {
-  const saved=new Map(game.settings.get(ID,"partyVitals").map(row=>[row.uuid,row]));
   return roster().flatMap(uuid=>{
-    const ref=source(uuid), share=saved.get(uuid);
-    const canRead=ref.actor?.testUserPermission(game.user,"OBSERVER");
-    const row=(canRead && publicVitals(uuid,ref)) || (share && sharedVitals(share)) || publicVitals(uuid,ref);
+    const ref=source(uuid), row=memberVitals(uuid,ref);
     if (!row) return [];
     return [{...row,actor:ref.actor,editable:!!ref.actor?.canUserModify(game.user,"update")}];
   });
@@ -101,7 +118,9 @@ export function registerParty(refresh, refreshRoster) {
       cachePartyMembers(members);refreshRoster();queuePartySnapshot();
     }
   });
-  game.settings.register(ID,"partyVitals",{scope:"world",config:false,type:Array,default:[],onChange:refresh});
+  game.settings.register(ID,"partyVitals",{scope:"world",config:false,type:Array,default:[],onChange:()=>{
+    savedVitals=undefined;refresh();
+  }});
   game.settings.registerMenu(ID,"configureParty",{
     name:"KTS.party",label:"KTS.configureParty",hint:"KTS.partyHint",icon:"fa-solid fa-users",
     type:PartyConfig,restricted:true

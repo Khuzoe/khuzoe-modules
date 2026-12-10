@@ -27,10 +27,6 @@ export function onMap(token) {
     && (!token.detectionFilter || game.user.isGM) && token.document.parent === canvas.scene;
 }
 
-export function canRead(token) {
-  return game.user.isGM || token.actor?.testUserPermission(game.user, "OBSERVER");
-}
-
 export function canEdit(token) {
   return onMap(token) && !!token.actor?.canUserModify(game.user, "update");
 }
@@ -44,11 +40,13 @@ export function cachePartyMembers(uuids = partyRoster()) {
   mapMembers = new Set(uuids);
 }
 
-export function mayShowTokenHP(token) {
-  if (game.user.isGM) return true;
+export function partyMemberUuid(token) {
   if (!mapMembers) cachePartyMembers();
   const doc = token.document;
-  return mapMembers.has(doc.uuid) || (doc.actorLink && mapMembers.has(token.actor?.uuid));
+  if (mapMembers.has(doc.uuid)) return doc.uuid;
+  if (!doc.actorLink) return null;
+  const actorUuid = doc.actorId ? `Actor.${doc.actorId}` : token.actor?.uuid;
+  return mapMembers.has(actorUuid) ? actorUuid : null;
 }
 
 export function healthBarIds(doc, {includeHPFields = false} = {}) {
@@ -56,18 +54,6 @@ export function healthBarIds(doc, {includeHPFields = false} = {}) {
     const attribute = doc[id]?.attribute;
     return hpAttribute(attribute) || (includeHPFields && /^(?:system\.)?attributes\.hp\./.test(attribute));
   });
-}
-
-export function barAccess(token) {
-  if (!onMap(token) || !mayShowTokenHP(token)) return null;
-  const doc = token.document;
-  // Merchant gives map objects an NPC actor so they can be placed as tokens.
-  const merchant = doc.flags?.["khuzoe-merchant"];
-  if (merchant?.groundLoot || merchant?.container || token.actor?.flags?.["khuzoe-merchant"]?.groundLootProxy === true) return null;
-  const ids = healthBarIds(doc);
-  if (token.isOwner || game.user.isGM) return {exact: true, ids};
-  if (!ids.length || !token._canViewMode(doc.displayBars)) return null;
-  return {exact: !!canRead(token), ids};
 }
 
 function entry(raw, signed) {

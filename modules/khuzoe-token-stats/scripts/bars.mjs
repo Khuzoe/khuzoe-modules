@@ -1,6 +1,7 @@
 import {BarLayer} from "./bar-layer.mjs";
 import {iconCorners} from "./effects.mjs";
-import {barAccess, clamp, healthBarIds, healthPaint, hitPoints, mayShowTokenHP} from "./stats.mjs";
+import {mapVitals} from "./party.mjs";
+import {clamp, healthBarIds, healthPaint, partyMemberUuid} from "./stats.mjs";
 
 const states = new Map(), nativeBars = new Map(), dirty = new Set();
 let frame = 0, wholeScene = false, foreground;
@@ -85,7 +86,7 @@ function paintLabel(ctx, width, height, hp, opacity) {
   return opacity>=.75;
 }
 
-function paintBar(ctx, width, height, reference, hp, exact) {
+function paintBar(ctx, width, height, reference, hp) {
   const {color,life,shield}=healthPaint(hp);
   const rim=Math.min(.95,height*.12,width*.12);
   const radius=Math.min(width,height)/2;
@@ -107,7 +108,7 @@ function paintBar(ctx, width, height, reference, hp, exact) {
     sheen.addColorStop(1,"rgba(0,0,0,.12)");ctx.fillStyle=sheen;ctx.fillRect(0,0,width,height);
   }
   const opacity=clamp((reference-68)/10,0,1);
-  const numberPainted=exact && opacity>0 && paintLabel(ctx,width,height,hp,opacity);
+  const numberPainted=opacity>0 && paintLabel(ctx,width,height,hp,opacity);
   ctx.restore();
   return numberPainted;
 }
@@ -154,7 +155,7 @@ export function removeBar(token,restoreIcons=true) {
 }
 
 function hideNonPartyHP(token) {
-  if (mayShowTokenHP(token)) return false;
+  if (game.user.isGM || partyMemberUuid(token)) return false;
   setHiddenBars(token,healthBarIds(token.document,{includeHPFields:true}));
   removeOverlay(token);
   return true;
@@ -162,12 +163,12 @@ function hideNonPartyHP(token) {
 
 function draw(token) {
   if (hideNonPartyHP(token)) return;
-  const hp=hitPoints(token.actor), access=hp && barAccess(token);
-  if (!access || !token.mesh?.texture?.valid) { removeBar(token); return; }
+  const hp=mapVitals(token);
+  if (!hp || !token.mesh?.texture?.valid) { removeBar(token); return; }
   const width=token.w, zoom=canvas.stage.scale.x;
   if (!(zoom>0 && width>0 && token.h>0)) { removeBar(token); return; }
   const state=states.get(token) ?? create(token);
-  setHiddenBars(token,access.ids);
+  setHiddenBars(token,healthBarIds(token.document));
   const screenW=width*zoom, reference=Math.min(width,token.h,canvas.dimensions.size)*zoom;
   const height=barHeight(reference,token.h*zoom), worldH=height/zoom;
   const sprite=state.sprite;
@@ -175,14 +176,14 @@ function draw(token) {
   sprite.position.set(0,token.h-worldH);
   const density=Math.min(Math.max(window.devicePixelRatio || 1,2),3,1024/screenW);
   const bw=Math.max(1,Math.ceil(screenW*density)), bh=Math.max(1,Math.ceil(height*density));
-  const key=[bw,bh,screenW.toFixed(2),height.toFixed(2),reference.toFixed(2),hp.current,hp.max,hp.temp,access.exact].join("/");
+  const key=[bw,bh,screenW.toFixed(2),height.toFixed(2),reference.toFixed(2),hp.current,hp.max,hp.temp].join("/");
   if (key!==state.key) {
     const surface=state.surface;
     if (surface.width!==bw) surface.width=bw;
     if (surface.height!==bh) surface.height=bh;
     const ctx=surface.getContext("2d");
     ctx.setTransform(bw/screenW,0,0,bh/height,0,0); ctx.clearRect(0,0,screenW,height);
-    state.numberPainted=paintBar(ctx,screenW,height,reference,hp,access.exact);
+    state.numberPainted=paintBar(ctx,screenW,height,reference,hp);
     state.key=key;
   }
   sprite.width=width; sprite.height=worldH;
@@ -227,7 +228,8 @@ export function readoutAt(event) {
     const pad=Math.min(sprite.y,Math.max(0,minTarget-sprite.height));
     if (x>=0 && x<sprite.width && y>=-pad && y<sprite.height) hit=state;
   }
-  if (!hit || !barAccess(hit.token)?.exact) return null;
-  const hp=hitPoints(hit.token.actor);
-  return hp && (!hit.numberPainted || hp.temp) ? {name:hit.token.name,...hp} : null;
+  if (!hit) return null;
+  const hp=mapVitals(hit.token);
+  if (!hp || (hit.numberPainted && !hp.temp)) return null;
+  return {name:hit.token.name,current:hp.current,max:hp.max,temp:hp.temp};
 }

@@ -48,7 +48,7 @@ function start() {
 
 Hooks.once("init",()=>{
   game.settings.register(ID,"party",{scope:"client",config:false,type:Object,default:{}});
-  if (supported()) registerParty(refreshPanels,refreshRoster);
+  if (supported()) registerParty(refreshScene,refreshRoster);
 });
 Hooks.once("setup",()=>{if(supported())installIconRendering();});
 Hooks.once("ready",()=>{start();if (supported()) queuePartySnapshot();});
