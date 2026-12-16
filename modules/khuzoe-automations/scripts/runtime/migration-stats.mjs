@@ -1,8 +1,8 @@
 import {canonical,digest} from "./migration.mjs";
 import {scope,values} from "./provider.mjs";
 import {requireGM} from "./migration-world.mjs";
-// No actor names, biographies, effects text, custom commands or flags in
-// browser storage. Save only comparison hashes and a few numeric totals.
+// Keep the exact v2 field layout and hashes. The optional local archive
+// contains only the report's allowlisted mechanical values.
 const finite=v=>typeof v==="number"&&Number.isFinite(v)?v:null;
 // DAE booleans and numeric Khuzoe switches represent the same modifier.
 const switches=v=>typeof v==="boolean"?Number(v):Array.isArray(v)?v.map(switches):
@@ -65,7 +65,7 @@ export function saveSnapshot(data){
  if(data.actors.some(row=>row.error))throw Error("Riferimento non salvato. Controlla le schede non leggibili.");
  localStorage.setItem(storageKey(),JSON.stringify(data));
 }
-export async function snapshot(actors=values(game.actors),signal){
+export async function snapshot(actors=values(game.actors),signal,describe){
  requireGM();
  if(!globalThis.crypto?.subtle)throw Error("Confronto disponibile su localhost o HTTPS.");
  const rows=[];
@@ -75,7 +75,9 @@ export async function snapshot(actors=values(game.actors),signal){
    try{
      const fields=Object.entries(groups(a));
      const refs=await Promise.all(fields.map(async ([group,value])=>[group,value!==null&&typeof value==="object"?await digest(value):value]));
-     rows.push({id:a.id??a._id,fields:Object.fromEntries(refs)});
+     const row={id:a.id??a._id,fields:Object.fromEntries(refs)};
+     if(describe)row.details=describe(Object.fromEntries(fields));
+     rows.push(row);
    }catch{rows.push({id:a.id??a._id,error:true});}
    if(rows.length%20===0)await new Promise(r=>setTimeout(r,0));
  }

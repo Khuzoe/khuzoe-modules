@@ -1,4 +1,3 @@
-import {snapshot,saveSnapshot,previous,compare} from "./migration-stats.mjs";
 import {categories} from "./compatibility.mjs";
 import {oldModules,setModelResolver} from "./compat-cast.mjs";
 import {decisionKey,findItem,keptDecisions,migrationSummary,requireGM,scanWorld,stamp,trackImports} from "./migration-world.mjs";
@@ -188,35 +187,8 @@ function panel(resolve,signal){
    actions();
  }
  async function stats(){
-   const baseline=previous(),now=await snapshot(undefined,signal);
-   if(signal.aborted)return;
-   const bad=now.actors.filter(a=>a.error).length;
-   const content=create("div");
-   content.append(create("p",now.actors.length+" schede di PG e NPC · "+bad+" con dati non leggibili."));
-   if(baseline){
-     const rows=compare(baseline,now);
-     const main=rows.filter(x=>!x.temporary);
-     content.append(create("p","Confronto con "+new Date(baseline.at).toLocaleString("it-IT")),
-       create("strong",new Set(main.map(x=>x.id)).size+" schede con differenze da controllare · "+(rows.length-main.length)+" variazioni di stato o risorse."));
-     const list=create("div");
-     list.style.cssText="max-height:34vh;overflow:auto;overflow-wrap:anywhere";
-     for(const temp of [false,true]){
-       const group=rows.filter(r=>r.temporary===temp);if(!group.length)continue;
-       list.append(create("h4",temp?"PF attuali, effetti e risorse spese":"Schede e statistiche"));
-       for(const diff of group){
-         const row=create("div");
-         row.append(create("b",game.actors.get(diff.id)?.name??"Scheda "+diff.id),create("span"," · "+diff.group+(diff.detail?" · "+diff.detail:"")));
-         list.append(row);
-       }
-     }
-     if(rows.length)content.append(list);
-     content.append(create("p","Anche un effetto temporaneo può modificare i valori calcolati. Controlla la scheda prima di attribuire una variazione alla migrazione."));
-   }else content.append(create("p","Salva il riferimento prima di cambiare moduli. Riapri questo controllo dopo la ricarica sullo stesso browser e con lo stesso GM."));
-   content.append(create("small","Il riferimento resta in questo browser. Contiene ID delle schede, alcuni valori numerici e impronte di confronto. Non modifica il mondo."));
-   if(bad){feedback="Controlla le schede non leggibili. Riferimento invariato.";}
-   const ok=await foundry.applications.api.DialogV2.confirm({window:{title:"Khuzoe · Integrità delle schede"},content,
-     yes:{label:bad?"Chiudi":baseline?"Sostituisci riferimento":"Salva riferimento"},no:{label:"Esci senza salvare"},defaultYes:false,rejectClose:false});
-   if(ok&&!bad&&!signal.aborted){saveSnapshot(now);feedback="Riferimento locale salvato per "+now.actors.length+" schede.";}
+   const {inspectStats}=await import("./migration-report.mjs");
+   if(!signal.aborted)feedback=await inspectStats(signal,history());
  }
  async function apply(){
    const chosen=[...selected],log=view==="log";
