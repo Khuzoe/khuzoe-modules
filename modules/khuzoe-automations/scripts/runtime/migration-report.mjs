@@ -17,14 +17,6 @@ function filter(title,options){
  for(const [id,label]of Object.entries(options))el.add(new Option(label,id));
  return el;
 }
-function download(text,tag){
- requireGM();
- const link=node("a"),file=new Blob(["\uFEFF",text],{type:"text/plain;charset=utf-8"});
- const url=URL.createObjectURL(file);
- link.download="khuzoe-integrita-"+tag+"-"+new Date().toISOString().slice(0,19).replaceAll(":","-")+".txt";
- link.href=url;document.body.append(link);link.click();link.remove();
- setTimeout(()=>URL.revokeObjectURL(url),5000);
-}
 function details(card,rows){
  const box=node("details",null,"kma-card"),summary=node("summary");
  const title=node("span");
@@ -83,13 +75,54 @@ export function reportPanel(report,signal){
  const file=node("input");file.type="file";file.accept=".txt,text/plain";file.hidden=true;
  const complete=button("Completa TXT da copia");
  complete.title="Solo su una copia isolata con le regole precedenti. Seleziona il TXT ottenuto dopo il collegamento.";
- options.append(complete,file);root.append(options);
+ const copy=button("Copia TXT","kma-copy");
+ copy.hidden=true;
+ options.append(copy,complete,file);root.append(options);
  const feedback=node("small",before?"Il TXT contiene tutte le differenze, le versioni dei moduli e i dati tecnici di gioco. Rimane sul tuo computer.":
   "Il riferimento dettagliato resta in questo browser. L’operazione non modifica le schede.","kma-status");
  feedback.setAttribute("role","status");root.append(feedback);
+ const initial=feedback.textContent;
+ let prepared;
+ function resetText(){
+  prepared=undefined;copy.hidden=true;
+  root.querySelector(".kma-manual")?.remove();
+  feedback.textContent=initial;
+ }
+ names.onchange=resetText;
+ function download(text,tag,description){
+  requireGM();
+  prepared=text;copy.hidden=false;
+  copy.textContent=tag==="completo"?"Copia TXT completo":"Copia TXT";
+  const filename="khuzoe-integrita-"+tag+"-"+new Date().toISOString().slice(0,19).replaceAll(":","-")+".txt";
+  // Game._onClickHyperlink opens document links in a new window, including
+  // blob URLs. Foundry's own exporter dispatches on a detached anchor.
+  try{
+   foundry.utils.saveDataToFile("\uFEFF"+text,"text/plain;charset=utf-8",filename);
+   feedback.textContent=description+" Se il file non compare, usa «"+copy.textContent+"».";
+  }catch{
+   feedback.textContent="Salvataggio non disponibile. Usa «"+copy.textContent+"» e incolla il testo in un file .txt.";
+  }
+ }
+ copy.onclick=async()=>{
+  if(!prepared||signal.aborted||!game.user?.isGM)return;
+  const text=prepared;
+  try{
+   await navigator.clipboard.writeText(text);
+   if(text!==prepared||!root.isConnected)return;
+   root.querySelector(".kma-manual")?.remove();
+   feedback.textContent="Testo copiato. Incollalo in Blocco note e salvalo come file .txt. Riferimento invariato.";
+  }catch{
+   if(text!==prepared||!root.isConnected||!game.user?.isGM)return;
+   const area=root.querySelector(".kma-manual")??node("textarea",null,"kma-manual");
+   area.readOnly=true;area.setAttribute("aria-label","Testo del report da copiare");
+   area.spellcheck=false;area.value=text;feedback.after(area);area.focus();area.select();
+   feedback.textContent="Testo selezionato. Premi Ctrl+C o ⌘C, poi incollalo in un file .txt.";
+  }
+ };
  let busy=false;
  const run=async fn=>{
   if(busy||signal.aborted)return;
+  resetText();
   busy=true;save.disabled=complete.disabled=names.disabled=true;
   feedback.textContent="Preparazione TXT…";
   try{await fn();}catch(e){feedback.textContent=e.message||"Esportazione non riuscita.";}
@@ -98,8 +131,7 @@ export function reportPanel(report,signal){
  save.onclick=()=>run(async()=>{
   const text=await exportText(report,names.checked,signal);
   if(!root.isConnected)return;
-  download(text,"confronto");
-  feedback.textContent="Download richiesto. Riferimento invariato. Puoi uscire senza salvare.";
+  download(text,"confronto","Salvataggio richiesto. Riferimento invariato.");
  });
  complete.onclick=()=>file.click();
  file.onchange=()=>{
@@ -108,8 +140,7 @@ export function reportPanel(report,signal){
    if(selected.size>64*1024*1024)throw Error("Il TXT supera 64 MB.");
    const extra=await supplement(await selected.text(),now,signal);
    if(!root.isConnected)return;
-   download(extra.text,"completo");
-   feedback.textContent="TXT completo · "+extra.verified+" gruppi verificati, "+extra.missing+" non verificati. Il testo originale è incluso.";
+   download(extra.text,"completo","TXT completo · "+extra.verified+" gruppi verificati, "+extra.missing+" non verificati.");
   });
  };
  if(!cards.length){

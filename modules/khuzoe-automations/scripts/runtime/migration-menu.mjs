@@ -45,10 +45,8 @@ function panel(resolve,signal){
  intro.append(head,summary);
  const refresh=button("Rianalizza",()=>run(()=>scan()),"km-outline");
  const share=button("Esporta riepilogo",()=>{
-   const blob=new Blob([JSON.stringify(migrationSummary(rows),null,2)],{type:"application/json"});
-   const url=URL.createObjectURL(blob),a=create("a");
-   a.download="khuzoe-migrazione.json";a.href=url;a.click();
-   setTimeout(()=>URL.revokeObjectURL(url),5000);
+   requireGM();
+   foundry.utils.saveDataToFile(JSON.stringify(migrationSummary(rows),null,2),"application/json","khuzoe-migrazione.json");
  },"km-outline","Scarica i conteggi del mondo senza nomi, UUID o codice");
  const integrity=button("Controlla statistiche",()=>run(stats),"km-outline","Salva un riferimento locale o confronta le schede con il controllo precedente");
  title.append(intro,integrity,share,refresh);
