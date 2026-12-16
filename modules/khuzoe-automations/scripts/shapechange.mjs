@@ -1,3 +1,7 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {engineEdition} from "./editions.mjs";
+import {listen as onCombat} from "./runtime/combat-provider.mjs";
+import {toolkit,cancelChoice} from "./runtime/provider.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {setDocumentFlagSafely} from "./cat-compat.mjs";
 import {snapshotItemUses, returnedItemUses} from "./transformation-resources.mjs";
@@ -21,7 +25,7 @@ const owns = (actor, user) => Boolean(user?.isGM || actor?.testUserPermission?.(
 const fail = message => { throw new Error(message); };
 const report = error => {
   console.error("Khuzoe Automations | Shapechange", error);
-  ui.notifications.error(`Shapechange: ${error.message}`);
+  khuzoeLog.error(`Shapechange: ${error.message}`);
 };
 
 export const SHAPECHANGE_AUTOMATION = {
@@ -55,10 +59,12 @@ const Base = appApi?.HandlebarsApplicationMixin?.(appApi.ApplicationV2) ?? class
 export class ShapechangePicker extends Base {
   #forms;
   #target;
+  #label;
   #resolve;
-  constructor({forms, target, resolve}, options = {}) {
+  constructor({forms, target, resolve,label="Shapechange"}, options = {}) {
     super(options);
     this.#forms = forms;
+    this.#label=label;
     this.#target = target;
     this.#resolve = resolve;
   }
@@ -69,7 +75,7 @@ export class ShapechangePicker extends Base {
     actions: {choose: ShapechangePicker.submit, cancel: function () { return this.close(); }}
   };
   static PARTS = {main: {template: `modules/${MODULE}/templates/shapechange-picker.hbs`}};
-  get title() { return "Shapechange — Scegli la forma"; }
+  get title() { return this.#label+" · Scegli la forma"; }
   async _prepareContext(options) {
     return {...await super._prepareContext(options), forms: this.#forms, target: this.#target};
   }
@@ -89,7 +95,7 @@ export class ShapechangePicker extends Base {
   static async submit(event) {
     event?.preventDefault();
     const selected = new FormData(this.form).get("formUuid");
-    if (!this.#forms.some(form => form.uuid === selected)) return ui.notifications.warn("Scegli una forma.");
+    if (!this.#forms.some(form => form.uuid === selected)) return khuzoeLog.warn("Scegli una forma.");
     this.#resolve?.(selected);
     this.#resolve = null;
     await this.close();
@@ -119,7 +125,7 @@ export async function prepareShapechange({workflow}) {
     const sourceUuid = await new Promise((resolve, reject) => {
       new ShapechangePicker({forms, target: target.name, resolve}).render({force: true}).catch(reject);
     });
-    if (!sourceUuid) return true; // CAT aborts before spending the spell slot.
+    if (!sourceUuid) return cancelChoice(workflow);
     pending.set(workflow, {sourceUuid, targetUuid: target.uuid,
       casterTokenUuid: tokenDocument(workflow.token)?.uuid, itemUuid: workflow.item.uuid,
       operation: foundry.utils.randomID(24)});
@@ -134,7 +140,41 @@ export async function finishShapechange({workflow}) {
   catch (error) { report(error); }
 }
 
-export function shapechangeSettings() {
+const formSpells=new Set(["polymorph","truepolymorph","animalshapes","masspolymorph"]);
+const normal=s=>String(s??"").toLowerCase().replace(/[^a-z0-9]/g,"");
+export async function resolveForms(input,choose){
+  const w=input.instance;
+  const group=w.activity?.type==="save"?w.failedSaves:w.targets;
+  const candidates=values(group).map(tokenDocument).filter(t=>t?.actor);
+  const targets=Array.from(new Map(candidates.map(t=>[t.uuid,t])).values());
+  const errors=[];
+  if(!targets.length)return {errors};
+  const forms=visibleShapes().filter(f=>!targets.every(t=>t.actor.uuid===f.uuid));
+  if(!forms.length)throw Error("Non ci sono forme visibili.");
+  const sourceUuid=await (choose?.(forms)??new Promise((resolve,reject)=>{
+    new ShapechangePicker({forms,target:targets.map(t=>t.name).join(", "),resolve,label:input.item.name})
+      .render({force:true}).catch(reject);
+  }));
+  if(!sourceUuid||input.cancelled())return {errors};
+  if(!forms.some(f=>f.uuid===sourceUuid))throw Error("Forma non disponibile.");
+  const caster=tokenDocument(w.token);
+  // A synthetic caster changes its actor UUID on transformation. Transform
+  // that token last so the remaining operations can still resolve the source.
+  targets.sort((a,b)=>Number(a.uuid===caster.uuid)-Number(b.uuid===caster.uuid));
+  for(const target of targets){
+    if(input.cancelled())break;
+    try{
+      await request("transform",{itemUuid:input.item.uuid,casterTokenUuid:caster.uuid,
+       targetUuid:target.uuid,sourceUuid,operation:foundry.utils.randomID(24)});
+    }catch(error){errors.push(error);}
+  }
+  return {errors};
+}
+export function shapechangeSettings(polymorph=false,mental=false) {
+  if(polymorph)return new dnd5e.dataModels.settings.TransformationSetting({
+    effects:new Set(["origin","otherOrigin","spell"]),keep:new Set(mental?["bio","mental"]:["bio"]),merge:new Set(),
+    other:new Set(),spellLists:new Set(),minimumAC:"",tempFormula:"",transformTokens:false
+  });
   return new dnd5e.dataModels.settings.TransformationSetting({
     effects: new Set(["origin", "otherOrigin", "spell", "feat", "class", "background"]),
     keep: new Set(["bio", "class", "feats", "mental", "spells", "languages", "gearProf"]),
@@ -150,15 +190,17 @@ export async function validateShapechange(data, userId) {
   const [item, target, casterToken, source] = await Promise.all([
     fromUuid(data.itemUuid), fromUuid(data.targetUuid), fromUuid(data.casterTokenUuid), fromUuid(data.sourceUuid)
   ]);
-  if (item?.type !== "spell" || item.system.identifier !== "shapechange" || !owns(item.actor, user)) fail("Incantesimo o permessi del lanciatore non validi.");
+  const polymorph=formSpells.has(normal(item?.system?.identifier))&&engineEdition(item)==="2014";
+  if (item?.type !== "spell" || (!polymorph&&item.system.identifier !== "shapechange") || !owns(item.actor, user)) fail("Incantesimo o permessi del lanciatore non validi.");
   if (target?.documentName !== "Token" || casterToken?.documentName !== "Token"
     || !target.actor || !casterToken.actor || casterToken.actor.uuid !== item.actor.uuid
     || target.parent?.id !== casterToken.parent?.id) fail("Lanciatore e destinatario devono essere nella stessa scena.");
+  if(polymorph&&!owns(target.actor,user))fail("Serve il GM per trasformare una pedina non di proprietà.");
   if (!user.isGM && target.hidden) fail("Il destinatario non è visibile.");
   if (game.actors.get(source?.id) !== source || !canChooseShape(source, user)) fail("La forma scelta non è più disponibile o visibile al lanciatore.");
   if (source.uuid === target.actor.uuid) fail("Scegli una forma diversa da quella attuale.");
   if (!data.operation || typeof data.operation !== "string" || data.operation.length > 64) fail("Richiesta non valida.");
-  return {item, target, source, user};
+  return {item, target, source, user, polymorph};
 }
 
 function resourceSnapshot(actor) {
@@ -182,7 +224,7 @@ function transformationAppearance(actor, token, sourceName) {
 }
 
 async function concentrationFor(item) {
-  return await globalThis.cat?.utils?.effectUtils?.getConcentrationEffect?.(item.actor, item) ?? null;
+  return await toolkit()?.utils?.effectUtils?.getConcentrationEffect?.(item.actor, item) ?? null;
 }
 
 export async function transformShapechange(data, userId) {
@@ -194,16 +236,19 @@ export async function transformShapechange(data, userId) {
     const duplicate = values(game.actors).find(actor => stateOf(actor)?.operation === data.operation
       && stateOf(actor)?.userId === userId);
     if (duplicate) return duplicate.uuid;
-    const {item, target, source} = await validateShapechange(data, userId);
+    const {item, target, source, polymorph} = await validateShapechange(data, userId);
     if (target.actor.isPolymorphed || stateOf(target.actor)) fail("La creatura è già trasformata.");
     const concentration = await concentrationFor(item);
-    if (!concentration || concentration.disabled || concentration.duration?.expired) fail("La concentrazione di Shapechange non è attiva. Controlla la gestione della concentrazione del sistema e di Midi-QOL.");
+    if (!concentration || concentration.disabled || concentration.duration?.expired) fail("La concentrazione della trasformazione non è attiva. Controlla la gestione della concentrazione del sistema e di Midi-QOL.");
     const original = target.actor;
-    const state = {operation: data.operation, userId, targetUuid: target.uuid, itemUuid: item.uuid,
+    const mode=normal(item.system.identifier);
+    const mass=mode==="masspolymorph",animal=mode==="animalshapes";
+    const seconds=animal?86400:3600;
+    const state = {polymorph,mass,originalHP:mass?original.system.attributes.hp.value:null,operation: data.operation, userId, targetUuid: target.uuid, itemUuid: item.uuid,
       originalActorUuid: original.uuid, casterActorUuid: item.actor.uuid,
       concentrationUuid: concentration.uuid, concentrationId: concentration.id,
       self: original.uuid === item.actor.uuid, original: snapshotToken(target),
-      resources: resourceSnapshot(original), expiresAt: Number(game.time.worldTime) + 3600};
+      resources: polymorph?{items:{},spells:{}}:resourceSnapshot(original), expiresAt: Number(game.time.worldTime) + seconds};
     let transformed;
     try {
       // A detached, in-memory host forces the native world-Actor path. The native
@@ -220,10 +265,19 @@ export async function transformShapechange(data, userId) {
         created.flags["cripta-wiki-sync"] ??= {};
         created.flags["cripta-wiki-sync"].excludeFromSync = true;
         if (created.flags["khuzoe-tokenizer"]) delete created.flags["khuzoe-tokenizer"].syncEvent;
-        created.system.attributes.hp.value = source.system.attributes.hp.max;
-        created.system.attributes.hp.temp = 0;
+        if(mass){
+          const hp=original.system.attributes.hp;
+          Object.assign(created.system.attributes.hp,{value:hp.value,max:hp.max,tempmax:hp.tempmax??0,temp:source.system.attributes.hp.max});
+        }else{
+          created.system.attributes.hp.value = source.system.attributes.hp.max;
+          created.system.attributes.hp.temp = 0;
+        }
+        if(polymorph&&state.self&&!values(created.effects).some(e=>(e._id??e.id)===concentration.id)){
+          const data=concentration.toObject?.();
+          if(data)(created.effects??=[]).push(data);
+        }
       });
-      try { await host.transformInto(source, shapechangeSettings(), {renderSheet: false, khuzoeShapechange: data.operation}); }
+      try { await host.transformInto(source, shapechangeSettings(polymorph,animal), {renderSheet: false, khuzoeShapechange: data.operation}); }
       finally { Hooks.off("dnd5e.transformActorV2", hook); }
       transformed = values(game.actors).find(actor => stateOf(actor)?.operation === data.operation);
       if (!transformed) fail("Impossibile creare la nuova forma.");
@@ -232,13 +286,13 @@ export async function transformShapechange(data, userId) {
       if (state.self) {
         const copied = transformed.effects.get(state.concentrationId);
         const copiedItem = transformed.items.get(item.id);
-        if (!copied || !copiedItem) fail("Impossibile conservare l'incantesimo nella nuova forma.");
-        await copied.update({origin: copiedItem.uuid});
+        if (!copied || (!copiedItem&&!polymorph)) fail("Impossibile conservare l'incantesimo nella nuova forma.");
+        if(copiedItem)await copied.update({origin: copiedItem.uuid});
       }
       await transformed.createEmbeddedDocuments("ActiveEffect", [{
-        name: "Shapechange — Forma attiva", img: item.img, origin: item.uuid,
+        name: item.name+" · Forma attiva", img: item.img, origin: item.uuid,
         type: "base", showIcon: 1,
-        duration: {value: 3600, units: "seconds", expiry: "updateWorldTime", expired: false},
+        duration: {value: seconds, units: "seconds", expiry: "updateWorldTime", expired: false},
         start: {time: game.time.worldTime},
         system: {changes: []}, flags: {[MODULE]: {shapechangeController: true}}
       }]);
@@ -280,6 +334,13 @@ export function resourceReturnUpdates(original, transformed, state) {
   const retained = Object.keys(state.resources.items).map(id => transformed.items.get(id)).filter(Boolean);
   const items = returnedItemUses(original, state.resources.items, snapshotItemUses(retained));
   if (items.length) updates.items = items;
+  if(state.mass){
+    const hp=original.system.attributes.hp;
+    const delta=Number(transformed.system.attributes.hp.value)-state.originalHP;
+    updates["system.attributes.hp.value"]=Math.max(0,Math.min(hp.effectiveMax??hp.max,Number(hp.value)+delta));
+    updates["system.attributes.hp.temp"]=0;
+    return updates;
+  }
   const overflow = Number(transformed.system.attributes.hp.value) <= 0
     ? Math.max(0, Number(state.pendingOverflow?.amount ?? 0)) : 0;
   if (overflow) {
@@ -342,8 +403,10 @@ export async function revertShapechange(actorUuid, userId) {
         khuzoeShapechange: true, ...(state.self ? {dnd5e: {concentrationCheck: false}} : {})
       });
     }
-    await removeEffect(state.concentrationUuid);
-    if (state.self) {
+    const sharing=state.polymorph&&values(game.actors).some(other=>other!==actor&&
+       stateOf(other)?.concentrationUuid===state.concentrationUuid&&tokensFor(other).length);
+    if(!sharing)await removeEffect(state.concentrationUuid);
+    if (state.self&&!sharing) {
       await removeEffect(`${token.actor.uuid}.ActiveEffect.${state.concentrationId}`);
     }
     await token.unsetFlag(MODULE, TOKEN_FLAG);
@@ -385,7 +448,7 @@ async function checkLifetimes() {
     if (token?.actorId !== actor.id) continue;
     const concentration = await fromUuid(state.concentrationUuid);
     if (!concentration || concentration.disabled || concentration.duration?.expired || Number(game.time.worldTime) >= state.expiresAt
-      || Number(actor.system.attributes.hp.value) <= 0) await endOnGm(actor);
+      || Number(actor.system.attributes.hp.value) <= 0 || state.mass&&Number(actor.system.attributes.hp.temp)<=0) await endOnGm(actor);
   }
 }
 
@@ -434,19 +497,20 @@ Hooks.on("updateActiveEffect", (effect, changes) => {
   if (changes.disabled === true || foundry.utils.getProperty(changes, "duration.expired") === true) concentrationEnded(effect);
 });
 Hooks.on("updateActor", (actor, changes) => {
-  if (stateOf(actor) && foundry.utils.hasProperty(changes, "system.attributes.hp.value")
+  if (stateOf(actor)?.mass&&foundry.utils.hasProperty(changes,"system.attributes.hp.temp")&&Number(actor.system.attributes.hp.temp)<=0)void endOnGm(actor);
+  else if (stateOf(actor) && foundry.utils.hasProperty(changes, "system.attributes.hp.value")
     && Number(actor.system.attributes.hp.value) <= 0) void endOnGm(actor);
 });
-Hooks.on("midi-qol.preItemRoll", workflow => {
+onCombat("midi-qol.preItemRoll", workflow => {
   if (!stateOf(workflow.actor)) return;
   const concentration = workflow.activity?.duration?.concentration ?? workflow.item?.system?.properties?.has?.("concentration");
   if (!concentration) return;
   // Starting a new concentration spell would delete the temporary caster midway
   // through its own workflow. Abort before resource consumption instead.
-  ui.notifications.warn("Torna alla forma originale prima di lanciare un nuovo incantesimo a concentrazione.");
+  khuzoeLog.warn("Torna alla forma originale prima di lanciare un nuovo incantesimo a concentrazione.");
   return false;
 });
-Hooks.on("midi-qol.preTargetDamageApplication", async (token, data) => {
+onCombat("midi-qol.preTargetDamageApplication", async (token, data) => {
   const actor = tokenDocument(token)?.actor;
   if (!stateOf(actor) || !data?.damageItem) return;
   const amount = calculateWildShapeOverflow(actor, data.damageItem);

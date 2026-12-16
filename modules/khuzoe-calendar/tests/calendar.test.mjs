@@ -623,6 +623,47 @@ test("a linked player's visible widget uses the native saved date without extra 
   player.stop(); f.controller.stop();
 });
 
+test("guests can browse the world clock and public agenda, including during Wiki Sync startup", async () => {
+  const f = fixture();
+  await f.controller.link();
+  game.user = {id:"player", active:true, isGM:false};
+  f.context.authenticated = false;
+  f.showClock(true);
+  const player = new CalendarController(f.timers, () => f.timers.now);
+  const wiki = game.modules.get("cripta-wiki-sync");
+  game.modules.delete("cripta-wiki-sync");
+  await player.start();
+  assert.deepEqual(player.clock.date, initialClock.date);
+  const view = { ...initialClock.date, selected:initialClock.date };
+  assert.match(renderCalendar(player, view), /class="kc-grid"/);
+  await player.refresh();
+  assert.equal(player.error,"");
+  wiki.api.calendar.login = () => {};
+  game.modules.set("cripta-wiki-sync",wiki);
+  f.remote.calendar.events = ["public","players","dm","owner"].map(visibility => ({
+    id:visibility, title:"Meeting-"+visibility, canEdit:true, visibility, allDay:true, start:initialClock
+  }));
+  await player.refresh();
+  const html = renderCalendar(player, view);
+  assert.match(html,/Accedi alla wiki/);
+  assert.match(html,/Meeting-public/);
+  assert.doesNotMatch(html,/Meeting-(players|dm|owner)|data-action="(advance|clock|new|link|unlink)"/);
+  assert.equal(player.canNote,false);
+  assert.equal(player.data.calendar.events[0].canEdit,false);
+  assert.equal(f.writes.length,0);
+  assert.equal(f.timeWrites.length,0);
+  f.context.authenticated = true;
+  player.isOpen = () => true;
+  await player.onContextChanged();
+  assert.match(renderCalendar(player, view),/Cambia account/);
+  f.context.authenticated = false;
+  await player.onContextChanged();
+  assert.equal(player.data.calendar.events.length,1);
+  f.context.campaignId = "other-world";
+  assert.equal(player.hasWorldClock,false);
+  player.stop(); f.controller.stop();
+});
+
 test("an unlinked widget retries failed startup reads without redraw storms", async () => {
   const f = fixture(); f.showClock(true); f.offline(true);
   await f.controller.start();
@@ -756,13 +797,22 @@ test("the player's widget and SmallTime recover a missed midnight update from Fo
   game.i18n = { localize: value => value };
 
   function element() {
-    const nodes = new Map();
-    return { style: {}, addEventListener() {}, setAttribute() {}, querySelectorAll: () => [],
+    const nodes = new Map(), attributes = new Map();
+    return { style: {}, addEventListener() {}, querySelectorAll: () => [],
+      getAttribute(key) { return attributes.get(key) ?? null; },
+      setAttribute(key, value) { attributes.set(key, String(value)); },
       getBoundingClientRect: () => ({ width: 200, height: 80 }),
       querySelector(selector) { if (!nodes.has(selector)) nodes.set(selector, element()); return nodes.get(selector); } };
   }
   const widget = element(), smallTime = element();
-  globalThis.document = { hidden: false, addEventListener: on, createElement: () => widget, body: { append() {} } };
+  const column = {
+    querySelector: () => null,
+    insertBefore(node, anchor) { node.parentElement = this; node.nextElementSibling = anchor; }
+  };
+  globalThis.document = {
+    hidden: false, addEventListener: on, createElement: () => widget,
+    querySelector: () => null, getElementById: id => id === "ui-left-column-1" ? column : null
+  };
   globalThis.window = { innerWidth: 1000, innerHeight: 700, addEventListener() {}, removeEventListener() {} };
   class SmallTimeApp {
     rendered = true; element = smallTime;
@@ -776,6 +826,7 @@ test("the player's widget and SmallTime recover a missed midnight update from Fo
 
   const assertClocks = expected => {
     const { date, time } = expected;
+    assert.equal(widget.parentElement, column);
     assert.deepEqual(game.modules.get(MODULE_ID).api.getClock(), expected);
     assert.equal(widget.querySelector(".kc-hud-date").textContent, formatDate(binding.definition, date));
     assert.equal(widget.querySelector(".kc-hud-time").textContent, formatTime(time));

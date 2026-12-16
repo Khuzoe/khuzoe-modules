@@ -1,0 +1,101 @@
+/* Kept inside the TokenHUD form for delegated actions. The top layer keeps
+   text and hit areas readable at any scene zoom. */
+#token-hud .col.right .palette.kts-conditions {
+  --ink:var(--khuzoe-hud-text,#fff7ec);
+  --gold:var(--khuzoe-hud-highlight,#f9d99b);
+  --dim:var(--khuzoe-hud-muted,#dfd9d4);
+  --rule:var(--khuzoe-hud-line,#eccd9733);
+  --shine:var(--khuzoe-hud-divider,linear-gradient(90deg,transparent,#d5b17b66,transparent));
+  position:fixed;inset:auto;left:var(--kts-x,10px);top:var(--kts-y,10px);
+  display:none;box-sizing:border-box;width:min(462px,100vw - 20px);height:auto;
+  max-height:calc(100dvh - 20px);margin:0;padding:0 12px;
+  pointer-events:auto;overflow:hidden;text-align:left;transform:none;
+  grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-columns:100%;
+  gap:0;color:var(--ink);font:500 13px/1.1 var(--khuzoe-hud-font,var(--font-body,sans-serif));
+  background:radial-gradient(ellipse at top,#57332338,transparent 58%),linear-gradient(155deg,#1d1923fa,#0e0c14f7 65%,#191116f9);
+  border:1px solid #dcb77969;border-radius:var(--khuzoe-hud-radius,8px);
+  box-shadow:0 10px 24px #07040b85,0 1px 5px #000b,inset 0 1px #fff3ca12;
+}
+#token-hud .palette.kts-conditions:popover-open.active {display:grid;visibility:visible}
+#token-hud .kts-conditions::backdrop {pointer-events:none;background:transparent}
+#token-hud .kts-conditions :is(button,input) {
+  font:inherit;line-height:1.12;box-sizing:border-box;background:none;border:0;box-shadow:none;
+  min-height:0;min-width:0;height:auto;color:inherit;margin:0;padding:0;outline:0;
+}
+#token-hud .kts-conditions button {
+  display:flex;align-items:center;justify-content:center;cursor:pointer;gap:4px;
+  flex:0 0 auto;width:auto;white-space:normal;text-shadow:none;transition:background .1s,color .1s;
+}
+#token-hud .kts-conditions button:focus-visible {outline:1px solid var(--gold);outline-offset:-1px}
+#token-hud .kts-conditions button:disabled {cursor:default;opacity:.38}
+#token-hud .kts-conditions i {margin:0;width:auto;height:auto;line-height:1}
+#token-hud .kts-conditions :is(.kts-ch,.kts-categories,.kts-cfoot,.kts-help,.kts-find) {display:flex;align-items:center}
+#token-hud .kts-conditions .kts-ch {height:43px;gap:8px;color:var(--gold);padding-left:4px}
+#token-hud .kts-conditions .kts-ch strong {text-transform:uppercase;letter-spacing:.085em;font-size:12px}
+#token-hud .kts-conditions .kts-find {margin-left:auto;background:#08070b70;border:1px solid var(--rule);border-radius:5px;width:min(178px,44vw);min-width:56px;padding:0 8px;gap:6px;color:#c5b8a8}
+#token-hud .kts-conditions .kts-find:focus-within {border-color:#d5b17baa}
+#token-hud .kts-conditions .kts-find i {font-size:11px}
+#token-hud .kts-conditions .kts-find input {height:26px;flex:1 1 0;width:100%;font-size:12px;color:var(--ink)}
+#token-hud .kts-conditions .kts-find input::placeholder {color:#b4a9a2}
+#token-hud .kts-conditions .kts-x {width:23px;height:26px;color:var(--dim)}
+#token-hud .kts-conditions .kts-x:hover {color:var(--gold)}
+#token-hud .kts-conditions .kts-categories {
+  background:var(--shine) bottom center / 100% 1px no-repeat;gap:3px;min-height:30px;
+}
+#token-hud .kts-conditions .kts-categories button {
+  position:relative;flex:1 1 auto;padding:7px 4px 10px;border-radius:0;color:#c7bcb8;
+  font-size:11px;font-weight:650;letter-spacing:.055em;text-transform:uppercase;white-space:nowrap;
+}
+#token-hud .kts-conditions .kts-categories button:is(:hover,[aria-pressed=true]) {color:var(--gold);text-shadow:var(--khuzoe-hud-glow)}
+#token-hud .kts-conditions .kts-categories [aria-pressed=true]::after {
+  content:"";position:absolute;bottom:-2px;left:calc(50% - 3px);width:6px;height:6px;background:var(--gold);
+  box-shadow:0 0 8px #fbc875a6;transform:rotate(45deg);
+}
+#token-hud .kts-conditions .kts-categories b {font-weight:750;color:var(--gold);font-variant-numeric:tabular-nums}
+#token-hud .kts-conditions .kts-grid {
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-content:start;
+  grid-auto-rows:minmax(63px,auto);gap:3px 1px;overflow:auto;overscroll-behavior:contain;
+  max-height:536px;min-height:0;margin:7px -1px 5px;padding:3px 1px 4px;
+  scrollbar-width:thin;scrollbar-color:#b9976699 transparent;
+}
+#token-hud .kts-conditions .kts-grid .kts-choice {
+  display:flex;flex-direction:column;justify-content:flex-start;align-items:center;
+  gap:3px;padding:4px 1px 3px;width:100%;height:auto;
+  font-size:12px;font-weight:550;color:var(--dim);text-align:center;opacity:1;
+  background:transparent;border:1px solid transparent;border-radius:6px;outline-offset:-2px;
+}
+#token-hud .kts-conditions .kts-grid .kts-choice * {pointer-events:none}
+#token-hud .kts-conditions .kts-grid .kts-choice:enabled:hover {
+  background:var(--khuzoe-hud-hover,#edbf6f18);color:var(--ink);
+}
+#token-hud .kts-conditions .kts-grid .kts-choice.active {
+  background:linear-gradient(180deg,#bb803311,#d49e4740);border-color:#e5b46580;color:var(--gold)
+}
+#token-hud .kts-conditions .kts-grid .kts-choice.overlay {border-color:#ffe3a2}
+#token-hud .kts-conditions .kts-medallion {position:relative;display:block;width:35px;height:35px;flex:none}
+#token-hud .kts-conditions .kts-medallion img {
+  display:block;width:100%;height:100%;margin:0;padding:0;border:0;box-shadow:none;object-fit:contain;opacity:1;
+}
+#token-hud .kts-conditions .kts-label {display:block;max-width:100%;overflow-wrap:anywhere;line-height:1.08;letter-spacing:-.012em}
+#token-hud .kts-conditions .kts-tick {
+  position:absolute;display:grid;place-items:center;bottom:-1px;right:-4px;box-sizing:border-box;
+  width:15px;height:15px;background:#ffe1a0;color:#28180f;border:1px solid #332615;border-radius:50%;
+  font-size:10px;font-weight:800;
+}
+#token-hud .kts-conditions .kts-tick i {font-size:9px}
+#token-hud .kts-conditions .kts-empty {grid-column:1/-1;text-align:center;padding:24px 0;color:var(--dim)}
+#token-hud .kts-conditions .kts-cfoot {
+  justify-content:space-between;gap:6px;min-height:34px;background:var(--shine) top center/100% 1px no-repeat;
+  font-size:11px;color:#c8bdb6;flex-wrap:wrap;
+}
+#token-hud .kts-conditions .kts-help {gap:6px}
+#token-hud .kts-conditions .kts-help i {font-size:10px;color:#d4ad75}
+#token-hud .kts-conditions .kts-help i+i {margin-left:7px}
+#token-hud .kts-conditions .kts-reset {padding:6px;color:#e5bc9b;font-weight:550}
+#token-hud .kts-conditions .kts-reset:enabled:hover {color:#ff9182}
+@media (max-width:460px){
+  #token-hud .kts-conditions .kts-grid {grid-template-columns:repeat(4,minmax(0,1fr))}
+  #token-hud .kts-conditions .kts-categories {flex-wrap:wrap}
+  #token-hud .kts-conditions .kts-categories button {font-size:10px;letter-spacing:0}
+}
+@media (max-width:330px){#token-hud .kts-conditions .kts-grid {grid-template-columns:repeat(3,minmax(0,1fr))}}

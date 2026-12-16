@@ -290,10 +290,11 @@ let createdAid;
 let updatedAidActor;
 globalThis.game = {user: {id: "player"}};
 globalThis.cat.utils.effectUtils = {
-  async createEffects(_actor, effectDatas) { createdAid = effectDatas[0]; return []; }
+  async createEffects(_actor, effectDatas) { createdAid = effectDatas[0]; return [createdAid]; }
 };
 globalThis.cat.utils.documentUtils.update = async (document, updates) => {
   updatedAidActor = {document, updates};
+  document.system.attributes.hp.value = updates["system.attributes.hp.value"];
 };
 const aidActor = {effects: [], system: {attributes: {hp: {value: 9}}}};
 const aidSpell = {name: "Aid", img: "aid.webp", uuid: "Actor.caster.Item.aid"};
@@ -305,6 +306,9 @@ assert.equal(createdAid.flags["khuzoe-automations"].aid.amount, 10);
 assert.equal(createdAid.system.changes[0].value, "10");
 assert.equal(updatedAidActor.updates["system.attributes.hp.value"], 19);
 
+globalThis.cat.utils.effectUtils.createEffects = async () => [];
+await applyAid({item: aidSpell, workflow: {targets: new Set([{actor: aidActor}])}});
+assert.equal(aidActor.system.attributes.hp.value, 19, "No free healing when the effect is rejected");
 let vitalityCreation;
 globalThis.cat.utils.effectUtils = {
   async createEffects(_actor, effectDatas, options) {

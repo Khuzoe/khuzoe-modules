@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerChatStartup } from "../scripts/chat-startup.mjs";
+import { isHiddenChatCopy } from "../scripts/reduced-cards.mjs";
 
 function fixture(whispers = 0) {
   const frames = [], idle = [], calls = [], hooks = new Map();
@@ -31,6 +32,40 @@ function fixture(whispers = 0) {
   function tick(deadline) { frames.shift()(); return idle.shift()(deadline); }
   return { app, calls, hook, tick, frames, log, scroll };
 }
+
+test("private roll placeholders are skipped for players, including when no public summary exists", async () => {
+  const {app,calls}=fixture();
+  game.user.isGM=false;
+  const roll=Object.assign(game.messages.contents.at(-1),{isRoll:true,isContentVisible:false,author:{isGM:true}});
+  assert.equal(isHiddenChatCopy(roll),true);
+  assert.equal(isHiddenChatCopy({...roll,isRoll:false}),false);
+  assert.equal(isHiddenChatCopy({...roll,isContentVisible:true}),false);
+  await app.renderBatch(100);
+  assert.deepEqual(calls,[9]);
+  game.user.isGM=true;
+  assert.equal(isHiddenChatCopy(roll),false);
+});
+
+test("small downward steps escape the native top-of-log paging threshold", () => {
+  const {scroll,hook}=fixture();
+  const events=new EventTarget();
+  scroll.addEventListener=events.addEventListener.bind(events);
+  scroll.removeEventListener=events.removeEventListener.bind(events);
+  scroll.scrollTop=500;scroll.scrollHeight=20448;
+  hook("renderChatLog");
+  let pages=0;
+  events.addEventListener("scroll",()=>{
+    if (scroll.scrollTop<200) {pages++;scroll.scrollTop=0;}
+  });
+  const move=y=>{scroll.scrollTop=y;events.dispatchEvent(new Event("scroll"));};
+  move(0);
+  for(let i=0;i<8;i++) move(scroll.scrollTop+30);
+  assert.equal(scroll.scrollTop,240);
+  assert.equal(pages,1);
+  move(180);
+  assert.equal(pages,2);
+  hook("closeChatLog");
+});
 
 test("opening the log renders a screen of visible rows first, then completes only the original page", async () => {
   const { app, calls, log, scroll, hook, tick, frames } = fixture(12);

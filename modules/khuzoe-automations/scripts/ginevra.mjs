@@ -1,3 +1,8 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
+import {executionId, trace} from "./automation-runtime.mjs";
+import {automaticDamage, damageForTarget, whenDamageApplied} from "./damage-adjustment.mjs";
 import {changeGinevraCharges, ginevraEffect as embrace} from "./ginevra-charges.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {rollTargetSavingThrow} from "./target-saves.mjs";
@@ -7,6 +12,7 @@ const IDENTIFIER = "abbraccio-di-ginevra";
 const ACTIVATE = "KhzGinActivate01";
 const LIFE = "KhzGinLife000001";
 const DEATH = "KhzGinDeath00001";
+export const GINEVRA_ACTIVITIES = Object.freeze({activate: ACTIVATE, life: LIFE, death: DEATH});
 const VERSION = "0.28.8";
 
 export const GINEVRA_AUTOMATION = Object.freeze({
@@ -44,7 +50,7 @@ export async function applyGinevraAlias(item, automation, apply) {
   try {
     const result = await apply();
     if (item.flags?.cat?.automation?.source !== MODULE || item.flags.cat.automation.version !== VERSION) {
-      throw new Error("CAT non ha applicato Abbraccio di Ginevra.");
+      throw new Error("Abbraccio di Ginevra non applicato.");
     }
     return result;
   } catch (error) {
@@ -66,16 +72,7 @@ function attackActionType(workflow) {
 export async function embraceMeleeDamage({document: item, workflow} = {}) {
   if (!item?.actor || !embrace(item.actor, item) || !workflow?.activity?.attack
     || !["mwak", "msak"].includes(attackActionType(workflow)) || !values(workflow.hitTargets).length) return;
-  await cat.utils.workflowUtils.bonusDamage(workflow, "2d4", {damageType: "radiant"});
-}
-
-function entryTarget(workflow, entry) {
-  const candidates = values(workflow.targets).map(tokenDocument);
-  return candidates.find(token => (entry.tokenUuid && token?.uuid === entry.tokenUuid)
-    || (entry.targetUuid && token?.uuid === entry.targetUuid)
-    || (entry.tokenId && token?.id === entry.tokenId)
-    || (entry.actorUuid && token?.actor?.uuid === entry.actorUuid)
-    || (entry.actorId && token?.actor?.id === entry.actorId));
+  await toolkit().utils.workflowUtils.bonusDamage(workflow, "2d4", {damageType: "radiant"});
 }
 
 export function inflictedDamage(workflow, actor) {
@@ -84,24 +81,41 @@ export function inflictedDamage(workflow, actor) {
     || workflow.item?.system?.identifier === "khuzoe-ginevra-death") return 0;
   const source = tokenDocument(workflow.token);
   if (!source) return 0;
-  return values(workflow.damageList).reduce((total, entry) => {
-    const target = entryTarget(workflow, entry);
-    if (!target?.actor || target.actor.uuid === actor.uuid || entry.isHit === false) return total;
-    if (cat.utils.tokenUtils?.isEnemy
-      ? !cat.utils.tokenUtils.isEnemy(source, target)
-      : Number(source.disposition) === Number(target.disposition)) return total;
-    return total + Math.max(0, Number(entry.hpDamage ?? 0) + Number(entry.tempDamage ?? 0));
-  }, 0);
+  let total = 0;
+  const seen = new Set();
+  for (const target of values(workflow.targets).map(tokenDocument)) {
+    if (!target?.actor || target.actor.uuid === actor.uuid || seen.has(target.uuid)) continue;
+    seen.add(target.uuid);
+    if (toolkit().utils.tokenUtils?.isEnemy
+      ? !toolkit().utils.tokenUtils.isEnemy(source, target)
+      : Number(source.disposition) === Number(target.disposition)) continue;
+    for (const entry of damageForTarget(workflow, target)) {
+      total += Math.max(0, Number(entry.hpDamage ?? 0) + Number(entry.tempDamage ?? 0));
+    }
+  }
+  return total;
 }
 
 export async function collectEmbraceCharges({document: item, workflow} = {}) {
   const actor = item?.actor;
   if (!actor || !embrace(actor, item)) return;
-  const amount = Math.floor(inflictedDamage(workflow, actor));
-  if (!amount) return;
-  const id = workflow?.uuid ?? workflow?.id;
-  if (!id) return;
-  await changeGinevraCharges(actor, "collect", {itemUuid: item.uuid, effectId: embrace(actor, item)?.id, amount, workflowId: id});
+  if (!workflow || workflow.aborted || workflow.workflowOptions?.khuzoeGinevraSpending
+    || workflow.actor?.uuid !== actor.uuid || workflow.item?.system?.identifier === "khuzoe-ginevra-death") return;
+  const id = executionId(workflow);
+  const effect = embrace(actor, item);
+  const collect = async (amount, phase = id) => {
+    amount = Math.floor(amount);
+    if (!amount || embrace(actor, item)?.id !== effect?.id) return;
+    const before = Number(effect?.flags?.[MODULE]?.charges ?? 0);
+    const result = await changeGinevraCharges(actor, "collect", {itemUuid: item.uuid, effectId: effect?.id, amount, workflowId: phase});
+    trace(id, "Ginevra", result ? "accredito" : "ignorato", {before, after: result?.value, cost: amount});
+  };
+  for (const target of values(workflow.targets).map(tokenDocument)) {
+    if (automaticDamage(workflow, target?.actor)) continue;
+    await whenDamageApplied(workflow, target, "Ginevra", applied =>
+      collect(inflictedDamage({...applied, token: workflow.token, actor}, actor), applied.phaseId));
+  }
+  await collect(inflictedDamage(workflow, actor));
 }
 
 function chosenTarget(workflow) {
@@ -113,7 +127,7 @@ export function validateEmbraceAction({document: item, workflow} = {}) {
   if (!item?.actor || ![LIFE, DEATH].includes(workflow?.activity?.id)) return;
   const charges = Number(embrace(item.actor, item)?.flags?.[MODULE]?.charges ?? 0);
   if (charges > 0 && chosenTarget(workflow)) return;
-  ui.notifications.warn(charges > 0
+  khuzoeLog.warn(charges > 0
     ? `${item.name}: seleziona una sola creatura.`
     : `${item.name}: non ci sono cariche da spendere.`);
   return true;
@@ -122,8 +136,8 @@ export function validateEmbraceAction({document: item, workflow} = {}) {
 async function resolveEmbraceAmount(item, target, amount, {healing = false} = {}) {
   if (amount <= 0) return true;
   const DamageRoll = globalThis.CONFIG?.Dice?.DamageRoll;
-  const DamageOnlyWorkflow = globalThis.MidiQOL?.DamageOnlyWorkflow;
-  const source = cat.utils.actorUtils.getFirstToken(item.actor);
+  const DamageOnlyWorkflow = combatService()?.DamageOnlyWorkflow;
+  const source = toolkit().utils.actorUtils.getFirstToken(item.actor);
   const sourceToken = source?.object ?? source;
   const targetToken = target.object ?? target;
   if (!DamageRoll || !DamageOnlyWorkflow || !sourceToken || !targetToken?.actor) {
@@ -155,9 +169,9 @@ export async function spendEmbraceCharges({document: item, workflow} = {}) {
   if (!item?.actor || ![LIFE, DEATH].includes(mode)) return;
   const actor = item.actor;
   const target = chosenTarget(workflow);
-  if (!target) return ui.notifications.warn(`${item.name}: seleziona una sola creatura.`);
+  if (!target) return khuzoeLog.warn(`${item.name}: seleziona una sola creatura.`);
   const reservation = await changeGinevraCharges(actor, "reserve", {itemUuid: item.uuid, effectId: embrace(actor, item)?.id});
-  if (!reservation) return ui.notifications.warn(`${item.name}: non ci sono cariche da spendere.`);
+  if (!reservation) return khuzoeLog.warn(`${item.name}: non ci sono cariche da spendere.`);
   const {charges, effectId} = reservation;
   let completed = false;
   try {
@@ -173,7 +187,7 @@ export async function spendEmbraceCharges({document: item, workflow} = {}) {
   } finally {
     if (!completed) {
       const restored = await changeGinevraCharges(actor, "refund", {itemUuid: item.uuid, effectId, amount: charges});
-      if (restored) ui.notifications.warn(`${mode === LIFE ? "Angelo della Vita" : "Angelo della Morte"}: operazione non completata, cariche ripristinate.`);
+      if (restored) khuzoeLog.warn(`${mode === LIFE ? "Angelo della Vita" : "Angelo della Morte"}: operazione non completata, cariche ripristinate.`);
     }
   }
 }

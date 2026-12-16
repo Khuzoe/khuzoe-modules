@@ -1,7 +1,7 @@
 import { isCheckRollType } from "./check-speaker.mjs";
 
 const recentCards = 6;
-const concealed = '[hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), .secret-roll, .dsn-hide, .khhud-reduced-duplicate, .deleting, [style*="display: none"], [style*="display:none"]';
+const concealed = '[hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), .secret-roll, .dsn-hide, .khhud-native-attached, .khhud-reduced-duplicate, .deleting, [style*="display: none"], [style*="display:none"]';
 const tr = key => game.i18n.localize(`KHUZOE_HUD.History.${key}`);
 
 // Receipt and concentration linking sometimes needs to inspect the native row.
@@ -70,6 +70,8 @@ function foldHead(head, folded) {
   const reopening = !folded && head.isConnected && head.hasAttribute("data-khhud-folded");
   head.toggleAttribute("data-khhud-folded", folded);
   const header = head.querySelector(":scope > .message-header");
+  const portrait = head.querySelector(":scope > :is(.message-header,.khhud-history-toggle) > .khhud-speaker-video");
+  if (portrait) (folded ? head.querySelector(":scope > .khhud-history-toggle") : header)?.append(portrait);
   if (folded && header && !header.inert) {
     header.inert = true;
     header.setAttribute("data-khhud-fold-inert", "");

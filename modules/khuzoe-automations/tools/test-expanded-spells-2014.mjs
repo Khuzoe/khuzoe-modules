@@ -8,7 +8,7 @@ import {
   expandedSpellId
 } from "../scripts/expanded-spell-catalog.mjs";
 import {
-  EXPANDED_SPELL_AUTOMATIONS,
+  acceptsSpell, clearSpellConsent, EXPANDED_SPELL_AUTOMATIONS,
   registerExpandedSpells2014
 } from "../scripts/expanded-spells-2014.mjs";
 
@@ -45,12 +45,14 @@ for (const identifier of EXPANDED_SPELL_IDENTIFIERS) {
   assert.ok(macro, `${identifier}: macro principale mancante`);
   assert.deepEqual(macro.roll.map(entry => entry.pass), [
     "itemPreambleComplete",
-    "itemDamage",
-    "itemDamageRoll",
-    "itemDamageRollBonuses",
+    ...(identifier === "lightning-lure" ? ["itemDamage"] : []),
+    ...(["chromatic-orb", "blight", "ray-of-enfeeblement"].includes(identifier) ? ["itemDamageRoll"] : []),
+    ...(identifier === "destructive-wave" ? ["itemDamageRollBonuses"] : []),
     "itemRollFinished"
   ]);
 }
+assert.equal(registeredMacros.filter(m => EXPANDED_SPELL_IDENTIFIERS.includes(m.identifier))
+  .reduce((n, m) => n + m.roll.length, 0), 161);
 const effectMacro = registeredMacros.find(entry => entry.identifier === "khuzoe-expanded-spell-effect");
 assert.ok(effectMacro);
 assert.ok(effectMacro.roll.some(entry => entry.pass === "actorDamageRollBonuses"));
@@ -234,15 +236,9 @@ const enlargeWorkflow = {
   failedSaves: new Set([targetToken])
 };
 await enlargePrepareMacro({workflow: enlargeWorkflow, item: enlargeItem});
-const consentEffect = createdEffects.find(entry =>
-  entry.data[0].flags?.["khuzoe-automations"]?.expandedSpell?.kind === "voluntary-fail"
-);
-assert.ok(consentEffect, "Enlarge/Reduce: fallimento volontario non predisposto");
-assert.ok(consentEffect.data[0].system.changes.some(change =>
-  change.key === "flags.midi-qol.fail.ability.save.con" && change.value === "1"
-));
-assert.equal(consentEffect.data[0].showIcon, 0);
-assert.deepEqual(consentEffect.data[0].flags.dae.specialDuration, ["isSave"]);
+assert.ok(acceptsSpell(enlargeWorkflow, targetToken));
+assert.ok(!acceptsSpell({...enlargeWorkflow}, targetToken));
+assert.ok(!createdEffects.some(entry => entry.data[0].flags?.["khuzoe-automations"]?.expandedSpell?.kind === "voluntary-fail"));
 assert.equal(dialogCalls[0]?.[3]?.userId, "User.TargetOwner01");
 
 await enlargeMacro({
@@ -257,7 +253,7 @@ const enlargeChanges = sizeEffect.data[0].system.changes;
 assert.ok(enlargeChanges.some(change => change.key === "system.traits.size" && change.value === "lg"));
 assert.ok(enlargeChanges.some(change => change.key === "system.bonuses.mwak.damage" && change.value === "1d4"));
 assert.deepEqual(tokenUpdates[0]?.data, {width: 2, height: 2});
-assert.ok(deletedEffects.some(effect => effect.flags?.["khuzoe-automations"]?.expandedSpell?.kind === "voluntary-fail"));
+assert.ok(!acceptsSpell(enlargeWorkflow, targetToken));
 
 const effectsAfterAcceptedCast = createdEffects.length;
 dialogAnswers.push("resist");
@@ -277,10 +273,21 @@ const vortexItem = {
 };
 dialogAnswers.push("accept");
 const vortexWorkflow = {...enlargeWorkflow, id: "Workflow.Vortex01", item: vortexItem};
+const originalQueue = () => "normal";
+vortexWorkflow.queueTargetSaveRoll = originalQueue;
+globalThis.CONFIG ??= {};
+CONFIG.Dice = {BasicRoll: class { constructor(n) { this.n = Number(n); } async evaluate() { return this.n; } }};
 await vortexPrepareMacro({workflow: vortexWorkflow, item: vortexItem});
-assert.ok(createdEffects.some(entry =>
-  entry.data[0].flags?.["khuzoe-automations"]?.expandedSpell?.identifier === "vortex-warp-consent"
-), "Vortex Warp: consenso volontario non predisposto");
+assert.ok(acceptsSpell(vortexWorkflow, targetToken));
+const options = {target: targetToken, rollInfo: {type: "save", abilities: ["con"]}};
+assert.equal(vortexWorkflow.queueTargetSaveRoll({...options, target: {uuid: "other"}}), "normal");
+assert.equal(await vortexWorkflow.queueTargetSaveRoll(options).promise, -1);
+assert.equal(vortexWorkflow.queueTargetSaveRoll, originalQueue);
+dialogAnswers.push("accept");
+await vortexPrepareMacro({workflow: vortexWorkflow, item: vortexItem});
+clearSpellConsent(vortexWorkflow);
+assert.equal(vortexWorkflow.queueTargetSaveRoll, originalQueue);
+assert.ok(!acceptsSpell(vortexWorkflow, targetToken));
 
 const targetUpdates = [];
 globalThis.cat.utils.workflowUtils = {
@@ -341,6 +348,16 @@ dialogAnswers.push("upper");
 await tashaFinishMacro({workflow: {...enlargeWorkflow, actor: sourceActor, item: tashaItem, targets: new Set()}, item: tashaItem});
 const tashaEffect = createdEffects.at(-1).data[0];
 assert.equal(tashaEffect.system.changes.some(change => change.key === "system.properties"), false);
+const tashaWithChoice = {...tashaItem, flags: {"khuzoe-automations": {activityIdentifiers: {
+  tashasOtherworldlyGuiseLower: "lower", tashasOtherworldlyGuiseUpper: "upper"
+}}}};
+for (const id of ["upper", "lower"]) {
+  const before = createdEffects.length;
+  await tashaFinishMacro({workflow: {...enlargeWorkflow, actor: sourceActor, item: tashaWithChoice,
+    activity: {id}, targets: new Set()}, item: tashaWithChoice});
+  assert.equal(createdEffects.length, before + 1);
+  assert.equal(createdEffects.at(-1).data[0].flags["khuzoe-automations"].expandedSpell.choice, id);
+}
 const tashaEffectDocument = {...tashaEffect, parent: sourceActor};
 const attackActivityData = {id: "WeaponAttack0001", actionType: "mwak", attack: {ability: ""}};
 const syntheticActivity = {...attackActivityData};

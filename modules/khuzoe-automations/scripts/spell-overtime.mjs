@@ -1,3 +1,4 @@
+import {toolkit} from "./runtime/provider.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 
 const SPELLS = new Set([
@@ -39,7 +40,7 @@ export async function normalizeSpellOvertime(workflow, item = workflow?.item, op
   const identifier = item.flags?.cat?.identifier ?? item.system?.identifier;
   if (!SPELLS.has(identifier)) return;
   const dc = options.saveDC ?? workflow.castData?.saveDC
-    ?? (workflow.activity ? globalThis.cat?.utils?.activityUtils?.getSaveDC?.(workflow.activity) : undefined)
+    ?? (workflow.activity ? toolkit()?.utils?.activityUtils?.getSaveDC?.(workflow.activity) : undefined)
     ?? item.actor?.system?.attributes?.spell?.dc;
   const state = {saveDC: dc == null ? undefined : Number(dc),
     castLevel: options.castLevel ?? workflow.castData?.castLevel ?? item.system?.level};

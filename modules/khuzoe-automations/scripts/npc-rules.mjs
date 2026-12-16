@@ -1,3 +1,5 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {damageDealt} from "./damage-adjustment.mjs";
 
 const MODULE = "khuzoe-automations";
@@ -60,7 +62,7 @@ export function prepareNpcRules({rules, activities, effects, itemName, statusEff
       nextEffects.push({
       _id: id, name: `${itemName} — ${activity.name || "Condizioni"} — ${globalThis.game?.i18n?.localize?.(definition.name) ?? definition.id}`,
       img: definition.img ?? definition.icon ?? "icons/svg/aura.svg",
-      type: "base", disabled: false, transfer: false, statuses: [definition.id],
+      type: "base", disabled: false, transfer: false, showIcon: previous?.showIcon === 0 ? 0 : 2, statuses: [definition.id],
       system: {changes: copy(definition.system?.changes ?? definition.changes ?? [])},
       duration: rounds ? {value: rounds, units: "rounds", expiry: rule.expiry ?? "turnEnd"} : {value: null, units: "seconds", expiry: null},
       flags: {
@@ -90,9 +92,9 @@ export async function healFromNpcRule(workflow) {
   const damageEntries = values(workflow.damageList).filter(entry => entry.isHit !== false);
   if (!damageEntries.length) return;
   // Do not heal from a mere damage preview while automatic damage is disabled.
-  const settings = globalThis.MidiQOL?.configSettings?.();
+  const settings = combatService()?.configSettings?.();
   if (!String(settings?.autoApplyDamage ?? "").toLowerCase().includes("yes")) {
-    globalThis.ui?.notifications?.warn?.(`${workflow.item.name}: cura dai danni non eseguita; Midi deve applicare automaticamente i danni.`);
+    khuzoeLog.warn(`${workflow.item.name}: cura sospesa. I danni non sono stati applicati automaticamente.`);
     return;
   }
   const seen = new Set();
@@ -116,12 +118,12 @@ export async function healFromNpcRule(workflow) {
   const amount = Math.floor(damage * fraction);
   const token = workflow.token?.object ?? workflow.token;
   if (!amount) return;
-  if (!token?.actor || typeof globalThis.MidiQOL?.applyTokenDamage !== "function") {
-    globalThis.ui?.notifications?.warn?.(`${workflow.item.name}: serve un token dell'utilizzatore e Midi-QOL attivo per applicare la cura.`);
+  if (!token?.actor || typeof combatService()?.applyTokenDamage !== "function") {
+    khuzoeLog.warn(`${workflow.item.name}: serve un token dell'utilizzatore e un motore di combattimento attivo per applicare la cura.`);
     return;
   }
   healedWorkflows.add(workflow);
-  await globalThis.MidiQOL.applyTokenDamage([{value: amount, type: "healing", properties: new Set()}], amount,
+  await combatService().applyTokenDamage([{value: amount, type: "healing", properties: new Set()}], amount,
     new Set([token]), workflow.item, new Set(), {forceApply: true, noConcentrationCheck: true});
 }
 

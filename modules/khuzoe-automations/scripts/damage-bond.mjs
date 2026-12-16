@@ -1,3 +1,5 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {adjustAppliedDamage, appliedDamageAmount} from "./damage-adjustment.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
@@ -83,7 +85,7 @@ function itemActivity(item, id) {
 }
 
 function ownerUserId(document) {
-  return globalThis.cat?.utils?.queryUtils?.firstOwner?.(document, true) ?? game.user.id;
+  return toolkit()?.utils?.queryUtils?.firstOwner?.(document, true) ?? game.user.id;
 }
 
 function escapeHtml(value) {
@@ -143,7 +145,7 @@ function tokensAreAllies(source, candidate) {
   candidate = tokenDocument(candidate);
   if (!source || !candidate) return true;
   try {
-    return globalThis.cat?.utils?.tokenUtils?.isAlly?.(source, candidate)
+    return toolkit()?.utils?.tokenUtils?.isAlly?.(source, candidate)
       ?? (Number(source.disposition ?? 0) !== 0 && source.disposition === candidate.disposition);
   } catch (_error) {
     return Number(source.disposition ?? 0) !== 0 && source.disposition === candidate.disposition;
@@ -250,15 +252,15 @@ function combatContext(token) {
   const document = tokenDocument(token);
   return {
     tokenId: document?.id ?? document?.actor?.id ?? "actor",
-    data: document && globalThis.cat?.utils?.tokenUtils?.getCombatData
-      ? globalThis.cat.utils.tokenUtils.getCombatData(document)
+    data: document && toolkit()?.utils?.tokenUtils?.getCombatData
+      ? toolkit().utils.tokenUtils.getCombatData(document)
       : {inCombat: false}
   };
 }
 
 function oncePerTurnAlreadyUsed(item, context) {
   if (damageBondMode(item) !== "oncePerTurn" || !context.data?.inCombat) return false;
-  return globalThis.cat.utils.combatUtils.isStampedThisTurn(
+  return toolkit().utils.combatUtils.isStampedThisTurn(
     damageBondState(item).stamps,
     context.tokenId,
     context.data
@@ -267,7 +269,7 @@ function oncePerTurnAlreadyUsed(item, context) {
 
 async function stampOncePerTurn(item, context) {
   if (damageBondMode(item) !== "oncePerTurn" || !context.data?.inCombat) return;
-  const updated = globalThis.cat.utils.combatUtils.addTurnStamp(
+  const updated = toolkit().utils.combatUtils.addTurnStamp(
     damageBondState(item).stamps,
     context.tokenId,
     context.data
@@ -284,7 +286,7 @@ async function chooseRecipient(item, protectedActor, recipients, damage) {
 
   if (recipients.length === 1) {
     const recipient = recipients[0];
-    const confirmed = await globalThis.cat.utils.dialogUtils.confirm(
+    const confirmed = await toolkit().utils.dialogUtils.confirm(
       item.name,
       `${message}<p>Alleato: <strong>${escapeHtml(recipient.name)}</strong>.</p>`,
       {userId}
@@ -298,7 +300,7 @@ async function chooseRecipient(item, protectedActor, recipients, damage) {
     {image: recipient.img}
   ]);
   buttons.push(["Non trasferire", false, {image: "icons/svg/cancel.svg"}]);
-  const selected = await globalThis.cat.utils.dialogUtils.buttonDialog(
+  const selected = await toolkit().utils.dialogUtils.buttonDialog(
     item.name,
     message,
     buttons,
@@ -311,7 +313,7 @@ async function applyTransferredDamage(item, sourceActor, recipient, amount, {kin
   const activity = itemActivity(item, DAMAGE_BOND_ACTIVITY_IDS.transfer);
   if (!activity || amount <= 0) return false;
 
-  const activityData = globalThis.cat.utils.activityUtils.getDamageModifiedActivityData(
+  const activityData = toolkit().utils.activityUtils.getDamageModifiedActivityData(
     activity,
     String(amount),
     {types: ["force"]}
@@ -410,9 +412,9 @@ export async function resolveQueuedDamageBonds({workflow, document, item} = {}) 
     entry.status = restored ? "restored" : "failed";
     if (restored) {
       if (damageBondMode(entry.item) === "oncePerTurn") await updateDocumentSafely(entry.item, {[`flags.${MODULE_ID}.damageBond.stamps`]: entry.previousStamps});
-      ui.notifications.warn(`${entry.item.name}: trasferimento non riuscito; la quota è stata applicata al bersaglio originale.`);
+      khuzoeLog.warn(`${entry.item.name}: trasferimento non riuscito; la quota è stata applicata al bersaglio originale.`);
     } else {
-      ui.notifications.error(`${entry.item.name}: non è stato possibile applicare la quota trasferita. Controlla la console.`);
+      khuzoeLog.error(`${entry.item.name}: non è stato possibile applicare la quota trasferita. Controlla la console.`);
     }
   }
 }
@@ -474,7 +476,7 @@ async function useDamageBondLocked({workflow, targetToken, sourceToken, ditem, d
     Object.assign(ditem, previousDamage);
     if (stamped) await updateDocumentSafely(item, {[`flags.${MODULE_ID}.damageBond.stamps`]: previousStamps});
     console.error(`${MODULE_TITLE} | Trasferimento del danno non riuscito.`, error);
-    ui.notifications.warn(`${item.name}: trasferimento non riuscito; il danno originale non è stato modificato.`);
+    khuzoeLog.warn(`${item.name}: trasferimento non riuscito; il danno originale non è stato modificato.`);
     return false;
   }
 }
@@ -525,7 +527,7 @@ async function updateDamageBondLinks(item, links) {
 export async function openDamageBondConfig(item) {
   if (!item?.actor || !DAMAGE_BOND_IDENTIFIERS.has(identifier(item))) return null;
   if (!item.actor.isOwner && !game.user?.isGM) {
-    ui.notifications.warn(`${item.name}: non hai il permesso di configurare questo attore.`);
+    khuzoeLog.warn(`${item.name}: non hai il permesso di configurare questo attore.`);
     return null;
   }
 
@@ -567,7 +569,7 @@ export async function openDamageBondConfig(item) {
     };
   });
   await updateDamageBondLinks(item, links);
-  ui.notifications.info(`${item.name}: ${links.length} ${links.length === 1 ? "alleato collegato" : "alleati collegati"}.`);
+  khuzoeLog.info(`${item.name}: ${links.length} ${links.length === 1 ? "alleato collegato" : "alleati collegati"}.`);
   return links;
 }
 
@@ -631,7 +633,7 @@ export function enhanceDamageBondMedkit(app, section) {
     event.preventDefault();
     event.stopPropagation();
     const item = select ? actor.items.get(select.value) : items[0];
-    if (!item) return ui.notifications.warn("Capacità di legame non disponibile.");
+    if (!item) return khuzoeLog.warn("Capacità di legame non disponibile.");
     void openDamageBondConfig(item);
   });
   row.append(button);

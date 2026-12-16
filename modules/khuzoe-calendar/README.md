@@ -1,4 +1,12 @@
-# Khuzoe Calendar · 0.3.2
+# Khuzoe Calendar · 0.3.10
+
+## Interfaccia
+
+Con la colonna compatta di Khuzoe Token Stats, l’orologio è fisso fra il gruppo e le scene. Gli utenti rimangono in alto sopra il combattimento. Gli strumenti della mappa sono in fondo sotto le scene. Senza la colonna compatta, l’orologio resta sopra i controlli audio e video o sopra l’elenco nativo dei giocatori se la barra è nascosta, ridotta o spostata. Funziona anche con il gruppo vuoto o con Khuzoe Token Stats disattivato.
+
+Premi **−** per nascondere la data e i comandi rapidi. L’ora resta visibile e apre il calendario completo con un clic. Premi **+** per espandere il widget. Ogni giocatore conserva la propria preferenza, indipendente da quella del gruppo.
+
+Il widget e la finestra usano i colori della barra delle azioni. Funzionano anche se Khuzoe Action Bar è disattivata.
 
 ## Correzioni 0.3.2
 
@@ -33,7 +41,7 @@ Il collegamento iniziale assegna la data della wiki all'istante attuale senza mo
 - Mese, agenda del giorno, eventi di più giorni, note personali/condivise, visibilità, stato e tag. Gli eventuali riferimenti di eventi già esistenti vengono conservati.
 - Creazione, modifica e archiviazione dalla stessa API usata dal sito. Archiviare non elimina il record. I testi non sono interpretati come HTML o script.
 - Data/ora e passi rapidi, mesi e settimane personalizzati, giorni di durata diversa da 24 ore. La struttura del calendario si configura dalla wiki, raggiungibile con **Apri wiki**.
-- Widget trascinabile dalla maniglia a puntini, con posizione salvata nelle preferenze locali del browser. Puoi spostarlo anche con le frecce della tastiera dopo aver selezionato la maniglia; Maiusc aumenta il passo. Il GM dispone dei passi rapidi configurati nel calendario wiki direttamente sul widget (in assenza di configurazione: **−1 h, −15 m, +15 m, +1 h**), quando collegamento e permessi lo consentono. Cliccando su data o ora si apre il calendario completo. Lo spostamento del widget non fa richieste alla wiki.
+- Il GM dispone dei passi rapidi configurati nel calendario wiki quando collegamento e permessi lo consentono. I valori predefiniti sono **−1 h, −15 m, +15 m, +1 h**.
 - Un solo GM controlla gli aggiornamenti wiki ogni 15 minuti. Gli avanzamenti automatici di Foundry vengono raggruppati ogni 15 minuti reali, solo se l'orologio è cambiato. La wiki può quindi mostrare un orario arretrato fino a circa 15 minuti reali, indipendentemente dalla velocità di gioco. **Aggiorna** forza l’allineamento. La precisione del valore salvato rimane al secondo; combattimenti e riposi che avanzano già `game.time` non vengono conteggiati di nuovo.
 - I comandi **Avanza** e **Imposta data**, gli eventi e le note vengono salvati subito. Gli altri utenti caricano i propri eventi all'apertura del calendario e, se lo tengono aperto, quando arriva una notifica di modifica. A finestra chiusa, i client già collegati non interrogano periodicamente la wiki; un widget visibile non ancora collegato legge invece la data ogni 15 minuti.
 - Un GM coordina il tempo: quello che ha collegato il calendario, se attivo, altrimenti il GM attivo designato da Foundry. Deve avere accesso in scrittura alla campagna wiki.

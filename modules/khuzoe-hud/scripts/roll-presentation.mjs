@@ -1,3 +1,6 @@
+import {chatRow} from "./virtual-log.mjs";
+import {appendCompactRoll,compactAppend,showCompactHits} from "./native-chat.mjs";
+
 // A chat action can await a dialog or Midi's own dice animation. Dice So Nice
 // can also animate rolls appended by another client after the action returns.
 const actions = new WeakMap();
@@ -12,6 +15,26 @@ export function pendingRoll(message) {
   if (!rolling(message)) return;
   if (!waiting.has(message)) waiting.set(message, Promise.withResolvers());
   return waiting.get(message).promise;
+}
+
+const reveals = new WeakMap();
+function diceOnly(message) {
+  if (!message._dice3danimating || !game.dice3d || game.dice3d.messageHookDisabled ||
+      game.settings.get("dice-so-nice","immediatelyDisplayChatMessages")) return;
+  let task = reveals.get(message);
+  if (!task) {
+    task = Promise.withResolvers();
+    reveals.set(message,task);
+    task.timer = setTimeout(() => reveal(message),6000);
+  }
+  return task.promise;
+}
+function reveal(message) {
+  const task = reveals.get(message);
+  if (!task) return;
+  clearTimeout(task.timer);
+  reveals.delete(message);
+  task.resolve();
 }
 
 function release(message) {
@@ -88,11 +111,39 @@ function rollChange(change) {
   if (!change || !Object.keys(change).every(key => rollFields.has(key))) return false;
   return Object.entries(change.flags ?? {}).every(([scope, flags]) => {
     if (!flags) return false;
+    if (scope === "khuzoe-automations") return Object.keys(flags).every(key => ["attackResult","compact"].includes(key));
     if (scope === "khuzoe-hud") return Object.keys(flags).every(key => ["childAttack", "reducedId", "outcomes"].includes(key));
     if (scope === "midi-qol") return Object.keys(flags).every(key => midiFields.has(key)
       || (key === "GMOnlyAttackRoll" && flags[key] === false));
     return scope === "dnd5e" && Object.keys(flags).every(key => key === "roll" || key === "targets");
   });
+}
+
+// Skip redraws only when every open log has an unloaded row, or when
+// the only new data is the result after reactions. Leave all visibility,
+// notification, content and ownership changes to Foundry.
+function alreadyProjected(chat,message,change) {
+  if (!message.visible || !message.isContentVisible || !rollChange(change)) return false;
+  const rows = [chatRow(chat,message.id)];
+  if (chat.popout?.rendered) rows.push(chatRow(chat.popout,message.id));
+  if (rows.some(row => !row || row.classList.contains("deleting"))) return false;
+  if (document.getElementById("chat-notifications")?.querySelector('.message[data-message-id="' + CSS.escape(message.id) + '"]')) return false;
+  const live = rows.filter(row => !row.classList.contains("khhud-virtual-row"));
+  const flags = change.flags?.["khuzoe-automations"];
+  if (!live.length && (change.rolls || flags?.attackResult || flags?.compact)) return true;
+  if (!live.length) return false;
+  const kind = compactAppend(message,change);
+  if (kind) return live.every(row => appendCompactRoll(message,row,kind));
+  if (!flags?.attackResult || !message.flags?.["khuzoe-automations"]?.compact?.attack ||
+      !Object.keys(change).every(k => ["_id","_stats","flags"].includes(k)) ||
+      Object.keys(change.flags).length !== 1 || Object.keys(flags).length !== 1) return false;
+  const parts = live.map(row => row.querySelector(".khhud-compact-attack"));
+  if (parts.some(el => !el)) return false;
+  live.forEach((row,i) => {
+    showCompactHits(message,row,parts[i]);
+    row.dispatchEvent(new Event("khhud-roll-targets-changed",{bubbles:true}));
+  });
+  return true;
 }
 
 export function registerRollPresentation() {
@@ -107,7 +158,9 @@ export function registerRollPresentation() {
       if (ticket) ticket.change = change;
     });
     chat.updateMessage = async function(message, options) {
-      if (!actions.has(message) && !queued.has(message) && !(game.dice3d && message.isRoll)) return update(message, options);
+      if (!actions.has(message) && !queued.has(message) && !(game.dice3d && message.isRoll) &&
+          !message.flags?.["khuzoe-automations"]?.compact?.attack &&
+          !chatRow(chat,message.id)?.classList.contains("khhud-virtual-row")) return update(message, options);
       const ticket = {};
       tickets.set(message, ticket);
       // v14 requests the redraw in _onUpdate, then synchronously dispatches
@@ -117,9 +170,17 @@ export function registerRollPresentation() {
       if (game.messages.get(message.id) !== message) return;
       const previous = queued.get(message);
       const notify = !!(options?.notify || previous?.notify);
-      const delay = message.isContentVisible && rollChange(ticket.change) && pendingRoll(message);
+      // Khuzoe can be awaiting somebody else's reaction. Keep the attack and
+      // damage controls usable, regardless of the lifetime of the action.
+      const compact = message.flags?.["khuzoe-automations"]?.compact?.attack;
+      const delay = message.isContentVisible && rollChange(ticket.change) &&
+        (compact ? diceOnly(message) : pendingRoll(message));
       if (!delay) {
         queued.delete(message);
+        if (!notify && !previous) {
+          try { if (alreadyProjected(chat,message,ticket.change)) return; }
+          catch (error) { console.warn("Khuzoe HUD | Ripristino aggiornamento chat",error); }
+        }
         return update(message, { ...options, notify });
       }
       if (previous) {
@@ -133,7 +194,7 @@ export function registerRollPresentation() {
         while (pending) {
           await pending;
           if (queued.get(message) !== entry || game.messages.get(message.id) !== message) return;
-          pending = pendingRoll(message);
+          pending = compact ? null : pendingRoll(message);
         }
         queued.delete(message);
         return update(message, { ...options, notify: entry.notify });
@@ -141,6 +202,10 @@ export function registerRollPresentation() {
       return entry.done;
     };
   });
-  Hooks.on("diceSoNiceRollComplete", id => finish(game.messages.get(id)));
-  Hooks.on("deleteChatMessage", release);
+  Hooks.on("diceSoNiceRollComplete", id => {
+    const message = game.messages.get(id);
+    if (!message?._dice3danimating) reveal(message);
+    finish(message);
+  });
+  Hooks.on("deleteChatMessage", message => { reveal(message); release(message); });
 }

@@ -1,3 +1,4 @@
+import {checkNpcPlan} from './npc-native-model.mjs';
 import {nativeGet,nativeHas,nativeSet,nativeEqual,nativeValidateChanges,nativePatchConflict,nativePatchSatisfied,nativePatchMissingPaths,nativeNormalizeActorRanges,nativeEditorSource,nativeTargetKey} from './npc-native-model.mjs';
 import {applyNpcNativeEditor} from './npc-native-editor.mjs';
 import {nativeUndoPatches} from './npc-native-undo.mjs';
@@ -103,6 +104,7 @@ async function applySheet(actor,command,services){
      next=nativeValidateChanges(before,target,patches,permissions);
     }
     if(target.type==='Item'){patches=nativePreserveActivityReferencePatches(before,patches,permissions);next=nativeValidateChanges(before,target,patches,permissions);}
+    if(target.type==="Item"&&patches.some(p=>p.path==="flags.khuzoe-automations.composition"))checkNpcPlan(next,permissions,true);
     if(patches.some(patch=>nativePatchConflict(before,patch)))return{status:'conflict',error:`${document.name}: alcuni campi sono cambiati. Nessuna modifica applicata.`};
     const checked=strictDocument(document,next);
     const missing=patches.flatMap(patch=>nativePatchMissingPaths(nativeEditorSource(checked,target.type),patch));
@@ -114,6 +116,7 @@ async function applySheet(actor,command,services){
     else {const list=target.type==='Item'?'items':'effects',index=final[list].findIndex(value=>value._id===target.id);final[list][index]=next;}
    }else if(operation.operation==='create'){
     if(target.type==='Actor'||document||operation.document?._id!==target.id||Object.hasOwn(operation.document,'ownership')||Object.hasOwn(operation.document,'_stats'))throw new Error('Identità del nuovo elemento non valida.');
+    if(target.type==="Item"&&operation.document?.flags?.["khuzoe-automations"]?.composition!==undefined)checkNpcPlan(operation.document,permissions,true);
     const data=target.type==='Item'?prepareItem(operation.document,true):clone(operation.document);
     if(target.type==='ActiveEffect')normalizeNpcEffectChanges(data);
     strictNew(actor,target.type,data);planned.push({...operation,document:data});final[target.type==='Item'?'items':'effects'].push(data);

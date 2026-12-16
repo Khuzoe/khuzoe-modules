@@ -1,0 +1,1381 @@
+[
+  {
+    "id": "KhzBless14Auto01",
+    "summary": "1d4 ai quattro attacchi e ai TS",
+    "next": "Tre bersagli, poi interrompere la concentrazione e controllare il tiro successivo."
+  },
+  {
+    "id": "KhzAgathysAuto01",
+    "summary": "Ritorsione in mischia e cambio dell’origine dei PF temporanei",
+    "next": "Ripetere due colpi da 3 con 10 PF temporanei e danno nativo."
+  },
+  {
+    "id": "KhzAgathys24Au01",
+    "summary": "Confronto fra colpo a distanza e in mischia dopo cambio fonte",
+    "next": "Verificare l’azione bonus e la ritorsione dopo la perdita dell’ultimo PF temporaneo."
+  },
+  {
+    "id": "KhzBardicInsp001",
+    "summary": "Selezione singola, dado opzionale e consumo",
+    "next": "Due giocatori tentano di spendere la stessa ispirazione.",
+    "suite": "tools/test-sword-bard.mjs",
+    "assertions": [
+      "assert.equal(optionalBonus.options.formula, \"1d10\");",
+      "assert.equal(deletedBardicEffect, true);"
+    ]
+  },
+  {
+    "id": "KhzBladeFlour001",
+    "summary": "Spesa, bonus difensivo e movimento una volta",
+    "next": "Annullare il tiro dopo la scelta della manovra.",
+    "suite": "tools/test-sword-bard.mjs",
+    "assertions": [
+      "assert.equal(damageFormulas[0].formula, \"1d10\");",
+      "assert.equal(bardicResource.system.uses.spent, 3);",
+      "assert.equal(defensiveEffect.system.changes[0].value, \"7\");",
+      "assert.equal(syntheticRolls.filter(entry => entry.activity === movementActivity).length, 1);"
+    ]
+  },
+  {
+    "id": "KhzMasterFlour01",
+    "summary": "Dado gratuito d6 con saldo di ispirazione invariato",
+    "next": "Provare a riserva vuota.",
+    "suite": "tools/test-sword-bard.mjs",
+    "assertions": [
+      "assert.equal(damageFormulas[1].formula, \"1d6\");",
+      "assert.equal(bardicResource.system.uses.spent, 3);"
+    ]
+  },
+  {
+    "id": "KhzRKGiantMight1",
+    "summary": "Taglia e danno limitato al turno proprio",
+    "next": "Ripristinare la dimensione su un token non collegato.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.ok(createdEffect.system.changes.some(change => change.key === \"system.traits.size\" && change.value === \"huge\"));",
+      "assert.equal(giantBonusCount, 0, \"Giant's Might non deve aggiungere danno durante una reazione fuori dal proprio turno\");",
+      "assert.equal(giantBonusCount, 1, \"Giant's Might deve funzionare nel proprio turno\");"
+    ]
+  },
+  {
+    "id": "KhzRKCloudRune01",
+    "summary": "Deviazione, reazione e nuovo controllo del colpo",
+    "next": "Annullare la scelta del nuovo bersaglio.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.equal(cloudItem.system.uses.spent, 1, \"Cloud Rune deve consumare un uso\");",
+      "assert.equal(reactionUsed.has(cloudActor), true, \"Cloud Rune deve consumare la reazione\");",
+      "assert.equal(redirectWorkflow.targets.has(cloudOwner), true, \"Cloud Rune deve trasferire il bersaglio\");",
+      "assert.equal(cloudHitChecks, 1, \"Cloud Rune deve ricalcolare il risultato contro il nuovo bersaglio\");"
+    ]
+  },
+  {
+    "id": "KhzRKFireRune001",
+    "summary": "Consumo di una runa e danno da fuoco",
+    "next": "Controllare il TS ripetuto e la liberazione.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.equal(fireItem.system.uses.spent, 1, \"Fire Rune deve consumare un uso\");",
+      "assert.equal(bonusDamageCalls.at(-1).options.damageType, \"fire\");"
+    ]
+  },
+  {
+    "id": "KhzRKFrostRune01",
+    "summary": "Quattro modificatori da +2",
+    "next": "Disattivare l’effetto e controllare prove e TS.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.equal(createdEffect.system.changes.length, 4);",
+      "assert.ok(createdEffect.system.changes.every(change => change.value === \"2\"));"
+    ]
+  },
+  {
+    "id": "KhzRKHillRune001",
+    "summary": "Tre resistenze fisiche per 60 secondi",
+    "next": "Verificare danni fisici e da veleno nello stesso colpo.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.equal(hillItem.system.uses.spent, 1);",
+      "assert.deepEqual(createdEffect.system.changes.map(change => change.value), [\"bludgeoning\", \"piercing\", \"slashing\"]);",
+      "assert.equal(createdEffect.duration.value, 60);"
+    ]
+  },
+  {
+    "id": "KhzRKStoneRune01",
+    "summary": "Reazione, due stati e CD 18",
+    "next": "Ripetere il TS alla fine del turno.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.equal(reactionUsed.has(stoneActor), true, \"Stone Rune deve consumare la reazione\");",
+      "assert.ok(createdEffect.statuses.includes(\"charmed\") && createdEffect.statuses.includes(\"incapacitated\"));",
+      "assert.ok(createdEffect.system.changes.some(change => String(change.value).includes(\"saveDC=18\")),"
+    ]
+  },
+  {
+    "id": "KhzRKStormRune01",
+    "summary": "Vantaggio, reazione e soppressione del secondo invito",
+    "next": "Far rispondere il proprietario remoto del tiro.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.equal(stormSaveData.options.advantage, true,",
+      "assert.equal(reactionUsed.has(stormOwnerActor), true);",
+      "assert.equal(stormPrompts, 1, \"Storm Rune non deve chiedere due volte per lo stesso effetto e tiro\");"
+    ]
+  },
+  {
+    "id": "KhzRKRunicShld01",
+    "summary": "Nuovo tiro con consumo di uso e reazione",
+    "next": "Verificare il secondo tiro contro una CA modificata.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.equal(shieldItem.system.uses.spent, 1);",
+      "assert.equal(reactionUsed.has(shieldActor), true);",
+      "assert.equal(shieldSetRoll, 1);"
+    ]
+  },
+  {
+    "id": "KhzRKGreatStat01",
+    "summary": "Passaggio del danno di Giant’s Might da d6 a d8",
+    "next": "Aggiungere e rimuovere il talento con la forma già attiva."
+  },
+  {
+    "id": "KhzRKMasterRune1",
+    "summary": "Passaggio da due usi a uno con correzione del saldo",
+    "next": "Riposo breve dopo la rimozione della capacità.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.equal(reconciliationUpdates[0][\"system.uses.max\"], \"2\",",
+      "assert.equal(reconciliationUpdates[0][\"system.uses.max\"], \"1\");",
+      "assert.equal(reconciliationUpdates[0][\"system.uses.spent\"], 1,"
+    ]
+  },
+  {
+    "id": "KhzRKRunicJuggr1",
+    "summary": "Dado d10 e portata in base alla taglia",
+    "next": "Ripetere con una taglia personalizzata inferiore.",
+    "suite": "tools/test-rune-knight.mjs",
+    "assertions": [
+      "assert.ok(createdEffect.system.changes.some(change => change.key === \"system.traits.size\" && change.value === \"grg\"));",
+      "assert.ok(createdEffect.system.changes.some(change => change.key === \"flags.midi-qol.range.mwak\"));",
+      "assert.ok(!createdEffect.system.changes.some(change => change.key === \"flags.midi-qol.range.mwak\"),"
+    ]
+  },
+  {
+    "id": "KhzWildShapeA001",
+    "summary": "Forme ammesse, conservazione risorse e danno residuo",
+    "next": "Riportare il druido alla forma iniziale su un altro client.",
+    "suite": "tools/test-wild-shape.mjs",
+    "assertions": [
+      "assert.equal(isEligibleWildShapeForm(elemental, moon10, {remainingUses: 2}), true);",
+      "assert.equal(await revertWithRetainedSpellUses.call(shape, async () => result), result);",
+      "assert.equal(calculateWildShapeOverflow(transformed, {",
+      "assert.deepEqual(wildShapeOverflowUpdate({system: {attributes: {hp: {value: 25, temp: 3}}}}, 8), {"
+    ]
+  },
+  {
+    "id": "KhzRage14Auto001",
+    "summary": "Danno e mantenimento dopo attacco o turno inattivo",
+    "next": "Verificare l’uscita per perdita di coscienza.",
+    "suite": "tools/test-rage.mjs",
+    "assertions": [
+      "assert.equal(bonusDamage.formula, \"2\");",
+      "assert.equal(effect.flags[\"khuzoe-automations\"].rage.maintained, false);",
+      "assert.equal(effect.flags[\"khuzoe-automations\"].rage.maintained, true);",
+      "assert.equal(deleted, true);"
+    ]
+  },
+  {
+    "id": "KhzBonfireAuto01",
+    "summary": "Legame alla concentrazione, un ingresso e una fine turno",
+    "next": "Attraversare la zona e uscirne prima della fine del turno.",
+    "suite": "tools/test-create-bonfire.mjs",
+    "assertions": [
+      "assert.equal(linked, true);",
+      "assert.equal(linkedEffectUuid, effect.uuid);",
+      "assert.deepEqual(uses, [CREATE_BONFIRE_DAMAGE_ACTIVITY_ID, \"KhzBonfireEnd001\"], \"Entry and turn end both apply, but each applies once per turn\");"
+    ]
+  },
+  {
+    "id": "KhzWallFire14001",
+    "summary": "Parete, lato caldo, termine turno e ritorno nel tracker",
+    "next": "Provare un anello in una scena metrica.",
+    "suite": "tools/test-wall-of-fire.mjs",
+    "assertions": [
+      "assert.equal(createdRegions[1].flags[\"khuzoe-automations\"].wallOfFire.kind, \"hot\");",
+      "assert.equal(await damageWallOfFireAtTurnEnd({document: hot, token: target}), true);",
+      "assert.equal(midiCalls.length, 3, \"A late callback from an older turn is still suppressed\");",
+      "assert.equal(await triggerWallOfFireTurnEnd(combat), false, \"Rewinding is not another end of turn\");"
+    ]
+  },
+  {
+    "id": "KhzGrapple140001",
+    "summary": "Condizione, creazione di Fuga e interruzione per incapacità",
+    "next": "Rimuovere il token di chi trattiene.",
+    "suite": "tools/test-combat-actions-2014.mjs",
+    "assertions": [
+      "assert.equal(targetActor.effects.length, 1);",
+      "assert.equal(createdEscape, 1);",
+      "assert.equal(targetActor.effects.length, 0, \"A new incapacitating condition after the grapple ends the hold\");"
+    ]
+  },
+  {
+    "id": "KhzGrapEsc140001",
+    "summary": "Pulizia di fonte, bersaglio e azione di fuga",
+    "next": "Due fonti distinte trattengono lo stesso token.",
+    "suite": "tools/test-combat-actions-2014.mjs",
+    "assertions": [
+      "assert.equal(await useGrappleEscape({",
+      "assert.equal(sourceActor.effects.length, 0);",
+      "assert.equal(targetActor.items.length, 0);"
+    ]
+  },
+  {
+    "id": "KhzShoveAction01",
+    "summary": "Risoluzione della spinta e spostamento",
+    "next": "Spingere contro un ostacolo con un giocatore remoto.",
+    "suite": "tools/test-combat-actions-2014.mjs",
+    "assertions": [
+      "assert.equal(await useShove({",
+      "assert.equal(slid, true);"
+    ]
+  },
+  {
+    "id": "KhzKeeperGiant01",
+    "summary": "Penalità singola, +10 e variante critica",
+    "next": "Verificare il danno fisso con vantaggio e critico.",
+    "suite": "tools/test-keeper-giants-strength.mjs",
+    "assertions": [
+      "assert.equal(await applyKeeperAttackPenalty({workflow: powerWorkflow}), false);",
+      "assert.deepEqual(attackBonuses, [\"-5[Keeper of Giant's Strength]\"]);",
+      "assert.deepEqual(damageBonuses, [{",
+      "assert.deepEqual(result, {powerAttack: false, critical: true});"
+    ]
+  },
+  {
+    "id": "KhzPalLayHands01",
+    "summary": "Cura proposta, costo e annullamento",
+    "next": "Rifiutare l’addebito col bersaglio sotto Aid."
+  },
+  {
+    "id": "KhzPalDivSmite01",
+    "summary": "Slot consumato e 4d8 radianti nella prova ordinaria",
+    "next": "Annullare dopo la conferma, con e senza Boon.",
+    "suite": "tools/test-paladin.mjs",
+    "assertions": [
+      "assert.equal(paladinActor.system.spells.spell2.value, 0);",
+      "assert.deepEqual(bonusDamage, {formula: \"4d8\", options: {damageType: \"radiant\"}});"
+    ]
+  },
+  {
+    "id": "KhzPalAuraProt01",
+    "summary": "Un effetto per alleato e bonus ricalcolato",
+    "next": "Due paladini sovrapposti, poi uscita dall’aura più forte.",
+    "suite": "tools/test-paladin.mjs",
+    "assertions": [
+      "assert.equal(actor.effects.filter(effect => effect.flags?.[\"khuzoe-automations\"]?.paladinAura?.identifier === PALADIN_IDS.auraProtection).length, 1);",
+      "assert.equal(enemy.effects.length, 0, \"I nemici non devono ricevere le aure\");",
+      "assert.ok(restoredProtection.system.changes.some(change => change.value === \"5\"));"
+    ]
+  },
+  {
+    "id": "KhzPalAuraCour01",
+    "summary": "Aura singola sugli alleati ed esclusione nemici",
+    "next": "Verificare paura preesistente, ingresso e uscita.",
+    "suite": "tools/test-paladin.mjs",
+    "assertions": [
+      "assert.equal(actor.effects.filter(effect => effect.flags?.[\"khuzoe-automations\"]?.paladinAura?.identifier === PALADIN_IDS.auraCourage).length, 1);",
+      "assert.equal(enemy.effects.length, 0, \"I nemici non devono ricevere le aure\");"
+    ]
+  },
+  {
+    "id": "KhzPalHolyNimb01",
+    "summary": "Vantaggio contro incantesimi pertinenti e danno al rientro",
+    "next": "Verificare un nemico già presente a inizio turno.",
+    "suite": "tools/test-paladin.mjs",
+    "assertions": [
+      "assert.equal(holyNimbusSaveAdvantage({config: {cat: {activityUuid: \"Activity.FiendSpell\"}}}).type, \"advantage\");",
+      "assert.equal(holyNimbusSaveAdvantage({config: {cat: {activityUuid: \"Activity.HumanoidSpell\"}}}), undefined);",
+      "assert.equal(nimbusDamageRolls.length, 2, \"Holy Nimbus colpisce il nemico rientrato nel cerchio\");"
+    ]
+  },
+  {
+    "id": "KhzWizArcRecv001",
+    "summary": "Costo pesato degli slot, recupero e consumo",
+    "next": "Cambiare gli slot mentre il dialogo è aperto.",
+    "suite": "tools/test-wizard.mjs",
+    "assertions": [
+      "assert.equal(slotSelectionFields.find(field => field.name === \"spell3\").options.weight, 3);",
+      "assert.deepEqual(actorSlotUpdate, {",
+      "assert.equal(itemUseUpdate[\"system.uses.spent\"], 1);",
+      "assert.equal(arcaneRecoveryBudget(recoveryActor), 4);"
+    ]
+  },
+  {
+    "id": "KhzWizBladeSong1",
+    "summary": "CA, concentrazione e uscita per due mani o incapacità",
+    "next": "Verificare due armi e successivo cambio di impugnatura.",
+    "suite": "tools/test-wizard.mjs",
+    "assertions": [
+      "assert.ok(createdEffect.system.changes.some(change => change.key === \"system.attributes.ac.bonus\" && change.value === \"4\"));",
+      "assert.ok(createdEffect.system.changes.some(change => change.key === \"system.attributes.concentration.bonuses.save\" && change.value === \"4\"));",
+      "assert.equal(await endBladesongIfIncapacitated(wizardActor), true);",
+      "assert.equal(deletedEffect, activeEffect, \"Un attacco a due mani deve terminare Bladesong\");"
+    ]
+  },
+  {
+    "id": "KhzWizSongDef001",
+    "summary": "Uno slot, una reazione e riduzione di 10",
+    "next": "Annullare dopo la selezione dello slot.",
+    "suite": "tools/test-wizard.mjs",
+    "assertions": [
+      "assert.equal(wizardActor.system.spells.spell2.value, 0);",
+      "assert.equal(flatReduction, -10);",
+      "assert.equal(reactionActor, wizardActor);"
+    ]
+  },
+  {
+    "id": "KhzWizSongVic001",
+    "summary": "Bonus al danno e minimo +1",
+    "next": "Controllare un colpo a distanza mentre il canto è attivo.",
+    "suite": "tools/test-wizard.mjs",
+    "assertions": [
+      "assert.deepEqual(bonusDamage, {formula: \"4\", options: {damageType: \"slashing\"}});",
+      "assert.equal(bonusDamage.formula, \"1\", \"Song of Victory grants at least +1\");"
+    ]
+  },
+  {
+    "id": "KhzArcaneWard001",
+    "summary": "PF, annullamento e ricarica della barriera",
+    "next": "Confrontare assorbimento e PF temporanei con danni multipli.",
+    "suite": "tools/test-arcane-ward.mjs",
+    "assertions": [
+      "assert.equal(actor.system.attributes.hp.value, 22);",
+      "assert.equal(item.system.uses.spent, 0, \"Canceled or failed HP update refunds ward HP\");",
+      "assert.equal(decisions, beforePrompts, \"An existing ward refills without a creation prompt\");",
+      "assert.equal(updatesSeen[\"system.attributes.hp.value\"], 26);"
+    ]
+  },
+  {
+    "id": "KhzArcaneArmor01",
+    "summary": "Associazione e cancellazione dell’armatura",
+    "next": "Sostituire l’armatura con una che ha un’infusione.",
+    "suite": "tools/test-armorer.mjs",
+    "assertions": [
+      "assert.equal(await bind(\"infiltrator\"), true);",
+      "assert.equal(await bind(\"infiltrator\"), false, \"Binding an armor preserves the chosen model\");",
+      "assert.equal(armorer.activeArmorModel(actor), \"guardian\", \"Deleting the associated armor does not disable the selected model\");"
+    ]
+  },
+  {
+    "id": "KhzArmorModel001",
+    "summary": "Cambio modello e rimozione del bonus al movimento",
+    "next": "Due finestre selezionano modelli diversi.",
+    "suite": "tools/test-armorer.mjs",
+    "assertions": [
+      "assert.equal(armorer.activeArmorModel(actor), \"infiltrator\");",
+      "assert.equal(await cmd({action: \"model\", model: \"guardian\", ability: \"int\"}), true, \"Player can change model without a rest\");",
+      "assert.deepEqual(actor.effects[0].system.changes, [], \"Guardian removes Infiltrator movement bonus\");"
+    ]
+  },
+  {
+    "id": "KhzThunderGaunt1",
+    "summary": "Svantaggio contro altri bersagli e caso misto",
+    "next": "Controllare la scadenza all’inizio del turno della fonte.",
+    "suite": "tools/test-armorer.mjs",
+    "assertions": [
+      "assert.equal(same.disadvantage, undefined, \"Attacks against the actual Armorer are unaffected\");",
+      "assert.equal(other.disadvantage, true);",
+      "assert.equal(mixed.disadvantage, undefined, \"A shared roll including the Armorer stays available to the player\");"
+    ]
+  },
+  {
+    "id": "KhzDefensField01",
+    "summary": "PF temporanei, addebito rifiutato e richiesta ripetuta",
+    "next": "Confrontare i saldi del GM e del proprietario.",
+    "suite": "tools/test-armorer.mjs",
+    "assertions": [
+      "assert.equal(items.field.system.uses.spent, 1);"
+    ]
+  },
+  {
+    "id": "KhzLightLaunch01",
+    "summary": "Bonus una volta, mancato e ripristino su errore",
+    "next": "Ripetere con due oggetti che condividono la capacità.",
+    "suite": "tools/test-armorer.mjs",
+    "assertions": [
+      "assert.equal([a.bonus, b.bonus].filter(Boolean).length, 1, \"Concurrent attacks/duplicate Items grant only one bonus\");",
+      "assert.equal(asked, before, \"No extra damage or prompt on a miss\");",
+      "assert.equal(actor.flags[MODULE].armorer.launcher, null, \"Failed damage roll restores the turn allowance\");"
+    ]
+  },
+  {
+    "id": "KhzPoweredSteps1",
+    "summary": "Velocità +5 con Infiltratore, poi cambio modello",
+    "next": "Verificare unità metriche e bonus concorrente.",
+    "suite": "tools/test-armorer.mjs",
+    "assertions": [
+      "assert.equal(actor.effects[0].system.changes[0].value, \"5\");",
+      "assert.deepEqual(actor.effects[0].system.changes, [], \"Guardian removes Infiltrator movement bonus\");"
+    ]
+  },
+  {
+    "id": "KhzDampenField01",
+    "summary": "Vantaggio a Furtività senza armatura indossata",
+    "next": "Applicare anche svantaggio da armatura.",
+    "suite": "tools/test-armorer.mjs",
+    "assertions": [
+      "assert.equal(options.advantage, true, \"Infiltrator's passive stealth works without armor\");"
+    ]
+  },
+  {
+    "id": "KhzThunderWeap01",
+    "summary": "Marchio della versione arma e dati fisici conservati",
+    "next": "Confrontare attacco infuso e attacco base.",
+    "suite": "tools/test-armorer.mjs",
+    "assertions": [
+      "assert.equal(target.effects.length, 1, \"Standalone Gauntlets apply their mark\");",
+      "assert.equal(changes.system.magicalBonus, \"2\");",
+      "assert.deepEqual(changes.system.damage, weapon.system.damage);"
+    ]
+  },
+  {
+    "id": "KhzLaunchWeap001",
+    "summary": "Arma autonoma, d6 addizionale e limite per turno",
+    "next": "Alternare capacità e arma nello stesso turno.",
+    "suite": "tools/test-armorer.mjs",
+    "assertions": [
+      "assert.equal(launcher.bonus, \"1d6\", \"Standalone Launcher includes its bonus damage on the GM path\");",
+      "assert.equal(second.bonus, undefined, \"The once-per-own-turn limit remains enforced\");",
+      "assert.equal(launcher.activity.attack.ability, \"dex\", \"The configured ordinary attack ability is retained\");"
+    ]
+  },
+  {
+    "id": "KhzRogSneakAtk01",
+    "summary": "Danno furtivo e registrazione del turno",
+    "next": "Verificare reazione nel turno di un altro attore.",
+    "suite": "tools/test-rogue.mjs",
+    "assertions": [
+      "assert.deepEqual(bonusDamage, {formula: \"4d6\", options: {damageType: \"piercing\"}});",
+      "assert.equal(itemUpdate[\"flags.khuzoe-automations.sneakAttackStamps\"][0].turn, 1);",
+      "assert.equal(await sneakMacro({workflow: normalWorkflow, document: sneakItem}), undefined);"
+    ]
+  },
+  {
+    "id": "KhzRogCunning001",
+    "summary": "Scatto, Disimpegno e Nascondersi configurati come bonus",
+    "next": "Controllare il costo nel tracker Midi per ciascuna azione.",
+    "suite": "tools/test-rogue.mjs",
+    "assertions": [
+      "assert.equal(cunning.system.activities[ROGUE_ACTIVITY_IDS.cunningHide].activation.type, \"bonus\");"
+    ]
+  },
+  {
+    "id": "KhzRogUncanny001",
+    "summary": "Riduzione di 11 e consumo singolo della reazione",
+    "next": "Un secondo attaccante colpisce prima del rinnovo.",
+    "suite": "tools/test-rogue.mjs",
+    "assertions": [
+      "assert.equal(flatReduction, -11);",
+      "assert.equal(reactionUsed, rogueActor);",
+      "assert.equal(syntheticActivity.options.consumeUsage, false);"
+    ]
+  },
+  {
+    "id": "KhzRogEvasion001",
+    "summary": "Condizione sul dimezzamento e moltiplicatori Midi",
+    "next": "Osservare il flag dopo DAE e il TS completo.",
+    "suite": "tools/test-rogue.mjs",
+    "assertions": [
+      "assert.equal(evasion.effects[0].transfer, true);",
+      "assert.equal(evasion.effects[0].system.changes[0].key, \"flags.midi-qol.superSaver.dex\");"
+    ]
+  },
+  {
+    "id": "KhzRogReliable01",
+    "summary": "Soglia d20 di 10 con competenza simulata",
+    "next": "Ripetere con strumento e competenza parziale.",
+    "suite": "tools/test-rogue.mjs",
+    "assertions": [
+      "assert.equal(reliable.effects[0].system.changes[0].key, \"flags.dnd5e.reliableTalent\");"
+    ]
+  },
+  {
+    "id": "KhzStoneEndur001",
+    "summary": "Riduzione, reazione e riserva esaurita",
+    "next": "Verificare il riposo breve e un secondo attacco.",
+    "suite": "tools/test-goliath.mjs",
+    "assertions": [
+      "assert.equal(spent, 1);",
+      "assert.equal(reactionUsed, 1);",
+      "assert.equal(flatReduction, -10);",
+      "assert.equal(confirmations, 2, \"non deve aprire il dialogo senza utilizzi\");"
+    ]
+  },
+  {
+    "id": "KhzBoomBlade1401",
+    "summary": "Dadi iniziali, movimento e consumo dell’effetto",
+    "next": "Distinguere movimento volontario, spinta e teletrasporto.",
+    "suite": "tools/test-booming-blade-scaling.mjs",
+    "assertions": [
+      "assert.equal(weaponDice.at(-1), dice - 1, \"Initial weapon damage uses the same caster thresholds\");",
+      "assert.equal(rolls.at(-1).actorUuid, caster.uuid);",
+      "assert.equal(effect.deleted, true);",
+      "assert.equal(rolls.length, count);"
+    ]
+  },
+  {
+    "id": "KhzProtEvil14001",
+    "summary": "Vantaggio al TS in base a fonte e condizioni",
+    "next": "Lanciare paura da due tipi di creatura differenti.",
+    "suite": "tools/test-spells-2014.mjs",
+    "assertions": [
+      "assert.deepEqual(protectionSaveAdvantage({",
+      "assert.equal(protectionSaveAdvantage({",
+      "assert.equal(protectionSaveAdvantage({"
+    ]
+  },
+  {
+    "id": "KhzSanctuary1401",
+    "summary": "Rimozione del solo bersaglio protetto dal gruppo",
+    "next": "Fallire il TS su un bersaglio unico.",
+    "suite": "tools/test-spells-2014.mjs",
+    "assertions": [
+      "assert.deepEqual(sanctuaryTargets, [otherToken]);",
+      "assert.notEqual(sanctuaryWorkflow.aborted, true);"
+    ]
+  },
+  {
+    "id": "KhzShieldFaith01",
+    "summary": "Bonus di CA su campo numerico con valore iniziale 1",
+    "next": "Verificare la rimozione alla fine della concentrazione."
+  },
+  {
+    "id": "KhzShieldSpell01",
+    "summary": "Scadenza in combattimento e fuori, bonus alla CA",
+    "next": "Provare la reazione a Magic Missile.",
+    "suite": "tools/test-shield-expiry.mjs",
+    "assertions": [
+      "assert.equal(effect.duration.expiry, \"turnStart\", \"Shield must use an event actually emitted by Foundry\");",
+      "assert.equal(isExpiryEvent.call(effect, \"turnEnd\", {combat}), false);",
+      "assert.equal(outsideCombat.duration.value, 6);"
+    ]
+  },
+  {
+    "id": "KhzAidSpell14001",
+    "summary": "Tre bersagli, due livelli, rinnovo, rifiuto e rimozione",
+    "next": "Confrontare schede del GM e dei giocatori con il tracciatore Aid."
+  },
+  {
+    "id": "KhzAuraVitality1",
+    "summary": "Sblocco della cura, scelta e blocco ad aura disabilitata",
+    "next": "Annullare l’azione bonus dopo la scelta.",
+    "suite": "tools/test-spells-2014.mjs",
+    "assertions": [
+      "assert.deepEqual(vitalityCreation.options.unhideActivities, [\"aura-of-vitality-healing\"]);",
+      "assert.deepEqual(vitalityTargetUpdate.targets, [vitalityTarget]);",
+      "assert.equal(await prepareAuraVitalityHealing({item: vitalitySpell, workflow: vitalityHealWorkflow}), true, \"Un'aura disattivata non permette la cura\");"
+    ]
+  },
+  {
+    "id": "KhzGuardianFth01",
+    "summary": "Creazione unica, piazzamento e contatore iniziale",
+    "next": "Superare la soglia cumulativa di 60 e verificare la rimozione.",
+    "suite": "tools/test-spells-2014.mjs",
+    "assertions": [
+      "assert.equal(guardianCreated, 1);",
+      "assert.equal(guardianPlaced, 1);",
+      "assert.equal(guardianCreateOptions.updates.flags[\"khuzoe-automations\"].guardianFaith.damage, 0);"
+    ]
+  },
+  {
+    "id": "KhzAuraLife14001",
+    "summary": "Sospensione del malus ai PF e ripristino all’uscita",
+    "next": "Modificare l’effetto protetto mentre l’aura è attiva."
+  },
+  {
+    "id": "KhzDeathWard1401",
+    "summary": "Rimane 1 PF e nessun consumo se già a zero",
+    "next": "Combinare danni letali e immunità parziali.",
+    "suite": "tools/test-spells-2014.mjs",
+    "assertions": [
+      "assert.equal(damageItem.newHP, 1);",
+      "assert.equal(damageItem.hpDamage, 7);",
+      "assert.equal(removedDeathWard, true);",
+      "assert.equal(removedDeathWard, false, \"Death Ward non deve consumarsi su una creatura già a 0 PF\");"
+    ]
+  },
+  {
+    "id": "KhzCirclePower01",
+    "summary": "Vantaggio contro magia e riduzione del danno",
+    "next": "Verificare un salvataggio riuscito con danni di più tipi.",
+    "suite": "tools/test-spells-2014.mjs",
+    "assertions": [
+      "assert.deepEqual(circlePowerSaveAdvantage({workflow: {item: {type: \"spell\"}}}), {label: \"Circle of Power: magia o effetto magico\", type: \"advantage\"});",
+      "assert.equal(circlePowerSaveAdvantage({workflow: {item: {type: \"weapon\"}}}), undefined);",
+      "assert.equal(modifiedBy, -13);"
+    ]
+  },
+  {
+    "id": "cc548e94ef015dd0",
+    "summary": "Acido sul mancato e danno differito",
+    "next": "Un bersaglio colpito e uno mancato. Verificare che il danno differito avvenga una volta."
+  },
+  {
+    "id": "ae023d47d727e195",
+    "summary": "Danno alternativo se la reazione è già spesa",
+    "next": "Con reazione libera scegliere attaccante e bersaglio da client diversi."
+  },
+  {
+    "id": "fbba4433a389e585",
+    "summary": "Reazione persa solo sul TS fallito",
+    "next": "Controllare il rinnovo al turno del bersaglio."
+  },
+  {
+    "id": "c3da5e8216b2679e",
+    "summary": "Aura di purificazione e resistenza al veleno",
+    "next": "Uscire dall’aura con una resistenza già presente."
+  },
+  {
+    "id": "28ae85deb7343816",
+    "summary": "Vantaggi su Saggezza e morte per due alleati",
+    "next": "Applicare la stessa cura a un alleato dentro e uno fuori."
+  },
+  {
+    "id": "b5952c9ecc06108e",
+    "summary": "Riduzione del solo danno fisico pertinente",
+    "next": "Confrontare con una resistenza preesistente."
+  },
+  {
+    "id": "913da8cfebb71eb1",
+    "summary": "Svantaggio e massimizzazione contro piante",
+    "next": "Ripetere su costrutto e non morto."
+  },
+  {
+    "id": "37281c8532ee35a7",
+    "summary": "Bonus, tiro secondario e CD periodica",
+    "next": "Far recuperare la vista a fine turno."
+  },
+  {
+    "id": "c08f0120559d5724",
+    "summary": "Conferimento della competenza selezionata",
+    "next": "Ripetere con tutte le abilità competenti."
+  },
+  {
+    "id": "53e89877533d2cc1",
+    "summary": "Danno e marchio luminoso dopo un colpo",
+    "next": "Rimuovere la concentrazione e controllare la luce."
+  },
+  {
+    "id": "16d462b7841dd419",
+    "summary": "Dadi di fuoco base e due incrementi",
+    "next": "Controllare il dimezzamento sul TS riuscito."
+  },
+  {
+    "id": "54dbff792bc564eb",
+    "summary": "Propagazione senza includere la prima vittima",
+    "next": "Cancellare la selezione secondaria dopo il primo tiro."
+  },
+  {
+    "id": "c1d9c96ab6d19f16",
+    "summary": "Limite dei bersagli al secondo livello",
+    "next": "Verificare il vantaggio durante il combattimento."
+  },
+  {
+    "id": "a9a59f2f6e977281",
+    "summary": "Blocco delle cure ed etichetta per non morti",
+    "next": "Provare un attacco del non morto contro un altro attore."
+  },
+  {
+    "id": "db3222f1d38ff027",
+    "summary": "Tipo di danno scelto e rinuncia",
+    "next": "Controllare resistenza e colore del tiro nella chat."
+  },
+  {
+    "id": "33f55bf9c337938f",
+    "summary": "Bonus radiante in mischia e a distanza",
+    "next": "Attacco magico e uscita dall’area."
+  },
+  {
+    "id": "de2261cba674750d",
+    "summary": "Danno aggiuntivo e prono sul TS fallito",
+    "next": "Verificare due resistenze differenti."
+  },
+  {
+    "id": "a7628c840f1c6f00",
+    "summary": "Durata e dipendenza dalla concentrazione",
+    "next": "Verificare quali informazioni sulla magia restano al GM."
+  },
+  {
+    "id": "97499792be8e7eae",
+    "summary": "Stato morto e PF previsti",
+    "next": "Con danni manuali annullare la proposta e controllare lo stato."
+  },
+  {
+    "id": "2cb55517ec304879",
+    "summary": "Prono e terreno condizionale",
+    "next": "Rispondere no alla domanda sul terreno."
+  },
+  {
+    "id": "c6224e6f427eaa89",
+    "summary": "Raggi al livello 11 e interruzione",
+    "next": "Cambiare bersaglio fra i raggi e consumare una sola azione."
+  },
+  {
+    "id": "79ff0f21954e6b67",
+    "summary": "Bonus e dadi al settimo livello",
+    "next": "Rimuovere l’effetto e verificare l’arma originale."
+  },
+  {
+    "id": "7e53677653ef1136",
+    "summary": "Taglia e separazione dei consensi",
+    "next": "Due lanci contemporanei, uno accettato e l’altro contrastato."
+  },
+  {
+    "id": "875edccc8c5de8d0",
+    "summary": "Luce sul solo fallimento",
+    "next": "Interrompere concentrazione con token già luminoso."
+  },
+  {
+    "id": "cd021d63455918c9",
+    "summary": "Teletrasporto e persistenza per un minuto",
+    "next": "Ripetere l’azione bonus dopo la scadenza."
+  },
+  {
+    "id": "001d8ecdd4e654bb",
+    "summary": "Resistenza e ritorsione della variante calda",
+    "next": "Controllare la variante fredda e la disattivazione."
+  },
+  {
+    "id": "69507233ae5b67c9",
+    "summary": "Luce, durata e legame della lama",
+    "next": "Attaccare al livello superiore, poi interrompere la concentrazione."
+  },
+  {
+    "id": "bff162e29d38d07e",
+    "summary": "Velocità di volo e concentrazione",
+    "next": "Uscita di un solo alleato con volo innato."
+  },
+  {
+    "id": "1c6d4a5e0f334fe2",
+    "summary": "Danno da freddo e due incrementi",
+    "next": "Valutare il TS e lasciare al GM gli effetti ambientali."
+  },
+  {
+    "id": "7ccc74dbd5791831",
+    "summary": "Movimenti su quattro campi numerici",
+    "next": "Verificare la scheda dopo la rimozione."
+  },
+  {
+    "id": "ba77df6664ac03be",
+    "summary": "Forma della zona, dipendenza e prono",
+    "next": "Entrare due volte e terminare il turno nell’area."
+  },
+  {
+    "id": "2e7836e5031979a3",
+    "summary": "Attacco e formula del salto al livello 11",
+    "next": "Mancare il primo attacco e verificare l’assenza del salto."
+  },
+  {
+    "id": "722cbe685b10a3dc",
+    "summary": "Forma bestiale e scurovisione",
+    "next": "Provare l’albero con PF temporanei già superiori."
+  },
+  {
+    "id": "3c5b9e8478079f70",
+    "summary": "Danno scalato e vantaggio sul prossimo attacco",
+    "next": "Controllare che il vantaggio venga consumato una volta."
+  },
+  {
+    "id": "d89dead8ecf258c0",
+    "summary": "Innesco a distanza e inclusione del bersaglio primario",
+    "next": "Confrontare un mancato con il colpo successivo."
+  },
+  {
+    "id": "1cc707dc854ab2dc",
+    "summary": "PF temporanei rinnovati solo se maggiori",
+    "next": "Cambiare fonte fra due turni e terminare concentrazione."
+  },
+  {
+    "id": "feb49d4a312a4c62",
+    "summary": "Singolo bonus e marchio senza fonte",
+    "next": "Spostare il marchio mentre un altro incantatore marca la stessa creatura."
+  },
+  {
+    "id": "03a91cb2f5638ede",
+    "summary": "CD periodica ed esito senza fallimenti",
+    "next": "Verificare la liberazione di un solo bersaglio."
+  },
+  {
+    "id": "8537c742fc5a879a",
+    "summary": "Colpo sul bersaglio giusto e fonte rifiutata",
+    "next": "Spostare il marchio con due copie dello stesso PNG."
+  },
+  {
+    "id": "969e5b2436f67dc0",
+    "summary": "Stati e chiusura senza fallimenti",
+    "next": "Risvegliare un bersaglio tramite danno."
+  },
+  {
+    "id": "c591354843840594",
+    "summary": "Area ellittica e controllore del terreno",
+    "next": "Avanzare il tempo di sei secondi."
+  },
+  {
+    "id": "4b990ed310459d41",
+    "summary": "Immunità al fuoco e resistenza al freddo",
+    "next": "Verificare un solo danno per passaggio vicino al bersaglio."
+  },
+  {
+    "id": "f14ebde7f4dc2635",
+    "summary": "Immunità e area mobile",
+    "next": "Muovere la fonte e verificare l’area sul client del giocatore."
+  },
+  {
+    "id": "fd58b805b81b1b1f",
+    "summary": "Resistenza fisica con eccezione magica",
+    "next": "Provare il terremoto con TS misti."
+  },
+  {
+    "id": "313a52b280885e72",
+    "summary": "Sacrificio prima della cura e importo doppio",
+    "next": "Annullare il sacrificio prima di confermare la cura."
+  },
+  {
+    "id": "dfb338512741a83b",
+    "summary": "Esclusione della vittima primaria dall’esplosione",
+    "next": "Controllare il dimezzamento sul mancato."
+  },
+  {
+    "id": "e2c67fda05295802",
+    "summary": "Trazione e danno annullato a distanza residua",
+    "next": "Provare con muro e senza muro."
+  },
+  {
+    "id": "362988d51417efdf",
+    "summary": "Dardi al quarto livello e stop al primo annullamento",
+    "next": "Lanciare Shield fra due assegnazioni."
+  },
+  {
+    "id": "54d5ee3c5b77388c",
+    "summary": "Limite a sei e tre dadi di cura base",
+    "next": "Controllare massimo di ciascuna scheda sotto Aid."
+  },
+  {
+    "id": "2ab85bbf3c26303d",
+    "summary": "Malus al TS e incremento dei dadi",
+    "next": "Confrontare il primo e il secondo TS."
+  },
+  {
+    "id": "042f84d436ae2764",
+    "summary": "Un solo teletrasporto senza effetto persistente",
+    "next": "Annullare il mirino a slot già scelto."
+  },
+  {
+    "id": "0177abeda16b5fdb",
+    "summary": "Bonus alla prova di Furtività preparato per CAT",
+    "next": "Provare due aure sovrapposte e uscita da una."
+  },
+  {
+    "id": "a463e1e1448692d7",
+    "summary": "Danno scalato e stato incapacitato",
+    "next": "Verificare scadenza rispetto al turno del lanciatore."
+  },
+  {
+    "id": "c5a11714afc90fac",
+    "summary": "Applicazione su colpito e CD periodica",
+    "next": "Confrontare attacchi con Forza e Destrezza."
+  },
+  {
+    "id": "239541ad3a9e5eab",
+    "summary": "Movimento azzerato solo sul fallimento",
+    "next": "Liberare un alleato dal ghiaccio tramite azione."
+  },
+  {
+    "id": "bba97bcffae143f5",
+    "summary": "Prono su un solo TS fallito",
+    "next": "Ripetere con immunità a prono."
+  },
+  {
+    "id": "9ac4bb9ab4c8782a",
+    "summary": "Raggi al quarto livello e interruzione",
+    "next": "Verificare un solo slot sul lancio a più bersagli."
+  },
+  {
+    "id": "be767143057997ad",
+    "summary": "Bonus e ustione periodica",
+    "next": "Estinguere prima del turno della vittima."
+  },
+  {
+    "id": "a7b042ee6fcaa062",
+    "summary": "Dadi della lama al settimo e compensazione su errore",
+    "next": "Lanciare l’arma, richiamarla e interrompere concentrazione."
+  },
+  {
+    "id": "d86cb3359913d96b",
+    "summary": "Resistenza radiante e formula di ritorsione",
+    "next": "Provare colpi entro e oltre la distanza."
+  },
+  {
+    "id": "92e8c4ddab8c6c77",
+    "summary": "Reazione consumata solo sul colpito",
+    "next": "Verificare il ripristino al cambio turno."
+  },
+  {
+    "id": "6b77ea88a825fb5c",
+    "summary": "Raddoppio di una competenza già disponibile",
+    "next": "Provare un bersaglio che ha già maestria."
+  },
+  {
+    "id": "ccc3cec6595edb22",
+    "summary": "Tipo e dadi del danno aggiuntivo",
+    "next": "Controllare rallentamento e guarigione dopo l’uscita."
+  },
+  {
+    "id": "dbf4e79ef0e41346",
+    "summary": "Stato accecato e dadi scalati",
+    "next": "Verificare durata e TS riuscito."
+  },
+  {
+    "id": "e16ba56d37002e7f",
+    "summary": "Bonus psichico e consumo della reazione",
+    "next": "Confrontare TS superato e fallito dopo il colpo."
+  },
+  {
+    "id": "28eb658d97aae66b",
+    "summary": "Malus e CD normalizzata",
+    "next": "Ripetere il TS alla fine del turno."
+  },
+  {
+    "id": "2a1b0a8391f7ed29",
+    "summary": "Danni periodici al terzo e pulizia concentrazione",
+    "next": "Rimuovere l’acido con l’azione di aiuto."
+  },
+  {
+    "id": "08585347c6dc61c1",
+    "summary": "CA, volo e immunità dopo la scelta",
+    "next": "Confrontare attività selezionata e variante indicata nel dialogo."
+  },
+  {
+    "id": "abcb78136143944d",
+    "summary": "Trazione scelta su colpo",
+    "next": "Verificare lo stop vicino al lanciatore."
+  },
+  {
+    "id": "e5358a27f1d5df45",
+    "summary": "Bonus, spinta e prono",
+    "next": "Verificare l’assenza di spinta con TS riuscito."
+  },
+  {
+    "id": "43d4e61865bf8b7c",
+    "summary": "Spinta sul solo bersaglio che fallisce",
+    "next": "Confrontare scene metriche e imperiali."
+  },
+  {
+    "id": "91b3e62b161e65a5",
+    "summary": "Prono sul solo TS fallito",
+    "next": "Verificare l’interazione con immunità a prono."
+  },
+  {
+    "id": "4609b14ba7edfb75",
+    "summary": "Dado con PF pieni, ferite e massimo modificato",
+    "next": "Ripetere dopo danni inferiori al bonus di Aid."
+  },
+  {
+    "id": "3adde03c10dede44",
+    "summary": "Seconda applicazione da 5d4",
+    "next": "Misurare la rimozione dopo il primo turno."
+  },
+  {
+    "id": "3c3093e240f22b3e",
+    "summary": "Teletrasporto e separazione del consenso",
+    "next": "Accettare due lanci sullo stesso bersaglio."
+  },
+  {
+    "id": "fd5c82793abb49fb",
+    "summary": "Dipendenza, fonte respinta e coda dei trasferimenti",
+    "next": "Interrompere il primo trasferimento e controllare il successivo."
+  },
+  {
+    "id": "006e9a08d5f0e540",
+    "summary": "Dado Vita, beneficiario escluso e addebito rifiutato",
+    "next": "Verificare spesa e cura sul client del beneficiario."
+  },
+  {
+    "id": "36e555d31fe444cd",
+    "summary": "Danno psichico e CD della prova",
+    "next": "Verificare l’azione usata per liberarsi dalla paura."
+  },
+  {
+    "id": "351730aa01698dee",
+    "summary": "Scelta del tipo e rimbalzo con protezione dai duplicati",
+    "next": "Ripetere su un critico che genera dadi addizionali.",
+    "suite": "tools/test-special-spells-2014.mjs",
+    "assertions": [
+      "assert.deepEqual(chaosDice(chaosCast), [4, 4], \"Critical extra dice cannot change type or bounce eligibility\");",
+      "assert.ok(chaosCast.damageRolls.every(roll => roll.options.type === \"force\"));",
+      "assert.equal(calls.rolls.length, beforeType + 1, \"No target can be hit twice in the same chain\");",
+      "assert.equal(calls.rolls.length, beforeType + 1, \"A miss cannot bounce\");"
+    ]
+  },
+  {
+    "id": "9c274b2348ad7675",
+    "summary": "Azione del soffio con cinque dadi nella prova",
+    "next": "Controllare la rimozione dell’azione alla fine della concentrazione.",
+    "suite": "tools/test-special-spells-2014.mjs",
+    "assertions": [
+      "assert.equal(breathAction.damage.parts[0].number, 5);"
+    ]
+  },
+  {
+    "id": "e891cc4a5cd3a0fa",
+    "summary": "Danno scalato e interruzione dopo aver lasciato l’oggetto",
+    "next": "Passare l’oggetto a un altro token.",
+    "suite": "tools/test-special-spells-2014.mjs",
+    "assertions": [
+      "assert.deepEqual(held.flags.dae.specialDuration, [\"turnStartSource\"]);",
+      "assert.equal(calls.rolls.find(call => call.data.midiProperties.identifier === \"heatMetalDamage\").data.damage.parts[0].number, 4);",
+      "assert.equal(calls.rolls.length, rollCount, \"Dropping the metal must prevent future damage to its former holder\");"
+    ]
+  },
+  {
+    "id": "5a0d674f759540a1",
+    "summary": "Effetto sull’arma e accecamento dopo detonazione",
+    "next": "Ripristinare la luce iniziale e l’arma incantata.",
+    "suite": "tools/test-special-spells-2014.mjs",
+    "assertions": [
+      "assert.ok([...weapon.effects.values()].some(e => e.system.changes.some(c => c.key === \"system.properties\" && c.value === \"mgc\")));",
+      "assert.ok(blind && db.has(blind.uuid));"
+    ]
+  },
+  {
+    "id": "b3660a51bda78fcf",
+    "summary": "Tre immagini, richiamo duplicato e ultimi attacchi simultanei",
+    "next": "Controllare la deviazione su un attacco con vantaggio.",
+    "suite": "tools/test-special-spells-2014.mjs",
+    "assertions": [
+      "assert.equal(mirrorEffect.flags[MODULE].specialSpell.duplicates, 3);",
+      "assert.equal(mirrorEffect.flags[MODULE].specialSpell.duplicates, 2, \"Duplicate hook must not spend a second image\");",
+      "assert.equal(db.has(mirrorEffect.uuid), false, \"Simultaneous attacks spend the last two images without missing-document errors\");"
+    ]
+  },
+  {
+    "id": "712966273f295b61",
+    "summary": "Cura da danno necrotico e costo del secondo attacco",
+    "next": "Applicare manualmente il danno dopo la carta.",
+    "suite": "tools/test-special-spells-2014.mjs",
+    "assertions": [
+      "assert.equal(calls.damages.at(-1)[0][0].type, \"healing\");",
+      "assert.equal(repeatConfig.consume.action, true, \"Follow-up still consumes the actor's action\");"
+    ]
+  },
+  {
+    "id": "KhzShapechange01",
+    "summary": "Risorse mantenute, concorrenza e scadenza nel tempo",
+    "next": "Cambiare due volte forma e interrompere la concentrazione.",
+    "suite": "tools/test-shapechange.mjs",
+    "assertions": [
+      "assert.equal(f.target.actor, original);",
+      "assert.equal(original.items.get(\"retained\").system.uses.spent, 2);",
+      "assert.equal(concurrent[0], concurrent[1], \"Concurrent retries create exactly one form\");",
+      "assert.equal(await fromUuid(id), null, \"World time expiry restores the form\");"
+    ]
+  },
+  {
+    "id": "KhzCrownStars001",
+    "summary": "Rinnovo, numero di stelle e chiusura",
+    "next": "Spendere l’ultima stella da due client insieme.",
+    "suite": "tools/test-crown-of-stars.mjs",
+    "assertions": [
+      "assert.equal(effect().start.time, 100);",
+      "await crown(9); assert.equal(crownMotes(item), 11);",
+      "assert.equal(hidden.get(item.uuid), true);",
+      "assert.equal(crownMotes(item), 0);"
+    ]
+  },
+  {
+    "id": "KhzDmgBondAlways",
+    "summary": "Ripartizione tra PF e PF temporanei e blocco ricorsione",
+    "next": "Provare due legami incrociati e un destinatario assente.",
+    "suite": "tools/test-damage-bond.mjs",
+    "assertions": [
+      "assert.equal(actorA.system.attributes.hp.value, 26);",
+      "assert.equal(syntheticRolls[0].activity.damage.parts[0].custom.formula, \"7\");",
+      "assert.equal(syntheticRolls.length, 1);"
+    ]
+  },
+  {
+    "id": "KhzDmgBondTurn01",
+    "summary": "Prenotazione e memoria del turno",
+    "next": "Due fonti di danno nella stessa fase del turno.",
+    "suite": "tools/test-damage-bond.mjs",
+    "assertions": [
+      "assert.equal(itemUpdates.length, 1, \"L’uso per turno va riservato prima di aprire un altro workflow\");",
+      "assert.ok(itemUpdates[0].changes[\"flags.khuzoe-automations.damageBond.stamps\"]);"
+    ]
+  },
+  {
+    "id": "KhzNpcNanAura001",
+    "summary": "Installazione, aggiornamento e conservazione dell’area",
+    "next": "Confrontare la cura in apertura e chiusura del turno.",
+    "suite": "tools/test-homebrew-npcs.mjs",
+    "assertions": [
+      "assert.deepEqual(installedAuras[0].triggers.map(trigger => trigger.event), [\"turnStart\", \"turnEnd\"]);",
+      "assert.equal(installedAuras[0].actions[0].formula, \"1d6\");",
+      "assert.equal(installedAuras[0].area.distance, 20, \"La riconciliazione conserva il raggio configurato\");"
+    ]
+  },
+  {
+    "id": "KhzNpcNanSumm001",
+    "summary": "Scelta e annullamento senza perdere l’evocazione precedente",
+    "next": "Ripetere il piazzamento con due modelli omonimi.",
+    "suite": "tools/test-remediation-lifecycle.mjs",
+    "assertions": [
+      "assert.deepEqual(deleted, [created]);",
+      "assert.equal(feature.system.uses.spent, 0);",
+      "assert.equal(refundedBonus, 1);",
+      "assert.ok(!deleted.includes(previous), \"Canceling placement preserves the previous summon\");"
+    ]
+  },
+  {
+    "id": "KhzNpcNanDance01",
+    "summary": "Dado, proprietario della reazione e rinuncia",
+    "next": "Far rispondere Na’Niss da un secondo client.",
+    "suite": "tools/test-dance-cat-integration.mjs",
+    "assertions": [
+      "assert.equal(formula, \"1d10 + 5\");",
+      "assert.equal(requests[0].options.userId, \"naniss-owner\");",
+      "assert.equal(reactions.has(ally.uuid), false);",
+      "assert.equal(reactions.size, 0, \"Declining approval must not spend a reaction\");"
+    ]
+  },
+  {
+    "id": "KhzNpcNanMulti01",
+    "summary": "Tre attacchi e interruzione dopo il primo",
+    "next": "Cambiare bersaglio prima del terzo colpo."
+  },
+  {
+    "id": "KhzNpcNanStrike1",
+    "summary": "TS al secondo colpo e cura da danno",
+    "next": "Verificare il saldo a danno manuale e automatico.",
+    "suite": "tools/test-homebrew-npcs.mjs",
+    "assertions": [
+      "assert.equal(purifyingSaveCalls, 0);",
+      "assert.equal(purifyingSaveCalls, 1);",
+      "assert.equal(purifyingSaveArguments[1].target, 16);"
+    ]
+  },
+  {
+    "id": "KhzNpcFeyAura001",
+    "summary": "Effetto dell’aura espansa e rimozione senza residui",
+    "next": "Confermare le due cure quando si sovrappone all’aura di Na’Niss."
+  },
+  {
+    "id": "KhzNpcFeyExpl001",
+    "summary": "Ripresa dopo errore e riutilizzo del tiro condiviso",
+    "next": "Verificare la seconda attivazione dopo una rianimazione.",
+    "suite": "tools/test-npc-concurrency.mjs",
+    "assertions": [
+      "assert.equal(second.system.attributes.hp.value, 1);",
+      "assert.equal(ally.system.attributes.hp.value, 15, \"Retry skips the ally already healed\");",
+      "assert.equal(dice, 1, \"Retry uses the same shared roll\");",
+      "assert.equal(explosion.flags[\"khuzoe-automations\"].radiantExplosion.triggered, true);"
+    ]
+  },
+  {
+    "id": "KhzNpcFeyProt001",
+    "summary": "Trasferimento con consumo prima dei PF temporanei",
+    "next": "Eliminare lo spirito tra scelta e trasferimento.",
+    "suite": "tools/test-homebrew-npcs.mjs",
+    "assertions": [
+      "assert.deepEqual(spiritHp, {value: 20, temp: 5});",
+      "assert.deepEqual(damageItem, {totalDamage: 0, hpDamage: 0, tempDamage: 0});",
+      "assert.deepEqual(spiritHp, {value: 18, temp: 0});"
+    ]
+  },
+  {
+    "id": "KhzNpcFeyMulti01",
+    "summary": "Due attacchi o arresto al primo annullamento",
+    "next": "Cambiare il bersaglio del secondo colpo."
+  },
+  {
+    "id": "KhzNpcFeyStrike1",
+    "summary": "PF temporanei con danni confermati e proposti",
+    "next": "Rifiutare i danni e controllare il beneficiario scelto."
+  },
+  {
+    "id": "KhzNpcElaMelee01",
+    "summary": "Secondo colpo, richiesta unica di TS e stordimento",
+    "next": "Alternare attacco in mischia e a distanza nello stesso turno."
+  },
+  {
+    "id": "KhzNpcElaRange01",
+    "summary": "Due messaggi distinti e notifica ripetuta del primo",
+    "next": "Verificare contatore e salvataggio dopo il cambio del turno."
+  },
+  {
+    "id": "KhzNpcElaBrain01",
+    "summary": "Effetto sul solo bersaglio che fallisce il TS",
+    "next": "Ripetere il TS e verificare la rimozione al limite."
+  },
+  {
+    "id": "KhzNpcElaEgo0001",
+    "summary": "Bonus Carisma, paura, equipaggiamento e formula CA",
+    "next": "Indossare uno scudo durante lo scontro.",
+    "suite": "tools/test-remediation-lifecycle.mjs",
+    "assertions": [
+      "assert.equal(actor.effects.length, 0, \"The CHA already in the NPC AC must not be added twice\");",
+      "assert.deepEqual(actor.effects[0].system.changes[0], {key: \"system.attributes.ac.bonus\", value: \"-4\", type: \"add\", priority: 20});",
+      "assert.equal(actor.system.attributes.ac.formula, originalFormula, \"The original NPC formula remains intact\");"
+    ]
+  },
+  {
+    "id": "KhzNpcElaAppeal1",
+    "summary": "Scambio con alleato, bersaglio e ripristino su errore",
+    "next": "Rimuovere l’alleato durante la scelta."
+  },
+  {
+    "id": "KhzRadVerdict001",
+    "summary": "Danno, soglia per il TS e drenaggio concorrente",
+    "next": "Provare slot del Patto con livello coincidente.",
+    "suite": "tools/test-radiant-verdict.mjs",
+    "assertions": [
+      "assert.equal(extra.at(-1).formula, \"6d8\"); assert.equal(extra.at(-1).options.damageType, \"radiant\");",
+      "assert.equal(saves - before, Number(level >= 4)); assert.equal(drains.length, 1);",
+      "assert.equal(separate[0].data.damage.parts[0].custom.formula, \"14d8\");",
+      "assert.equal([...a, ...b].reduce((sum, entry) => sum + entry.count, 0), 4);"
+    ]
+  },
+  {
+    "id": "KhzCampDefense01",
+    "summary": "Svantaggio nel tracker anche con attaccante invisibile",
+    "next": "Confrontare due tiri da fonti differenti.",
+    "suite": "tools/test-campaign-features.mjs",
+    "assertions": [
+      "assert.equal(incoming.disadvantage, true);",
+      "assert.equal(unseen.disadvantage, true, \"Lo svantaggio vale anche se l'attaccante non è visibile\"); visible = true;",
+      "assert.equal(trackerAdditions, 1, \"Midi 14 deve ricevere lo svantaggio nel tracker del tiro\");"
+    ]
+  },
+  {
+    "id": "KhzCampPremon001",
+    "summary": "Un solo accumulo per evento, limite e scadenza",
+    "next": "Due colpi successivi della stessa attività.",
+    "suite": "tools/test-campaign-features.mjs",
+    "assertions": [
+      "assert.equal(garun.effects.length, 1); assert.equal(garun.effects[0].flags[MODULE].stacks, 1);",
+      "assert.equal(garun.effects[0].start.combatant, \"c0\", \"Off-turn effect expires at defender's next start\");",
+      "assert.equal(garun.effects[0].system.changes[0].value, \"2\");"
+    ]
+  },
+  {
+    "id": "KhzCampReason01x",
+    "summary": "Una richiesta e consumo solo alla conferma",
+    "next": "Rifiutare alternando prova e tiro salvezza.",
+    "suite": "tools/test-campaign-cat-integration.mjs",
+    "assertions": [
+      "assert.equal(prompts, 1);",
+      "assert.equal(item.system.uses.spent, canceled ? 0 : 1);"
+    ]
+  },
+  {
+    "id": "KhzCampLucky001x",
+    "summary": "Elusione su Intelligenza, dipendenza e dimezzamento",
+    "next": "Controllare il danno finale su successo e fallimento.",
+    "suite": "tools/test-campaign-features.mjs",
+    "assertions": [
+      "assert.equal(campaign.intelligenceEvasion(intSave, {actor: theldarion}, new Set([\"int\"])), false);",
+      "assert.equal(campaign.intelligenceEvasion(intSave, {actor: theldarion}, new Set([\"int\"])), true);",
+      "assert.equal(campaign.intelligenceEvasion({saveActivity: {damage: {onSave: \"none\"}}}, {actor: theldarion}, new Set([\"int\"])), false);",
+      "assert.equal(campaign.intelligenceEvasion(intSave, {actor: theldarion}, new Set([\"wis\"])), false);",
+      "evasion.disabled = true; assert.equal(campaign.intelligenceEvasion(intSave, {actor: theldarion}, new Set([\"int\"])), false);"
+    ]
+  },
+  {
+    "id": "KhzGuardRegen001",
+    "summary": "Cura entro il massimo effettivo e blocco a zero",
+    "next": "Verificare un effetto che impedisce la cura.",
+    "suite": "tools/test-campaign-features.mjs",
+    "assertions": [
+      "await Promise.all([regen(context), regen(context)]); assert.equal(guardian.system.attributes.hp.value, 60);",
+      "await regen(context); assert.equal(guardian.system.attributes.hp.value, 0);",
+      "await regen(context); assert.equal(guardian.system.attributes.hp.value, 80);"
+    ]
+  },
+  {
+    "id": "KhzGinevraEmbr01",
+    "summary": "Integrazione con Midi, spesa annullata e limite della cura",
+    "next": "Due colpi dalla stessa attività su due token dello stesso PNG.",
+    "suite": "tools/test-ginevra-damage-integration.mjs",
+    "assertions": [
+      "assert.equal(victim.system.attributes.hp.value, 151);",
+      "assert.equal(effect.flags['khuzoe-automations'].charges, 25, 'An aborted damage workflow refunds charges');",
+      "assert.equal(victim.system.attributes.hp.value, 200, 'Healing caps at maximum HP when invoked by the owner');"
+    ]
+  },
+  {
+    "id": "KhzArtCannon0001",
+    "summary": "Due torrette, costo, posizione, distruzione e riparazione",
+    "next": "Confermare se le torrette possono avere un massimo modificato.",
+    "suite": "tools/test-campaign-summons.mjs",
+    "assertions": [
+      "assert.equal(items.cannon.system.uses.spent, 2); assert.equal(items.cannon.system.uses.max, \"2\");",
+      "assert.deepEqual([cannonToken.width, cannonToken.height, cannonToken.x, cannonToken.y], [0.5, 0.5, 49975, 39975]);",
+      "assert.equal(damage[\"flags.\" + MODULE + \".campaignSummon.destroyed\"],true);"
+    ]
+  },
+  {
+    "id": "KhzThunderHand01",
+    "summary": "PF e CA della mano, primo colpo e doppio clic",
+    "next": "Ripetere dopo il passaggio al turno successivo.",
+    "suite": "tools/test-campaign-summons.mjs",
+    "assertions": [
+      "assert.equal(hand.system.attributes.hp.max, 50); assert.equal(hand.system.attributes.ac.flat, 20);",
+      "assert.equal(await cmd(\"hand\",\"firstStrike\", hand, {...handTargets, castRequest:\"same-click\"}),true);",
+      "await assert.rejects(cmd(\"hand\",\"firstStrike\", hand, {...handTargets, castRequest:\"same-click\"}),/scaduto/);"
+    ]
+  },
+  {
+    "id": "KhzCallNythera01",
+    "summary": "Limite di evocazione e proposta di rinascita",
+    "next": "Provare il comando da vivi e dopo tre fallimenti, poi verificare posizione, PF e rimozione di Nythera.",
+    "suite": "tools/test-campaign-summons.mjs",
+    "assertions": [
+      "await assert.rejects(cast(\"nythera\",\"nythera\",null,[point(\"\",null,dragon.uuid)]),/esaurita/);",
+      "assert.equal(summonsOf(owner,\"nythera\").length, 1); game.user = gm;",
+      "assert.match(plans.at(-1).content,/PF rimasti/); assert.equal(summons.has(ny.id),true); game.user = gm;"
+    ]
+  },
+  {
+    "id": "KhzSummonFey0001",
+    "summary": "Slot del Patto, PF, CA e attacco dello spirito",
+    "next": "Cambiare variante quando è già attiva una concentrazione.",
+    "suite": "tools/test-campaign-summons.mjs",
+    "assertions": [
+      "assert.equal(owner.system.spells.pact.value,0); assert.equal(creature.system.attributes.hp.max,60);",
+      "assert.equal(creature.system.attributes.ac.flat,16); assert.equal(summonsOf(owner,\"woodland\").length,0);",
+      "assert.equal(creature.items[0].system.activities.blade.attack.bonus,\"12\");"
+    ]
+  },
+  {
+    "id": "KhzConjureFey001",
+    "summary": "Perdita del controllo e passaggio a ostile",
+    "next": "Concludere il tempo massimo dopo la perdita di concentrazione.",
+    "suite": "tools/test-campaign-summons.mjs",
+    "assertions": [
+      "assert.equal(summonsOf(owner,\"spirit\").length,0); assert.equal(summonsOf(owner,\"fey\").length,1);",
+      "assert.equal(summonState(hostile).hostile,true); assert.equal(summons.get(hostile.id).token.disposition,-1);",
+      "assert.equal(summonsOf(owner,\"fey\").length,0); assert.equal(summonsOf(owner,\"hand\").length,1);"
+    ]
+  },
+  {
+    "id": "KhzWoodlandFey01",
+    "summary": "Compensazione degli errori e iniziativa condivisa",
+    "next": "Eliminare un gruppo senza alterare l’altro.",
+    "suite": "tools/test-campaign-summons.mjs",
+    "assertions": [
+      "await assert.rejects(cast(\"woodland\",\"woodland\",\"4\",[point(\"\",null,fey.uuid), point(\"\",null,fey.uuid)],{base:2}),/spawn-failure/);",
+      "await assert.rejects(cast(\"woodland\",\"woodland\",\"4\",[point(\"\",null,fey.uuid), point(\"\",null,sprite.uuid)],{base:2}), /initiative-failure/);",
+      "assert.deepEqual(combat.rolls.map(r => [r.actor, r.flavor]), [[firstFey, \"Conjure Woodland Beings · Iniziativa di gruppo\"]]);"
+    ]
+  }
+]

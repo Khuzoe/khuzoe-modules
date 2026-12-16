@@ -1,3 +1,5 @@
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {nearbyTokens} from "./movement-compat.mjs";
 import {adjustAppliedDamage, appliedDamageAmount} from "./damage-adjustment.mjs";
@@ -91,7 +93,7 @@ function sameToken(left, right) {
 }
 
 function ownerUserId(document) {
-  return globalThis.cat.utils.queryUtils.firstOwner(document, true) ?? game.user.id;
+  return toolkit().utils.queryUtils.firstOwner(document, true) ?? game.user.id;
 }
 
 function itemActivity(item, id) {
@@ -151,7 +153,7 @@ export function sneakAttackFormula(actor) {
 }
 
 function qualifiesSneakAttackWeapon(workflow) {
-  const {workflowUtils} = globalThis.cat.utils;
+  const {workflowUtils} = toolkit().utils;
   if (workflowUtils.isAttackType(workflow, "rangedWeaponAttack")) return true;
   return workflowUtils.isAttackType(workflow, "meleeWeaponAttack")
     && itemHasProperty(workflow?.item, "fin");
@@ -163,7 +165,7 @@ function sneakCombatContext(token) {
     token: document,
     tokenId: document?.id ?? "actor",
     data: document
-      ? globalThis.cat.utils.tokenUtils.getCombatData(document)
+      ? toolkit().utils.tokenUtils.getCombatData(document)
       : {inCombat: false}
   };
 }
@@ -175,7 +177,7 @@ function sneakAttackStamps(item) {
 
 function hasAdjacentEnemyOfTarget(target, source) {
   if (!target || !source) return false;
-  const {tokenUtils} = globalThis.cat.utils;
+  const {tokenUtils} = toolkit().utils;
   return nearbyTokens(target, 5, {
     disposition: "all",
     includeIncapacitated: false,
@@ -205,6 +207,8 @@ function hasSneakAttackCondition(workflow, target, source) {
   return hasAdjacentEnemyOfTarget(target, source);
 }
 
+import {sneakPlan} from "./engine/class-combat.mjs";
+import {createEffect as createClassEffect} from "./expanded-spells-2014.mjs";
 export async function applySneakAttack({workflow, document, token} = {}) {
   if (!workflow || !document || !qualifiesSneakAttackWeapon(workflow)) return false;
   return withDocumentLock(document, "sneak-attack", async () => {
@@ -214,20 +218,23 @@ export async function applySneakAttack({workflow, document, token} = {}) {
 
   const context = sneakCombatContext(token ?? workflow.token);
   const stamps = sneakAttackStamps(document);
-  if (globalThis.cat.utils.combatUtils.isStampedThisTurn(stamps, context.tokenId, context.data)) return false;
+  if (toolkit().utils.combatUtils.isStampedThisTurn(stamps, context.tokenId, context.data)) return false;
   if (!hasSneakAttackCondition(workflow, hits[0], context.token)) return false;
 
-  const use = await globalThis.cat.utils.dialogUtils.confirmUseItem(document, {
+  const use = await toolkit().utils.dialogUtils.confirmUseItem(document, {
     userId: ownerUserId(document.actor ?? workflow.actor)
   });
   if (!use) return false;
 
-  await globalThis.cat.utils.workflowUtils.bonusDamage(workflow, sneakAttackFormula(document.actor ?? workflow.actor), {
+  const strike=await sneakPlan(workflow,document.actor??workflow.actor,sneakAttackFormula(document.actor??workflow.actor),hits,createClassEffect);
+  if(workflow.aborted)return false;
+  await toolkit().utils.workflowUtils.bonusDamage(workflow, strike.formula, {
     damageType: workflow.defaultDamageType
   });
   workflow.khuzoeSneakAttackApplied = true;
+  try{await strike.resolve?.();}catch(e){console.warn("Khuzoe | Colpo astuto",e);}
   if (context.data.inCombat) {
-    const updated = globalThis.cat.utils.combatUtils.addTurnStamp(stamps, context.tokenId, context.data);
+    const updated = toolkit().utils.combatUtils.addTurnStamp(stamps, context.tokenId, context.data);
     await updateDocumentSafely(document, {
       [`flags.${MODULE_ID}.sneakAttackStamps`]: updated
     });
@@ -237,14 +244,14 @@ export async function applySneakAttack({workflow, document, token} = {}) {
 }
 
 function actorCanReact(actor) {
-  if (!actor || globalThis.cat.utils.actorUtils.hasUsedReaction(actor)) return false;
+  if (!actor || toolkit().utils.actorUtils.hasUsedReaction(actor)) return false;
   if (Number(actor?.system?.attributes?.hp?.value ?? 1) <= 0) return false;
   return !values(actor?.statuses).some(status => INCAPACITATING_STATUSES.has(String(status)));
 }
 
 function canSeeAttacker(defender, attacker) {
   try {
-    return globalThis.MidiQOL?.canSee?.(defender?.object, attacker?.object) ?? true;
+    return combatService()?.canSee?.(defender?.object, attacker?.object) ?? true;
   } catch (_error) {
     return true;
   }
@@ -259,7 +266,7 @@ export async function useUncannyDodge({workflow, targetToken, sourceToken, ditem
   const defender = tokenDocument(targetToken);
   const attacker = tokenDocument(workflow?.token);
   if (!actorCanReact(actor) || !workflow || !ditem) return false;
-  if (!globalThis.cat.utils.workflowUtils.isAttackType(workflow, "attack")) return false;
+  if (!toolkit().utils.workflowUtils.isAttackType(workflow, "attack")) return false;
   if (!canSeeAttacker(defender, attacker)) return false;
 
   const hits = targetDocuments(workflow, "hitTargets");
@@ -267,7 +274,7 @@ export async function useUncannyDodge({workflow, targetToken, sourceToken, ditem
   const damage = incomingDamage(ditem);
   if (damage <= 0) return false;
 
-  const use = await globalThis.cat.utils.dialogUtils.confirmUseItem(document, {
+  const use = await toolkit().utils.dialogUtils.confirmUseItem(document, {
     userId: ownerUserId(actor)
   });
   if (!use) return false;

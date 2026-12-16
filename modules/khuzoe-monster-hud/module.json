@@ -1,8 +1,8 @@
 {
   "id": "khuzoe-monster-hud",
-  "title": "Khuzoe Monster HUD",
-  "description": "Overlay minimale per usare rapidamente azioni, Multiattack, tiri salvezza, abilità, incantesimi e risorse leggendarie di NPC e personaggi D&D 5e.",
-  "version": "0.1.2",
+  "title": "Khuzoe Action Bar",
+  "description": "Hotbar compatta di PG e PNG per D&D 5e con azioni, grimorio, prove, TS, consumabili e macro personali di Foundry.",
+  "version": "0.4.1",
   "authors": [
     {
       "name": "Khuzoe"
@@ -28,7 +28,8 @@
     "scripts/main.js"
   ],
   "styles": [
-    "styles/monster-hud.css"
+    "styles/monster-hud.css",
+    "styles/action-bar.css"
   ],
   "languages": [
     {

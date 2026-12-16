@@ -1,12 +1,33 @@
 {
   "KHMH": {
     "Config": {
-      "Title": "Monster HUD — {name}",
-      "Intro": "Choose quick abilities and configure the Multiattack groups shown in the overlay.",
+      "Suggest": "Automatic",
+      "Clear": "Clear",
+      "Only": "On bar",
+      "Type_all": "All",
+      "Type_weapon": "Weapons",
+      "Type_feat": "Features",
+      "Type_spell": "Spells",
+      "Type_other": "Other",
+      "Search": "Search by name…",
+      "Manual": "Custom",
+      "Auto": "Automatic suggestions",
+      "Shortcuts": "shortcuts",
+      "Left": "Move left",
+      "Right": "Move right",
+      "Unpin": "Unpin from inventory",
+      "Remove": "Remove from bar",
+      "Full": "Bar full. Deselect a shortcut to free a slot.",
+      "Arrange": "Choose actions below. Drag the icons to reorder them.",
+      "PinNote": "Personal pins come first.",
+      "Overflow": "Extra shortcuts appear under …",
+      "NoMatch": "No matching actions.",
+      "Title": "Action Bar — {name}",
+      "Intro": "Choose which actions and spells to keep at hand.",
       "QuickActions": "Quick abilities",
-      "QuickActionsHint": "Each ability appears once and uses the artwork from its Item sheet.",
+      "QuickActionsHint": "Choose the actions to keep on the bar. Spells appear as shortcuts only when you select them here.",
       "AutoQuick": "Suggest actions automatically when selection is empty",
-      "NoActions": "This NPC has no usable abilities.",
+      "NoActions": "No actions available on this actor.",
       "Multiattack": "Multiattack groups",
       "MultiattackHint": "Select its abilities and clearly set how many times each one can be used. A shared pool remains available for free combinations.",
       "AddGroup": "Add group",
@@ -17,7 +38,7 @@
       "TimesHint": "Number of times this ability can be used in the Multiattack",
       "DeleteGroup": "Delete group",
       "Save": "Save configuration",
-      "Saved": "Monster HUD configuration saved.",
+      "Saved": "Action Bar configuration saved.",
       "GroupModes": {
         "fixed": "Quantity per ability",
         "shared": "Free choice (total pool)"
@@ -26,13 +47,14 @@
     "HUD": {
       "NPC": "NPC",
       "Quick": "Quick actions",
-      "Configure": "Configure Monster HUD",
-      "Pin": "Pin or release this monster",
+      "Configure": "Configure Action Bar",
+      "Pin": "Pin or unpin this token",
       "Collapse": "Collapse or expand",
       "ResetTurn": "Reset turn counters",
       "Spells": "Spells",
       "LegendaryActions": "Legendary actions remaining",
       "LegendaryResistances": "Legendary resistances remaining",
+      "AdjustResource": "Click to spend one point, Shift + click to restore one.",
       "ResistSave": "Turn the latest failed save into a success",
       "Drag": "Drag the HUD; double-click its header to reset the position",
       "RevealName": "Reveal name",
@@ -43,35 +65,82 @@
       "ActionSpent": "This ability appears depleted. Use is still allowed."
     },
     "Errors": {
-      "WrongSystem": "Khuzoe Monster HUD requires the D&D 5e system.",
+      "WrongSystem": "Khuzoe Action Bar requires the D&D 5e system.",
       "ActorUnavailable": "The Actor to configure is unavailable.",
-      "OwnerRequired": "You must own the Actor to configure its Monster HUD.",
+      "OwnerRequired": "You must own the Actor to configure its Action Bar.",
       "ActionFailed": "The action was not completed: {message}"
     },
     "Settings": {
       "Enabled": {
-        "Name": "Enable Monster HUD",
+        "Name": "Enable Action Bar",
         "Hint": "Show the overlay when controlling an NPC or player-character token."
       },
       "FollowCombat": {
         "Name": "Follow current combatant",
-        "Hint": "When no token is controlled, automatically show the NPC whose turn it is."
+        "Hint": "If no token is selected, follow the current combatant when you control it."
       },
       "AllowOwners": {
         "Name": "Allow NPC owners to use the HUD",
         "Hint": "Allow player owners of an NPC to use its overlay. Player characters are always available to their owners."
       },
       "Anchor": {
-        "Name": "Horizontal position",
+        "Name": "Floating overlay position",
         "Hint": "Choose the overlay's anchor point.",
         "Left": "Left",
         "Center": "Center",
         "Right": "Right"
       },
       "Scale": {
-        "Name": "Overlay scale",
-        "Hint": "Resize Monster HUD on your client."
+        "Name": "Action bar scale",
+        "Hint": "Resize Action Bar on your client."
+      },
+      "Docked": {
+        "Name": "Integrate with the hotbar",
+        "Hint": "Use Foundry’s central hotbar. Turn off to restore the movable overlay."
       }
+    },
+    "Bar": {
+      "action": "Action",
+      "bonus": "Bonus action",
+      "reaction": "Reaction",
+      "timing": "Activation time",
+      "allTiming": "Show all actions",
+      "slots": "Slots",
+      "actions": "Actions",
+      "standard": "Standard",
+      "inventory": "Consumables",
+      "macros": "Macros",
+      "back": "Back",
+      "check": "Check",
+      "save": "Saves",
+      "dodge": "Dodge",
+      "dash": "Dash",
+      "disengage": "Disengage",
+      "help": "Help",
+      "hide": "Hide",
+      "search": "Search",
+      "ready": "Ready",
+      "interact": "Interact",
+      "initiative": "Initiative",
+      "skills": "Skills",
+      "book": "Spellbook",
+      "more": "More actions",
+      "granted": "Actions granted by effects",
+      "pact": "Pact",
+      "emptyActions": "No quick actions. Choose some using the gear.",
+      "emptyBag": "This token has no consumables.",
+      "types": "types",
+      "objects": "items",
+      "consume": "Consume 1",
+      "undo": "Undo consumption",
+      "use": "Use",
+      "Unavailable": "Activity unavailable",
+      "NoSlot": "No spell slots",
+      "Spent": "No uses left",
+      "NoActivity": "No activity. Right-click for item details.",
+      "Effect": "Effect applied",
+      "Declared": "Action declared",
+      "shortcut": "Action bar · key {number}"
     }
   }
 }

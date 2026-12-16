@@ -1,3 +1,7 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {toolkit} from "./runtime/provider.mjs";
+import {passive} from "./engine/programs.mjs";
+import {executionId, writeBalances} from "./automation-runtime.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
@@ -11,9 +15,8 @@ const slug = text => String(text ?? "").normalize("NFD").replace(/[\u0300-\u036f
 const automated = item => item?.flags?.cat?.automation?.source === MODULE && !item.isSuppressed && !item.disabled;
 const feature = (actor, identifier) => values(actor?.items).find(item => item.type === "feat" && item.system?.identifier === identifier && automated(item));
 const state = actor => actor?.flags?.[MODULE]?.armorer ?? {};
-const userId = actor => cat.utils.queryUtils?.firstOwner?.(actor, true) ?? game.user.id;
-const inform = message => globalThis.ui?.notifications?.warn?.(message);
-const randomId = () => globalThis.crypto.randomUUID();
+const userId = actor => toolkit().utils.queryUtils?.firstOwner?.(actor, true) ?? game.user.id;
+const inform = message => khuzoeLog.warn(message);
 export const ARMORER_IDS = Object.freeze({armor: "arcane-armor", model: "armor-model", gauntlets: "thunder-gauntlets",
   field: "defensive-field", launcher: "lightning-launcher", steps: "powered-steps", dampening: "dampening-field"});
 const definitions = [
@@ -50,7 +53,7 @@ export async function applyArmorerAlias(item, automation, apply) {
   await updateDocumentSafely(item, {"system.identifier": automation.identifier, "system.source.rules": automation.rules});
   try {
     const result = await apply();
-    if (item.flags?.cat?.automation?.source !== MODULE || item.flags.cat.automation.version !== automation.version) throw new Error("Armorer: CAT non ha applicato l'automazione.");
+    if (item.flags?.cat?.automation?.source !== MODULE || item.flags.cat.automation.version !== automation.version) throw new Error("Armorer · Automazione non applicata.");
     return result;
   } catch (error) { await updateDocumentSafely(item, old); throw error; }
 }
@@ -114,11 +117,11 @@ function armorChoices(actor) {
     && ["light", "medium", "heavy"].includes(item.system?.type?.value ?? item.system?.armor?.type));
 }
 async function chooseModel(actor) {
-  return cat.utils.dialogUtils.buttonDialog("Armor Model", "<p>Scegli il modello dell'armatura. Devi avere a disposizione gli strumenti da fabbro.</p>",
+  return toolkit().utils.dialogUtils.buttonDialog("Armor Model", "<p>Scegli il modello dell'armatura. Devi avere a disposizione gli strumenti da fabbro.</p>",
     [["Guardian", "guardian"], ["Infiltrator", "infiltrator"], ["Annulla", false]], {userId: userId(actor)});
 }
 async function chooseAbility(actor) {
-  return cat.utils.dialogUtils.buttonDialog("Armi dell'armatura", "<p>Quale caratteristica vuoi usare per colpire e per i danni delle armi dell'armatura?</p>",
+  return toolkit().utils.dialogUtils.buttonDialog("Armi dell'armatura", "<p>Quale caratteristica vuoi usare per colpire e per i danni delle armi dell'armatura?</p>",
     [["Intelligenza", "int"], ["Forza / Destrezza", "ordinary"], ["Annulla", false]], {userId: userId(actor)});
 }
 export async function prepareArmorerUse({workflow, document} = {}) {
@@ -127,7 +130,7 @@ export async function prepareArmorerUse({workflow, document} = {}) {
   const id = item.system?.identifier;
   if (id === ARMORER_IDS.armor) {
     const choices = armorChoices(actor);
-    const selected = choices.length ? await cat.utils.dialogUtils.buttonDialog("Arcane Armor", "<p>Puoi associare un'armatura dell'inventario oppure continuare senza. Non è necessario indossarla.</p>",
+    const selected = choices.length ? await toolkit().utils.dialogUtils.buttonDialog("Arcane Armor", "<p>Puoi associare un'armatura dell'inventario oppure continuare senza. Non è necessario indossarla.</p>",
       [["Continua senza armatura", "none"], ...choices.map(armor => [armor.name, armor.uuid]), ["Annulla", false]], {userId: userId(actor)}) : "none";
     if (!selected) return true;
     const armorUuid = selected === "none" ? null : selected;
@@ -147,7 +150,7 @@ export async function prepareArmorerUse({workflow, document} = {}) {
       inform("Defensive Field: non rimangono usi prima del prossimo riposo lungo."); return true;
     }
     if (id === ARMORER_IDS.field && Number(actor.system?.attributes?.hp?.temp ?? 0) >= artificerLevel(actor)) {
-      const yes = await cat.utils.dialogUtils.buttonDialog("Defensive Field", `<p>Sostituire i ${Number(actor.system.attributes.hp.temp)} PF temporanei attuali con ${artificerLevel(actor)} PF temporanei, consumando un uso?</p>`,
+      const yes = await toolkit().utils.dialogUtils.buttonDialog("Defensive Field", `<p>Sostituire i ${Number(actor.system.attributes.hp.temp)} PF temporanei attuali con ${artificerLevel(actor)} PF temporanei, consumando un uso?</p>`,
         [["Sostituisci", true], ["Annulla", false]], {userId: userId(actor)});
       if (!yes) return true;
     }
@@ -155,7 +158,7 @@ export async function prepareArmorerUse({workflow, document} = {}) {
       if (values(workflow.targets).length > 1) { inform(`${item.name}: scegli un solo bersaglio per questo attacco.`); return true; }
       const activity = workflow.activity.toObject?.() ?? structuredClone(workflow.activity);
       activity.attack.ability = state(actor).ability === "ordinary" ? (id === ARMORER_IDS.gauntlets ? "str" : "dex") : "int";
-      cat.utils.workflowUtils.setActivity(workflow, activity);
+      toolkit().utils.workflowUtils.setActivity(workflow, activity);
     }
   }
 }
@@ -168,7 +171,7 @@ function setupSocket() {
 }
 async function command(actor, data) {
   setupSocket();
-  const gm = cat.utils.queryUtils?.gmUser?.() ?? game.users?.activeGM;
+  const gm = toolkit().utils.queryUtils?.gmUser?.() ?? game.users?.activeGM;
   const payload = {...data, actorUuid: actor.uuid};
   if (gm?.id && gm.id !== game.user.id) {
     if (!socket) throw new Error("Armorer: collegamento al GM non disponibile.");
@@ -197,13 +200,27 @@ export async function executeArmorerCommand({actorUuid, action, ...data}) {
       if (!items.length || spent >= Number(actor.system.attributes.prof) || (previous.fieldUses ?? []).includes(data.id)) return false;
       const uses = items.map(item => Number(item.system.uses.spent ?? 0));
       const updated = [];
+      const rollback = async () => {
+        for (const item of updated.splice(0)) {
+          if (!await writeBalances(item, {"system.uses.spent": uses[items.indexOf(item)]},
+            {local: true, key: data.id, event: "rimborso Defensive Field"})) {
+            khuzoeLog.warn("Defensive Field · Verifica il rimborso degli usi.");
+          }
+        }
+      };
       try {
-        for (const item of items) { await item.update({"system.uses.spent": spent + 1}); updated.push(item); }
+        for (const item of items) {
+          if (!await writeBalances(item, {"system.uses.spent": spent + 1}, {local: true, key: data.id, event: "Defensive Field"})) {
+            await rollback();
+            return false;
+          }
+          updated.push(item);
+        }
         const applied = await actor.update({"system.attributes.hp.temp": artificerLevel(actor), [`flags.${MODULE}.temporaryHPSource`]: items[0].uuid,
           [`flags.${MODULE}.armorer.fieldUses`]: [...(previous.fieldUses ?? []), data.id].slice(-64)});
-        if (!applied) throw new Error("Defensive Field: applicazione dei PF temporanei annullata.");
+        if (!applied || actor.system.attributes.hp.temp !== artificerLevel(actor) || !state(actor).fieldUses?.includes(data.id)) throw new Error("Defensive Field: applicazione dei PF temporanei annullata.");
       } catch (error) {
-        for (const item of updated) await item.update({"system.uses.spent": uses[items.indexOf(item)]});
+        await rollback();
         throw error;
       }
       return true;
@@ -227,7 +244,7 @@ export async function finishArmorerUse({workflow} = {}) {
     const applied = await command(workflow.actor, workflow.khuzoeArmorerChoice);
     if (!applied) inform("Armorer: la configurazione è cambiata; ripeti la scelta.");
   } else if (workflow.item?.system?.identifier === ARMORER_IDS.field) {
-    await command(workflow.actor, {action: "field", id: workflow.id ?? workflow.uuid ?? randomId()});
+    await command(workflow.actor, {action: "field", id: executionId(workflow)});
   }
 }
 export async function launcherBonus({workflow} = {}) {
@@ -235,18 +252,24 @@ export async function launcherBonus({workflow} = {}) {
   if (!actor || workflow.aborted || workflow.khuzoeLauncherAsked || !workflow.attackRoll || !values(workflow.hitTargets).length
     || !launcherTurn(actor) || state(actor).launcher?.turn === launcherTurn(actor)) return;
   workflow.khuzoeLauncherAsked = true;
-  const accepted = await cat.utils.dialogUtils.buttonDialog("Lightning Launcher", "<p>Aggiungere 1d6 da fulmine a questo colpo? Una volta in ciascun tuo turno.</p>",
+  const accepted = await toolkit().utils.dialogUtils.buttonDialog("Lightning Launcher", "<p>Aggiungere 1d6 da fulmine a questo colpo? Una volta in ciascun tuo turno.</p>",
     [["Aggiungi 1d6", true], ["Non ora", false]], {userId: userId(actor)});
   if (!accepted) return;
-  const id = workflow.id ?? workflow.uuid ?? randomId();
+  const id = executionId(workflow);
   if (!await command(actor, {action: "launcherReserve", id, turn: launcherTurn(actor)})) return;
-  try { await cat.utils.workflowUtils.bonusDamage(workflow, "1d6", {damageType: "lightning"}); }
+  try { await toolkit().utils.workflowUtils.bonusDamage(workflow, "1d6", {damageType: "lightning"}); }
   catch (error) { await command(actor, {action: "launcherRefund", id}); throw error; }
 }
 export function gauntletExpiry(actor) {
   const combat = combatFor(actor), combatant = values(combat?.combatants).find(c => c.actor?.uuid === actor.uuid);
   return {duration: {value: combatant ? 1 : 6, units: combatant ? "turns" : "seconds", expiry: "turnStart", expired: false},
     ...(combatant ? {start: {combat: combat.id, combatant: combatant.id, round: combat.round, turn: combat.turn, initiative: combatant.initiative}} : {})};
+}
+export function gauntletMark(actor, item) {
+  return {name: `Thunder Gauntlets (${actor.name})`, img: item.img, origin: item.uuid, type: "base", transfer: false,
+      showIcon: 1, system: {changes: []}, ...gauntletExpiry(actor),
+      flags: {cat: {identifier: MARK, macros: {roll: [{source: MODULE, rules: "2014", identifier: MARK}]}},
+        dae: {specialDuration: [], expiryMode: "delete"}, [MODULE]: {gauntletSource: actor.uuid}}};
 }
 export async function gauntletsHit({workflow} = {}) {
   const actor = workflow?.actor;
@@ -258,12 +281,9 @@ export async function gauntletsHit({workflow} = {}) {
     if (!target || seen.has(target.uuid)) continue;
     seen.add(target.uuid);
     const existing = values(target.effects).find(effect => effect.flags?.cat?.identifier === MARK && effect.flags?.[MODULE]?.gauntletSource === actor.uuid);
-    const effect = {name: `Thunder Gauntlets (${actor.name})`, img: workflow.item.img, origin: workflow.item.uuid, type: "base", transfer: false,
-      showIcon: 1, system: {changes: []}, ...gauntletExpiry(actor),
-      flags: {cat: {identifier: MARK, macros: {roll: [{source: MODULE, rules: "2014", identifier: MARK}]}},
-        dae: {specialDuration: [], expiryMode: "delete"}, [MODULE]: {gauntletSource: actor.uuid}}};
+    const effect = gauntletMark(actor, workflow.item);
     if (existing) await updateDocumentSafely(existing, effect);
-    else await cat.utils.effectUtils.createEffects(target, [effect], {rules: "2014"});
+    else await toolkit().utils.effectUtils.createEffects(target, [effect], {rules: "2014"});
   }
 }
 export function gauntletDisadvantage({workflow, document} = {}) {
@@ -274,7 +294,9 @@ export function gauntletDisadvantage({workflow, document} = {}) {
 }
 export function dampeningStealth({document, actor, options, skillId, config} = {}) {
   actor ??= document?.actor;
-  if ((skillId ?? config?.skill) === "ste" && activeArmorModel(actor) === "infiltrator" && options) options.advantage = true;
+  if (!options || (skillId ?? config?.skill) !== "ste") return;
+  const model = activeArmorModel(actor);
+  if (passive(ARMORER_IDS.dampening, {model}, () => model === "infiltrator")) options.advantage = true;
 }
 async function clearDefensiveHP(actor) {
   const source = actor.flags?.[MODULE]?.temporaryHPSource;
@@ -288,7 +310,7 @@ export async function reconcileArmorer(actor) {
     const model = activeArmorModel(actor);
     const effects = values(actor.effects).filter(effect => effect.flags?.cat?.identifier === MODEL_EFFECT);
     if (!model) {
-      for (const effect of effects) await cat.utils.documentUtils.deleteDocument(effect);
+      for (const effect of effects) await toolkit().utils.documentUtils.deleteDocument(effect);
       if (values(actor.statuses).includes("dead")) {
         await clearDefensiveHP(actor);
         await actor.update({[`flags.${MODULE}.armorer.armorUuid`]: null, [`flags.${MODULE}.armorer.model`]: null});
@@ -298,15 +320,16 @@ export async function reconcileArmorer(actor) {
     const otherSteps = values(actor.items).some(item => item.system?.identifier === ARMORER_IDS.steps && !automated(item)
       && values(item.effects).some(effect => !effect.disabled && !effect.isSuppressed && effect.transfer
         && (effect.system?.changes ?? []).some(change => change.key === "system.attributes.movement.walk" && Number(change.value) === 5)));
-    const changes = model === "infiltrator" && !otherSteps ? [{key: "system.attributes.movement.walk", type: "add", value: "5", priority: 20}] : [];
+    const bonus = passive(ARMORER_IDS.steps, {model, otherSteps}, () => model === "infiltrator" && !otherSteps ? 5 : 0);
+    const changes = bonus ? [{key: "system.attributes.movement.walk", type: "add", value: String(bonus), priority: 20}] : [];
     const origin = feature(actor, ARMORER_IDS.model) ?? feature(actor, ARMORER_IDS.armor);
     const name = `Arcane Armor — ${model === "guardian" ? "Guardian" : "Infiltrator"}`;
     if (effects[0]) {
       if (effects[0].name !== name || JSON.stringify(effects[0].system?.changes) !== JSON.stringify(changes)) {
         await updateDocumentSafely(effects[0], {name, "system.changes": changes});
       }
-      for (const duplicate of effects.slice(1)) await cat.utils.documentUtils.deleteDocument(duplicate);
-    } else await cat.utils.effectUtils.createEffects(actor, [{name, img: origin.img, origin: origin.uuid, type: "base", transfer: false,
+      for (const duplicate of effects.slice(1)) await toolkit().utils.documentUtils.deleteDocument(duplicate);
+    } else await toolkit().utils.effectUtils.createEffects(actor, [{name, img: origin.img, origin: origin.uuid, type: "base", transfer: false,
       showIcon: 1, duration: {units: "seconds", value: null}, system: {changes}, flags: {cat: {identifier: MODEL_EFFECT}}}], {rules: "2014"});
   });
 }
@@ -315,16 +338,11 @@ export function registerArmorerHooks() {
   if (hooksInstalled) return;
   hooksInstalled = true;
   setupSocket();
-  if (globalThis.libWrapper) libWrapper.register(MODULE, "CONFIG.DND5E.activityTypes.attack.documentClass.prototype.prepareFinalData", function(wrapped, ...args) {
-    const result = wrapped(...args);
-    prepareArmorerActivity(this);
-    return result;
-  }, "WRAPPER");
   // Actors prepared before ready need only this derived range; no document update.
   for (const actor of values(game.actors)) for (const item of values(actor.items)) {
     if (automated(item) && item.system?.identifier === ARMORER_IDS.launcher) for (const activity of values(item.system.activities)) prepareArmorerActivity(activity);
   }
-  const authority = () => game.user?.id === (cat.utils.queryUtils?.gmUser?.() ?? game.users?.activeGM)?.id || (game.user?.isGM && !game.users?.activeGM);
+  const authority = () => game.user?.id === (toolkit().utils.queryUtils?.gmUser?.() ?? game.users?.activeGM)?.id || (game.user?.isGM && !game.users?.activeGM);
   for (const hook of ["updateItem", "deleteItem", "createItem"]) Hooks.on(hook, item => {
     if (authority() && item.actor && (item.uuid === state(item.actor).armorUuid || Object.values(ARMORER_IDS).includes(item.system?.identifier))) void reconcileArmorer(item.actor);
   });

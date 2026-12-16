@@ -1,8 +1,9 @@
-import { FLAGS, GROUP_MODES, MODULE_ID, TEMPLATES } from "./constants.js";
+import { FLAGS, GROUP_MODES, MODULE_ID, SETTINGS, TEMPLATES } from "./constants.js";
 import { collectActionOptions, configurationActor, findMatchingOption } from "./action-service.js";
 import { createGroup, normalizeConfig } from "./model.js";
 import { createInferredMultiattackGroups } from "./multiattack-inference.js";
 import { bindElements, HandlebarsApplicationV2 } from "./foundry-compat.js";
+import {ShortcutPicker} from "./shortcut-picker.js";
 
 export class MonsterHudConfig extends HandlebarsApplicationV2 {
   constructor(tokenDocument, { onSave, ...options } = {}) {
@@ -11,12 +12,19 @@ export class MonsterHudConfig extends HandlebarsApplicationV2 {
     this.actor = configurationActor(this.tokenDocument);
     this.onSave = onSave;
     this.draft = normalizeConfig(this.actor?.getFlag(MODULE_ID, FLAGS.CONFIG));
-    this.actionOptions = collectActionOptions(this.actor);
+    this.actionOptions = [...collectActionOptions(this.actor), ...collectActionOptions(this.actor, {spells:true})];
+    this.showGroups = game.settings.get?.(MODULE_ID, SETTINGS.DOCKED) === false;
+    if (!this.showGroups) {
+      // Keep old selections editable even if the embedded item is no longer usable.
+      const keep = new Set(this.draft.quick.map(ref => findMatchingOption(this.actionOptions, ref)));
+      this.actionOptions = this.actionOptions.filter(option => !option.passive
+        && (keep.has(option) || (option.hasActivities && option.itemType !== "consumable")));
+    }
     const hasReplaceableDraft = !this.draft.groups.length
       || (this.draft.groups.length === 1
         && this.draft.groups[0].name === "Multiattack"
         && !this.draft.groups[0].entries.length);
-    if (hasReplaceableDraft) {
+    if (this.showGroups && hasReplaceableDraft) {
       const inferred = createInferredMultiattackGroups(this.actor, this.actionOptions);
       if (inferred.length) this.draft.groups = inferred;
     }
@@ -49,6 +57,9 @@ export class MonsterHudConfig extends HandlebarsApplicationV2 {
 
   async _prepareContext(options = {}) {
     const context = await super._prepareContext(options);
+    if(!this.showGroups && !this.picker){
+      this.picker=await ShortcutPicker.create(this.tokenDocument?.actor??this.actor,this.draft);
+    }
     const selectedQuickKeys = new Set(this.draft.quick
       .map(reference => findMatchingOption(this.actionOptions, reference)?.key)
       .filter(Boolean));
@@ -67,7 +78,8 @@ export class MonsterHudConfig extends HandlebarsApplicationV2 {
       hasActions: this.actionOptions.length > 0,
       autoQuick: this.draft.autoQuick,
       quick,
-      groups: this.draft.groups.map((group, index) => ({
+      showGroups: this.showGroups,
+      groups: !this.showGroups ? [] : this.draft.groups.map((group, index) => ({
         ...this._prepareGroupContext(group),
         index,
         fixed: group.mode === "fixed",
@@ -93,6 +105,7 @@ export class MonsterHudConfig extends HandlebarsApplicationV2 {
 
   _onRender(context, options) {
     super._onRender(context, options);
+    if(!this.showGroups)return this.picker.mount(this.element.querySelector(".khmh-picker"));
     bindElements(this.element, '.khmh-config-group [data-field="mode"]', "change", event => {
       const card = event.currentTarget.closest(".khmh-config-group");
       if (card) card.dataset.groupMode = event.currentTarget.value;
@@ -101,13 +114,18 @@ export class MonsterHudConfig extends HandlebarsApplicationV2 {
 
   _capture(root = this.form) {
     if (!root) return;
+    if(this.picker){
+      this.draft=normalizeConfig({...this.draft,...this.picker.selection()});
+      return;
+    }
     const byKey = new Map(this.actionOptions.map(option => [option.key, option.ref]));
     const quick = [...root.querySelectorAll(".khmh-config-quick-row")]
       .filter(row => row.querySelector('[data-field="enabled"]')?.checked)
       .map(row => byKey.get(row.dataset.actionKey))
       .filter(Boolean);
 
-    const groups = [...root.querySelectorAll(".khmh-config-group")].map(card => ({
+    // The docked editor only changes shortcuts. Keep any floating HUD groups intact.
+    const groups = !this.showGroups ? this.draft.groups : [...root.querySelectorAll(".khmh-config-group")].map(card => ({
       id: card.dataset.groupId,
       name: card.querySelector('[data-field="name"]')?.value,
       mode: card.querySelector('[data-field="mode"]')?.value,
@@ -148,6 +166,7 @@ export class MonsterHudConfig extends HandlebarsApplicationV2 {
   async _save(form) {
     this._capture(form);
     if (!this.actor?.update) throw new Error(game.i18n.localize("KHMH.Errors.ActorUnavailable"));
+    if(!game.user?.isGM && !this.actor.isOwner)throw new Error(game.i18n.localize("KHMH.Errors.OwnerRequired"));
     await this.actor.update({
       [`flags.${MODULE_ID}.${FLAGS.CONFIG}`]: this.draft
     }, {
@@ -155,6 +174,7 @@ export class MonsterHudConfig extends HandlebarsApplicationV2 {
       // Prevent a UI-only flag from scheduling a character/Managed Actor upload.
       criptaWikiSyncCommand: true
     });
+    if(this.picker?.removedPins.length)await game.khuzoeInventory?.removePins?.(this.picker.actor,this.picker.removedPins);
     ui.notifications.info(game.i18n.localize("KHMH.Config.Saved"));
     this.onSave?.(this.draft);
     Hooks.callAll("khuzoeMonsterHud.configUpdated", this.actor, this.draft);

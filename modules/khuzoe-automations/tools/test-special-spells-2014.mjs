@@ -255,8 +255,12 @@ const heatCast = workflow(heat, "heatMetal", [enemyT], 4);
 syntheticHandler = async (data, item, targets) => data.type === "damage"
   ? damageResult(targets[0], 12, "fire") : {failedSaves: new Set()};
 selections.push("unable");
+const previousCombat = game.combat;
+game.combat = {started:true,id:"combat",round:3,turn:2,combatant:{actor:caster}};
 await finishSpecialSpell({workflow: heatCast});
 const heatRoot = effectFor(caster, "heat-metal");
+assert.equal(heatRoot.flags[MODULE].specialSpell.lastPulseTurn,"combat:3:2");
+game.combat = previousCombat;
 const held = effectFor(enemy, "heat-metal-held");
 assert.ok(held);
 assert.deepEqual(held.flags.dae.specialDuration, ["turnStartSource"]);

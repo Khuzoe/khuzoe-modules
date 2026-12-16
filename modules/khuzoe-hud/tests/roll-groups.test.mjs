@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { actorGroupKey, actorSignature, attackGroupKey, reducedAttackGroup, rollGroups } from "../scripts/roll-groups.mjs";
 
-const element = { matches: () => false, querySelector: () => null, querySelectorAll: () => [] };
+const element = { classList: { contains: () => false }, matches: () => false, querySelector: () => null, querySelectorAll: () => [] };
 const actor = { scene: "scene", actor: "actor", token: "source" };
 const message = (type, targets = []) => ({
   author: { id: "player" }, isContentVisible: true, speaker: actor, whisper: [],

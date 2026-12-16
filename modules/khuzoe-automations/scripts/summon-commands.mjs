@@ -1,19 +1,22 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {effectiveMaximum, writeBalances} from "./automation-runtime.mjs";
 import {runSnapshotActivityData} from "./activity-compat.mjs";
-import {CANNON_SIZE, MODULE, cannonModes, feature, isProp, modes, propImage, summonState, values} from "./summon-profiles.mjs";
+import {CANNON_SIZE, canReturnWithNythera, MODULE, cannonModes, feature, isProp, modes, propImage, summonState, values} from "./summon-profiles.mjs";
 import {ballistaAttackFormula, objectPower} from "./summon-models.mjs";
 import {actorTurn, dismiss, markCasterAction, redeployCannon, sendSummon, summonToken, summonsOf, turnId} from "./summon-service.mjs";
 import {pickPoint, select, summonDialog} from "./summon-dialog.mjs";
 
 const statePath = "flags." + MODULE + ".campaignSummon.";
 const bonusPath = "flags." + MODULE + ".summonBonus";
-async function spendBonus(owner) {
+async function spendBonus(owner, flexible = false) {
   const turn = actorTurn(owner);
   if (!turn) return null;
   const old = owner.flags?.[MODULE]?.summonBonus;
   const midiUsed = Number(owner.flags?.["midi-qol"]?.actions?.bonusActionsUsed ?? 0);
   const max = Number(owner.flags?.["midi-qol"]?.actions?.bonusActionsMax ?? 1);
   const used = Math.max(old?.turn === turn ? old.used : 0, midiUsed);
-  if (used >= max) throw Error("Azione bonus già utilizzata.");
+  if (!flexible && used >= max) throw Error("Azione bonus già utilizzata.");
   await owner.update({[bonusPath]: {turn, used: used + 1}});
   return old ?? null;
 }
@@ -67,14 +70,24 @@ export async function controlSummon(item, def, action, args, user) {
     return true;
   }
   if (action === "return") {
-    if (def.key !== "nythera") throw Error("Capacità non disponibile.");
+    if (def.key !== "nythera" || chosen.length !== 1) throw Error("Capacità non disponibile.");
+    if (!canReturnWithNythera(owner)) throw Error("Rinasci si può usare solo dopo la morte di Ran’Dra.");
     const token = summonToken(owner, scene), target = summonToken(first, scene), hp = Number(first.system.attributes.hp.value);
     if (!token || hp <= 0) throw Error("Servono il token di Ran’Dra e una Nythera con PF residui.");
     const before = {x: token.x, y: token.y, elevation: token.elevation};
-    await token.update({x: target.x, y: target.y, elevation: target.elevation}, {animate: false});
-    try { await owner.update({"system.attributes.hp.value": Math.min(hp, owner.system.attributes.hp.max),
-      "system.attributes.death.success": 0, "system.attributes.death.failure": 0}); }
-    catch (e) { await token.update(before, {animate: false}); throw e; }
+    const destination = {x: target.x, y: target.y, elevation: target.elevation};
+    try {
+      await token.update(destination, {animate: false});
+      if (Object.entries(destination).some(([field, value]) => token[field] !== value)
+        || !canReturnWithNythera(owner) || Number(first.system.attributes.hp.value) !== hp) {
+        throw Error("Rinasci interrotto. Verifica la posizione e le condizioni dei personaggi.");
+      }
+      const restored = Math.min(hp, effectiveMaximum(owner.system.attributes.hp));
+      if (!(restored > 0) || !await writeBalances(owner, {"system.attributes.hp.value": restored,
+        "system.attributes.death.success": 0, "system.attributes.death.failure": 0}, {local: true, event: "Rinasci"})) {
+        throw Error("Rinasci interrotto. Verifica i PF di Ran’Dra.");
+      }
+    } catch (e) { await token.update(before, {animate: false}); throw e; }
     await dismiss(first);
     for (const status of ["dead", "unconscious"]) if (owner.statuses.has(status)) await owner.toggleStatusEffect(status, {active: false});
     return true;
@@ -105,7 +118,7 @@ export async function controlSummon(item, def, action, args, user) {
       for (const a of chosen) if (summonState(a).extraTurn === stamp) await a.update({[statePath + "extraTurn"]: null});
       await owner.update({[bonusPath]: previous}); throw e;
     }
-    await MidiQOL.setBonusActionUsed?.(owner);
+    await combatService().setBonusActionUsed?.(owner);
     return true;
   }
   if (!isProp(def.key) || !["command", "firstStrike", "detonate"].includes(action)) throw Error("Comando sconosciuto.");
@@ -114,11 +127,13 @@ export async function controlSummon(item, def, action, args, user) {
   if (action === "detonate" && (def.key !== "cannon" || !feature(owner, "Explosive Cannon"))) throw Error("Detonazione non disponibile.");
   if (action === "detonate" && chosen.length !== 1) throw Error("Scegli una torretta per la detonazione.");
   if (def.key === "hand" && chosen.length !== 1) throw Error("Scegli una Mano Tonante.");
-  if (def.key === "hand" && action === "command" && state.castTurn && state.castTurn === actorTurn(owner)) throw Error("La Mano può usare l’azione bonus dal turno successivo. All’evocazione dispone dello Schiaffone iniziale.");
+  const manualHand = def.key === "hand" && action === "command" && args.manualHand === true;
+  if (def.key === "hand" && action === "command" && !manualHand && state.castTurn && state.castTurn === actorTurn(owner))
+    throw Error("La Mano può usare l’azione bonus dal turno successivo. All’evocazione dispone dello Schiaffone iniziale.");
   if (chosen.some(a => Number(a.system.attributes.hp.value) <= 0)) throw Error("La torretta è disattivata.");
   const targetLists = chosen.map(a => [...new Set(args.targets?.[a.id] ?? [])].map(id => scene.tokens.get(id)).filter(t => t?.actor));
   if (targetLists.some(list => !list.length)) throw Error("Scegli i bersagli per ogni evocazione.");
-  const useBonus = action === "command", previous = useBonus ? await spendBonus(owner) : null;
+  const useBonus = action === "command", previous = useBonus ? await spendBonus(owner, manualHand) : null;
   let used = false;
   try {
     for (const [i,a] of chosen.entries()) {
@@ -132,7 +147,7 @@ export async function controlSummon(item, def, action, args, user) {
   } finally {
     if (action === "detonate" && used) await markCasterAction(owner);
     if (useBonus && actorTurn(owner)) {
-      if (used) await MidiQOL.setBonusActionUsed?.(owner);
+      if (used) await combatService().setBonusActionUsed?.(owner);
       else await owner.update({[bonusPath]: previous});
     }
   }
@@ -147,10 +162,10 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
   const unplaced = cannon ? owned.filter(a => !values(game.scenes).some(s => summonToken(a, s))) : [];
   // The GM may acknowledge a cast before the player's client has rendered the new documents.
   if (readyHand && !owned.some(a => a.uuid === readyHand)) owned.push({id: readyHand.split(".").at(-1), uuid: readyHand, name: item.name});
-  if (!owned.length) return ui.notifications.info(cannon ? "Nessuna torretta da gestire." : "Nessuna evocazione di questa capacità nella scena.");
+  if (!owned.length) return khuzoeLog.info(cannon ? "Nessuna torretta da gestire." : "Nessuna evocazione di questa capacità nella scena.");
   const commands = [["dismiss", "Congeda"]];
   if (isProp(def.key) && local.length) commands.unshift(["command", "Comanda · azione bonus"]);
-  if (def.key === "nythera") commands.unshift(["return", "Rinasci con i PF residui di Nythera"]);
+  if (def.key === "nythera" && canReturnWithNythera(item.actor)) commands.unshift(["return", "Rinasci con i PF residui di Nythera"]);
   if (def.level && feature(item.actor, "Muovere le Pedine")) commands.unshift(["pedine", "Muovere le Pedine · turno aggiuntivo"]);
   if (cannon) {
     if (scene && unplaced.length) commands.push(["redeploy", "Ripiazza torretta senza token"]);
@@ -160,6 +175,10 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
   let action = readyHand ? "firstStrike" : directPower === "detonate" ? "detonate" : direct ? "command" : null;
   let chosen = readyHand ? [owned.find(a => a.uuid === readyHand)] : direct ? [direct] : [];
   let mode;
+  if (def.key === "hand" && !action && local.length === 1 && game.user.targets?.size) {
+    action = "command";
+    chosen = [local[0]];
+  }
   if (!action) {
     const candidates = action => action === "redeploy" ? unplaced : action === "dismiss" ? owned : local;
     const choices = action => {
@@ -205,6 +224,15 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
     const selected = new Set(values(game.user.targets).map(t => (t.document ?? t).id));
     const tokens = values(scene.tokens).filter(t => t.actor && (!t.hidden || game.user.isGM));
     for (const a of chosen) {
+      if (def.key === "hand") {
+        const ids = tokens.filter(t => selected.has(t.id)).map(t => t.id);
+        if (!ids.length) {
+          if (action !== "firstStrike") khuzoeLog.info("Seleziona un bersaglio sulla scena, poi usa Schiaffone Tonante.");
+          return;
+        }
+        targets[a.id] = ids;
+        continue;
+      }
       const fields = select("targets","Bersagli · selezione multipla",tokens.map(t => [t.id,t.name])).replace('name="targets"', 'name="targets" multiple size="6"');
       const form = await summonDialog(a.name, fields, action === "firstStrike" ? "Schiaffone iniziale" : "Usa", el => {
         for (const o of el.querySelectorAll("option")) o.selected = selected.has(o.value);
@@ -214,5 +242,5 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
       if (!targets[a.id].length) throw Error("Scegli almeno un bersaglio.");
     }
   }
-  return sendSummon(item, action, {sceneId: scene?.id, summons: chosen.map(a => a.uuid), mode, targets, castRequest});
+  return sendSummon(item, action, {sceneId: scene?.id, summons: chosen.map(a => a.uuid), mode, targets, castRequest, manualHand: def.key === "hand" && action === "command"});
 }

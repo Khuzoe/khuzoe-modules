@@ -1,0 +1,38 @@
+.chat-message.khhud-native-attached { display: none !important; }
+.khhud-message .khhud-native-report {
+  display: grid;
+  padding: 3px var(--khhud-gutter, 8px);
+  gap: 2px;
+}
+.khhud-message .khhud-native-title {
+  color: var(--khhud-ink);
+  overflow-wrap: anywhere;
+}
+.khhud-message.khhud-grouped-receipt .khhud-native-title,
+.khhud-native-report:has(.khhud-source) .khhud-native-title { display:none; }
+.khhud-message .khhud-native-outcome { color:var(--khhud-muted); font-weight:normal; }
+.khhud-message .khhud-native-controls { display:inline-flex; margin-inline-start:auto; gap:3px; }
+.khhud-message .khhud-native-controls button {
+  flex:0 0 25px; width:25px; height:25px; min-height:0;
+  color:inherit; border:1px solid currentColor; border-radius:4px;
+  background:transparent; padding:2px; font-size:12px;
+}
+.khhud-message .khhud-native-controls button:disabled { opacity:.32; cursor:default; }
+.khhud-message .khhud-native-results .midi-roll-label {
+  text-align:center; text-transform:uppercase; font-weight:bold; font-size:.72rem;
+}
+.khhud-message .khhud-native-results :is(.midi-qol-hits-display,.midi-qol-saves-display) {
+  padding-block:5px; grid-column:1 / -1;
+}
+.khhud-native-results .dice-roll[role="button"] { cursor: pointer; }
+.khhud-native-results .dice-roll[role="button"]:focus-visible {
+  outline: 2px solid var(--color-warm-1, #d98e42);
+  outline-offset: 2px;
+}
+.khhud-native-results .dice-roll.expanded > .dice-result > .dice-formula {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.khhud-native-results .dice-roll.expanded .dice-tooltip-collapser { grid-template-rows: 1fr; }
+

@@ -16,6 +16,8 @@ import {
   useAction
 } from "./action-service.js";
 import { MonsterHudConfig } from "./config-app.js";
+import {actionList, consumeOne, filteredActions, inspectItem, inventoryItems, runStandard, simpleStack, timings} from "./bar-model.js";
+import {actionPanel, barFooter, inventoryPanel, legendaryControls, standardPanel, timingRail, VIEWS} from "./bar-view.js";
 import { normalizeConfig, referencesMatch } from "./model.js";
 import {
   getTurnUsage,
@@ -26,7 +28,22 @@ import {
 
 export class MonsterHudController {
   #root = null;
+  #docked = false;
+  #view = "actions";
+  #timing = "";
+  #assigned = null;
+  #menu = "";
+  #token = null;
+  #actor = null;
+  #revision = 0;
+  #selected = null;
+  #undo = null;
+  #consuming = false;
+  #running = new Set();
+  #resize = () => this.#applySafePosition();
   #frame = null;
+  #lastMarkup = null;
+  #layoutFrame = null;
   #layoutObserver = null;
   #mutationObserver = null;
   #pinnedTokenId = "";
@@ -43,7 +60,7 @@ export class MonsterHudController {
   initialize() {
     this.#ensureRoot();
     this.#initializeLayoutObservers();
-    globalThis.window?.addEventListener?.("resize", () => this.#applySafePosition());
+    globalThis.window?.addEventListener?.("resize", this.#resize);
     globalThis.window?.addEventListener?.("pointermove", this.#boundDragMove);
     globalThis.window?.addEventListener?.("pointerup", this.#boundDragEnd);
     globalThis.window?.addEventListener?.("pointercancel", this.#boundDragEnd);
@@ -51,33 +68,78 @@ export class MonsterHudController {
   }
 
   destroy() {
+    this.#revision++;
     if (this.#frame) cancelAnimationFrame(this.#frame);
+    if (this.#layoutFrame) cancelAnimationFrame(this.#layoutFrame);
+    this.#frame = this.#layoutFrame = this.#lastMarkup = null;
     this.#layoutObserver?.disconnect();
     this.#mutationObserver?.disconnect();
+    globalThis.window?.removeEventListener?.("resize", this.#resize);
     globalThis.window?.removeEventListener?.("pointermove", this.#boundDragMove);
     globalThis.window?.removeEventListener?.("pointerup", this.#boundDragEnd);
     globalThis.window?.removeEventListener?.("pointercancel", this.#boundDragEnd);
+    const portrait = this.#root?.querySelector?.("video.khmh-portrait");
+    if (portrait) { portrait.pause(); portrait.removeAttribute("src"); portrait.load(); }
     this.#root?.remove();
     this.#root = null;
   }
 
   requestRender() {
-    if (this.#frame) cancelAnimationFrame(this.#frame);
-    this.#frame = requestAnimationFrame(() => {
+    if (this.#frame) return;
+    this.#frame = requestAnimationFrame(async () => {
       this.#frame = null;
-      this.render();
+      try { await this.render(); }
+      catch (error) {
+        console.error("Khuzoe Action Bar | Render failed", error);
+        if (this.#root) this.#root.hidden = true;
+      }
     });
   }
 
+  // Return false to hand the binding back to core. Empty/disabled slots must
+  // never accidentally execute the personal macro underneath the active bar.
+  shortcut(number) {
+    const root = this.#root;
+    if (!this.#docked || !root?.isConnected || root.hidden || root.dataset.view === "macros") return false;
+    if (this.#token !== this.currentTokenDocument() || this.#actor !== this.#token?.actor
+      || !this.#canDisplay(this.#token, this.#actor)) return true;
+    if (root.checkVisibility && !root.checkVisibility({visibilityProperty:true})) return false;
+    const button = root.querySelector(`[data-shortcut="${number}"]`);
+    if (button && !button.disabled) button.click();
+    return true;
+  }
+
+  #resetPanel() {
+    this.#timing = "";
+    this.#menu = "";
+    this.#selected = null;
+    this.#undo = null;
+  }
+
   render() {
+    const revision = ++this.#revision;
     const root = this.#ensureRoot();
     if (!root) return;
     const tokenDocument = this.currentTokenDocument();
+    const previousPortrait = root.querySelector("video.khmh-portrait");
     const actor = tokenDocument?.actor;
+    if (this.#token !== tokenDocument || this.#actor !== actor) {
+      this.#token = tokenDocument;
+      this.#actor = actor;
+      this.#resetPanel();
+      this.#view = "actions";
+      this.#spellsOpen = false;
+      this.#pendingUsage = null;
+      root.hidden = true;
+      this.#actions.clear();
+      this.#groups.clear();
+    }
 
     if (!this.#canDisplay(tokenDocument, actor)) {
+      if (!root.hidden || root.firstChild) root.innerHTML = "";
       root.hidden = true;
-      root.innerHTML = "";
+      this.#lastMarkup = null;
+      syncTokenPortrait(root, previousPortrait);
       this.#actions.clear();
       this.#groups.clear();
       return;
@@ -85,6 +147,7 @@ export class MonsterHudController {
 
     const configActor = configurationActor(tokenDocument);
     const config = normalizeConfig(configActor?.getFlag(MODULE_ID, FLAGS.CONFIG));
+    if (this.#docked) return this.#renderDock(tokenDocument, actor, config, revision);
     const groupRefs = config.groups.flatMap(group => group.entries.map(entry => entry.ref));
     let quickRefs = config.quick;
     if (!quickRefs.length && config.autoQuick) {
@@ -128,23 +191,97 @@ export class MonsterHudController {
       canToggleName: Boolean(game.user?.isGM),
       nameRevealed: tokenDocument.displayName === (globalThis.CONST?.TOKEN_DISPLAY_MODES?.HOVER ?? 30)
     });
+    syncTokenPortrait(root, previousPortrait);
     this.#applySafePosition();
     this.#observeLayout();
   }
 
+  async #renderDock(token, actor, config, revision) {
+    const root = this.#root;
+    const view = this.#view;
+    const timing = this.#timing;
+    const menu = this.#menu;
+    const actions = new Map();
+    let hasMore = false;
+    const renderAction = (action,index) => {
+      actions.set(action.uiKey ?? action.key, action);
+      return this.#renderAction(action,index);
+    };
+    let panel = "";
+    let counters = "";
+    if (view === "standard") panel = standardPanel(actor,menu);
+    if (view === "inventory") {
+      const owner=inventorySource(actor);
+      const items = owner?inventoryItems(owner):[];
+      const selected = items.includes(this.#selected) ? await inspectItem(this.#selected) : null;
+      const undo = this.#undo;
+      const reversible = undo && owner?.items.get(undo.item.id) === undo.item && undo.item.system.quantity === undo.quantity;
+      panel = inventoryPanel(items,selected,reversible,this.#consuming);
+    }
+    if (view === "actions") {
+      const data = filteredActions(await actionList(actor, config),timing);
+      hasMore = !menu && data.more.length > 0 && (data.quick.length > 0 || data.spells.length > 0);
+      panel = actionPanel({actor, data, menu, renderAction, timing});
+      if (!menu) {
+        const legendary = this.#legendaryResources(actor);
+        const save = legendary.some(r=>r.key === "legres" && r.value) ? this.#recentFailedSave(token, actor) : null;
+        counters = legendaryControls(legendary, save);
+      }
+    }
+    // A compendium lookup can finish after the player selects another token.
+    if (revision !== this.#revision || this.#view !== view || this.#menu !== menu
+      || token !== this.currentTokenDocument() || token.actor !== actor || !this.#canDisplay(token,actor)) return;
+    const footer = barFooter({token,view,hasMore,pinned:this.#pinnedTokenId === token.id,reveal:game.user.isGM,
+      portrait:tokenPortrait(token.texture?.src || actor.img || "icons/svg/mystery-man.svg",actor.img),
+      nameRevealed:token.displayName === (globalThis.CONST?.TOKEN_DISPLAY_MODES?.HOVER ?? 30)});
+    this.#actions = actions;
+    this.#groups.clear();
+    const style = root.parentElement.style;
+    const scale = String(configuredSetting(SETTINGS.SCALE,1));
+    if (style.getPropertyValue("--khmh-scale") !== scale) style.setProperty("--khmh-scale",scale);
+    const content=`<div class="khmh-panel">${panel}</div>`;
+    const markup = (view === "macros" ? "" : view==="actions"
+      ? `<div class="khmh-stage">${timingRail(timing)}${content}</div>` : content) + footer + counters;
+    // Keep fresh action references even when all rendered text and icons match.
+    const sameView = root.dataset.view === view && root.dataset.menu === menu && !root.hidden;
+    if (sameView && root.firstChild && markup === this.#lastMarkup) return;
+    const oldPortrait = root.querySelector("video.khmh-portrait");
+    const scrollTop = sameView ? root.querySelector(".khmh-panel")?.scrollTop ?? 0 : 0;
+    root.dataset.view = view;
+    root.dataset.menu = menu;
+    root.innerHTML = markup;
+    this.#lastMarkup = markup;
+    root.hidden = false;
+    if (scrollTop && view !== "macros") root.querySelector(".khmh-panel").scrollTop = scrollTop;
+    syncTokenPortrait(root,oldPortrait);
+    this.#applySafePosition();
+  }
+
   currentTokenDocument() {
-    if (!globalThis.canvas?.ready) return null;
-    if (this.#pinnedTokenId) {
+    const sceneReady=globalThis.canvas?.ready;
+    if (sceneReady && this.#pinnedTokenId) {
       const pinned = canvas.scene?.tokens?.get?.(this.#pinnedTokenId);
       if (pinned) return pinned;
       this.#pinnedTokenId = "";
     }
 
-    const controlled = Array.from(canvas.tokens?.controlled ?? []);
+    const controlled = sceneReady?Array.from(canvas.tokens?.controlled ?? []):[];
     const selected = controlled.at(-1)?.document;
     if (selected) return selected;
 
-    if (configuredSetting(SETTINGS.FOLLOW_COMBAT, true)) {
+    // A player's assigned character takes precedence over following other
+    // combatants. Use a real linked token when possible, never select one.
+    const pc=globalThis.game?.user?.character;
+    if (pc && !game.user?.isGM && canUserAccessHudActor(pc,game.user) && !pc.pack && configuredSetting(SETTINGS.DOCKED,true)) {
+      const visible=sceneReady?Array.from(canvas.tokens?.placeables??[]).filter(t=>t.actor?.isOwner&&!t.document?.hidden):[];
+      const linked=(visible.find(t=>t.actor===pc)??visible.find(t=>t.actor.isPolymorphed&&inventorySource(t.actor)===pc))?.document;
+      if(linked)return linked;
+      // Stable identity lets the click and shortcut guards reject stale views.
+      if(this.#assigned?.actor!==pc)this.#assigned={actor:pc,actorOnly:true};
+      return this.#assigned;
+    }
+
+    if (sceneReady&&configuredSetting(SETTINGS.FOLLOW_COMBAT, false)) {
       const combatant = game.combat?.combatant;
       if (combatant?.sceneId === canvas.scene?.id || combatant?.token?.parent?.id === canvas.scene?.id) {
         return combatant.token ?? canvas.scene?.tokens?.get?.(combatant.tokenId) ?? null;
@@ -154,6 +291,7 @@ export class MonsterHudController {
   }
 
   async handlePostUseActivity(activity) {
+    if (this.#docked) return;
     const tokenDocument = this.currentTokenDocument();
     const actor = tokenDocument?.actor;
     if (!actor || !activity?.item) return;
@@ -187,21 +325,44 @@ export class MonsterHudController {
   }
 
   #ensureRoot() {
-    if (this.#root?.isConnected) return this.#root;
     if (!globalThis.document?.body) return null;
+    const host = configuredSetting(SETTINGS.DOCKED,true) && document.getElementById?.("hotbar");
+    const docked = !!host;
+    if (this.#root && this.#docked === docked && (docked || this.#root.isConnected)) {
+      if (!this.#root.isConnected || (host && this.#root.parentElement !== host)) {
+        (host || document.body).append(this.#root);
+        this.#observeLayout();
+      }
+      return this.#root;
+    }
+    this.#root?.remove();
+    this.#docked = docked;
+    this.#lastMarkup = null;
     this.#root = document.createElement("aside");
     this.#root.id = "khuzoe-monster-hud";
     this.#root.hidden = true;
+    if (docked) this.#root.dataset.docked = "true";
     this.#root.addEventListener("click", event => {
+      event.stopPropagation();
       void this.#onClick(event).catch(error => {
         console.error("Khuzoe Monster HUD | Action failed.", error);
         ui.notifications.error(game.i18n.format("KHMH.Errors.ActionFailed", { message: error.message }));
       });
     });
     this.#root.addEventListener("contextmenu", event => this.#onContextMenu(event));
+    this.#root.addEventListener("dragstart",event=>{
+      const id=event.target.closest('[data-action="pick"]')?.dataset.itemId;
+      if(!id)return;
+      const owner=inventorySource(this.#actor),item=owner?.items?.get(id);
+      if(this.#token!==this.currentTokenDocument()||!this.#canDisplay(this.#token,this.#actor)
+        ||!owner?.isOwner||!item?.uuid||item.type!=="consumable"||!(item.system.quantity>0))return event.preventDefault();
+      event.dataTransfer.effectAllowed="copyMove";
+      event.dataTransfer.setData("text/plain",JSON.stringify({type:"Item",uuid:item.uuid,actorId:owner.id,itemId:id}));
+    });
     this.#root.addEventListener("pointerdown", event => this.#onDragStart(event));
     this.#root.addEventListener("dblclick", event => this.#onHeaderDoubleClick(event));
-    document.body.append(this.#root);
+    (host || document.body).append(this.#root);
+    if (this.#mutationObserver || this.#layoutObserver) this.#observeLayout();
     return this.#root;
   }
 
@@ -244,7 +405,7 @@ export class MonsterHudController {
     return `
       <header class="khmh-header">
         <i class="khmh-drag-handle fa-solid fa-grip-lines" data-tooltip="KHMH.HUD.Drag"></i>
-        <img class="khmh-portrait" src="${escapeAttribute(portrait)}" alt="">
+        ${tokenPortrait(portrait, context.actor.img)}
         <div class="khmh-identity">
           <strong>${escapeHtml(context.tokenDocument.name || context.actor.name)}</strong>
         </div>
@@ -302,7 +463,7 @@ export class MonsterHudController {
     </section>`;
   }
 
-  #renderAction(action) {
+  #renderAction(action, index) {
     const exhausted = action.exhausted || action.groupExhausted || !action.canUse;
     const classes = ["khmh-action"];
     if (exhausted) classes.push("is-exhausted");
@@ -311,11 +472,16 @@ export class MonsterHudController {
     if (action.groupId) badges.push(`<span class="khmh-badge khmh-badge-group">${action.remaining}/${action.total}</span>`);
     if (action.cost) badges.push(`<span class="khmh-badge khmh-badge-cost">${action.cost}</span>`);
     if (action.uses.max) badges.push(`<span class="khmh-badge khmh-badge-uses">${action.uses.value}/${action.uses.max}</span>`);
+    const numbered = Number.isInteger(index);
+    const key = (index+1)%10;
+    const hint = action.blocked ? `${action.label} · ${localize("Bar."+action.blocked)}` : action.label;
     return `
-      <button type="button" class="${classes.join(" ")}" data-action="useAction"
+      <button type="button" class="${classes.join(" ")}" data-action="useAction" ${action.blocked ? "disabled" : ""}
+        ${numbered ? `data-shortcut="${key}"` : ""}
         data-action-key="${escapeAttribute(action.uiKey ?? action.key)}" data-group-id="${escapeAttribute(action.groupId || "")}"
-        data-tooltip="${escapeAttribute(action.label)}">
-        <img src="${escapeAttribute(action.img)}" alt="">
+        data-tooltip-text="${escapeAttribute(hint)}" aria-label="${escapeAttribute(hint)}">
+        ${numbered ? `<span class="khmh-number">${key}</span>` : ""}
+        <img src="${escapeAttribute(action.img)}" alt="" draggable="false">
         <span class="khmh-action-label">${escapeHtml(action.label)}</span>
         ${badges.join("")}
       </button>
@@ -376,7 +542,7 @@ export class MonsterHudController {
   }
 
   #recentFailedSave(tokenDocument, actor) {
-    const messages = Array.from(game.messages?.contents ?? []).toReversed().slice(0, 30);
+    const messages = (game.messages?.contents ?? []).slice(-30).reverse();
     return messages.find(message => {
       const roll = message.flags?.dnd5e?.roll;
       if (roll?.type !== "save" || roll.forceSuccess || !message.rolls?.length) return false;
@@ -384,7 +550,7 @@ export class MonsterHudController {
       if (associated?.uuid !== actor.uuid && associated?.id !== actor.id) return false;
       if (message.speaker?.token && message.speaker.token !== tokenDocument.id) return false;
       if (message.speaker?.scene && message.speaker.scene !== tokenDocument.parent?.id) return false;
-      return !message.rolls.some(candidate => candidate.isSuccess);
+      return message.rolls.every(candidate => candidate.isSuccess === false);
     }) ?? null;
   }
 
@@ -393,24 +559,64 @@ export class MonsterHudController {
     if (!button || !this.#root?.contains(button)) return;
     const tokenDocument = this.currentTokenDocument();
     const actor = tokenDocument?.actor;
-    if (!actor) return;
+    if (button.disabled || tokenDocument !== this.#token || actor !== this.#actor || !this.#canDisplay(tokenDocument,actor)) return;
 
     switch (button.dataset.action) {
+      case "timing": {
+        const type=button.dataset.timing;
+        if(!timings.includes(type)||this.#view!=="actions")return;
+        this.#timing=this.#timing===type?"":type;
+        this.#menu="";
+        return this.render();
+      }
+      case "view":
+        if (!VIEWS.includes(button.dataset.view)) return;
+        this.#resetPanel();
+        this.#view = button.dataset.view;
+        return this.render();
+      case "back":
+        this.#menu = "";
+        this.#selected = null;
+        return this.render();
+      case "more":
+        this.#menu = "more";
+        return this.render();
+      case "sheet":
+        return actor.sheet.render({force:true});
+      case "openInventory":
+        return game.khuzoeInventory?.open(tokenDocument);
+      case "pick": {
+        const item = inventorySource(actor)?.items.get(button.dataset.itemId);
+        if (item?.type !== "consumable") return;
+        this.#selected = this.#selected === item ? null : item;
+        return this.render();
+      }
+      case "useConsumable":
+      case "undoConsume":
+        return this.#consume(tokenDocument, event, button.dataset.action === "undoConsume");
+      case "command": {
+        const id = button.dataset.command;
+        if (id === "skills" || id === "book") {
+          this.#menu = id === "skills" ? "skills" : "spells";
+          return this.render();
+        }
+        return this.#once(`${actor.uuid}:${id}`, () => runStandard(tokenDocument,id,event));
+      }
+      case "check":
+        return actor.rollAbilityCheck({ability:button.dataset.ability, event});
       case "collapse":
         this.#collapsed = !this.#collapsed;
-        this.render();
-        return;
+        return this.render();
       case "pin":
+        if(tokenDocument.actorOnly)return;
         this.#pinnedTokenId = this.#pinnedTokenId ? "" : tokenDocument.id;
-        this.render();
-        return;
+        return this.render();
       case "config":
         new MonsterHudConfig(tokenDocument, { onSave: () => this.requestRender() }).render({ force: true });
         return;
       case "toggleSpells":
         this.#spellsOpen = !this.#spellsOpen;
-        this.render();
-        return;
+        return this.render();
       case "toggleName":
         await this.#toggleNameVisibility(tokenDocument);
         return;
@@ -425,8 +631,9 @@ export class MonsterHudController {
         await actor.rollSkill({ skill: button.dataset.skill, event });
         return;
       case "resourcePip":
-        await this.#setResource(actor, button.dataset.resource, Number(button.dataset.index), button.classList.contains("is-filled"));
-        return;
+      case "adjustResource":
+        return this.#once(`${actor.uuid}:${button.dataset.resource}`,
+          () => this.#setResource(actor, button, event.shiftKey));
       case "resistSave": {
         const message = game.messages?.get?.(button.dataset.messageId);
         if (message) await actor.system.resistSave(message);
@@ -434,14 +641,67 @@ export class MonsterHudController {
         return;
       }
       case "useAction":
-        await this.#useActionButton(tokenDocument, button, event);
+        return this.#once(`${actor.uuid}:${button.dataset.actionKey}`,
+          () => this.#useActionButton(tokenDocument, button, event));
+    }
+  }
+
+  async #once(key, task) {
+    if (this.#running.has(key)) return;
+    this.#running.add(key);
+    try { return await task(); }
+    finally { this.#running.delete(key); this.requestRender(); }
+  }
+
+  async #consume(token, event, reverse) {
+    if (this.#consuming) return;
+    const actor = inventorySource(token.actor);
+    if(!actor)return;
+    this.#consuming = true;
+    const item = reverse ? this.#undo?.item : this.#selected;
+    const same = () => token === this.currentTokenDocument() && inventorySource(token.actor) === actor && this.#actor === token.actor
+      && this.#canDisplay(token,token.actor) && item && actor.items.get(item.id) === item && item.type === "consumable";
+    try {
+      if (!same()) return;
+      if (reverse) {
+        const {quantity} = this.#undo;
+        this.#undo = null;
+        if (item.system.quantity === quantity) await item.update({"system.quantity":quantity+1});
         return;
+      }
+      const option = await inspectItem(item);
+      if (!same() || this.#selected !== item || option.blocked || option.quantity <= 0) return;
+      this.#undo = null;
+      if (simpleStack(option)) {
+        if (await consumeOne(item,option.quantity) && same() && this.#view === "inventory") {
+          this.#undo = {item,quantity:option.quantity-1};
+        }
+      } else if (option.hasActivities) {
+        await useAction(option,event);
+      }
+      if (this.#selected === item) this.#selected = null;
+    } finally {
+      this.#consuming = false;
+      this.requestRender();
     }
   }
 
   async #useActionButton(tokenDocument, button, event) {
     const action = this.#actions.get(button.dataset.actionKey);
-    if (!action) return;
+    if (!action || action.blocked || tokenDocument.actor.items.get(action.item.id) !== action.item) return;
+    if (this.#docked && action.item.type === "consumable") {
+      this.#resetPanel();
+      this.#view = "inventory";
+      this.#selected = action.item;
+      return this.render();
+    }
+    if (this.#docked) {
+      const current = await inspectItem(action.item);
+      if (this.#actions.get(button.dataset.actionKey) !== action || this.currentTokenDocument() !== tokenDocument
+        || !this.#canDisplay(tokenDocument,tokenDocument.actor)) return;
+      if (action.followUp ? !current.granted.some(entry => entry.activity === action.activity)
+        : current.blocked || current.passive || action.activity !== current.activity) return;
+    }
     const group = button.dataset.groupId ? this.#groups.get(button.dataset.groupId) : null;
     if (group?.exhausted || action.groupExhausted) {
       ui.notifications.warn(game.i18n.localize("KHMH.Warnings.MultiattackSpent"));
@@ -476,13 +736,15 @@ export class MonsterHudController {
     this.requestRender();
   }
 
-  async #setResource(actor, resourceKey, index, filled) {
-    const resource = actor.system?.resources?.[resourceKey];
-    const max = Math.max(0, Number(resource?.max) || 0);
-    if (!max) return;
-    const remaining = Math.max(0, Math.min(max, filled ? index - 1 : index));
-    await actor.update({ [`system.resources.${resourceKey}.spent`]: max - remaining });
-    this.requestRender();
+  async #setResource(actor, button, restore) {
+    const {resource, index} = button.dataset;
+    const pool = this.#legendaryResources(actor).find(r => r.key === resource);
+    if (!pool) return;
+    // The floating HUD selects a specific pip. Docked counters move one step.
+    const remaining = index === undefined ? pool.value + (restore ? 1 : -1)
+      : Number(index) - Number(button.classList.contains("is-filled"));
+    if (remaining < 0 || remaining > pool.max || remaining === pool.value) return;
+    await actor.update({ [`system.resources.${resource}.spent`]: pool.max - remaining });
   }
 
   async #toggleNameVisibility(tokenDocument) {
@@ -558,6 +820,14 @@ export class MonsterHudController {
   }
 
   #onContextMenu(event) {
+    if (this.#token !== this.currentTokenDocument() || this.#token?.actor !== this.#actor
+      || !this.#canDisplay(this.#token, this.#actor)) return;
+    const consumable = event.target.closest('[data-action="pick"]');
+    if (consumable) {
+      event.preventDefault();
+      inventorySource(this.#actor)?.items.get(consumable.dataset.itemId)?.sheet?.render({force:true});
+      return;
+    }
     const button = event.target.closest('[data-action="useAction"]');
     if (!button) return;
     event.preventDefault();
@@ -569,32 +839,56 @@ export class MonsterHudController {
     else sheet.render(true);
   }
 
+  #queuePosition() {
+    if (this.#layoutFrame || !this.#root || this.#root.hidden) return;
+    this.#layoutFrame = requestAnimationFrame(() => {
+      this.#layoutFrame = null;
+      this.#applySafePosition();
+    });
+  }
+
   #initializeLayoutObservers() {
-    const ResizeObserverClass = globalThis.ResizeObserver;
-    const MutationObserverClass = globalThis.MutationObserver;
-    if (typeof ResizeObserverClass === "function") this.#layoutObserver = new ResizeObserverClass(() => this.#applySafePosition());
-    if (typeof MutationObserverClass === "function") {
-      this.#mutationObserver = new MutationObserverClass(() => {
-        this.#observeLayout();
-        this.#applySafePosition();
+    if (typeof ResizeObserver === "function") this.#layoutObserver = new ResizeObserver(() => this.#queuePosition());
+    if (typeof MutationObserver === "function") {
+      this.#mutationObserver = new MutationObserver(changes => {
+        if (changes.some(record => record.type === "childList")) this.#observeLayout();
+        this.#queuePosition();
       });
-      const target = document.getElementById("interface") ?? document.body;
-      this.#mutationObserver.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
     }
     this.#observeLayout();
   }
 
   #observeLayout() {
-    if (!this.#layoutObserver) return;
-    this.#layoutObserver.disconnect();
-    for (const element of document.querySelectorAll("#scene-controls, #players, #sidebar, #sidebar-content, #hotbar, #khbb-root")) {
-      this.#layoutObserver.observe(element);
+    this.#layoutObserver?.disconnect();
+    this.#mutationObserver?.disconnect();
+    // Observe the containers that can move the hotbar, never chat card or token descendants.
+    const shells = this.#docked ? "#interface, #ui-middle, #ui-bottom"
+      : "#interface, #ui-middle, #ui-bottom, #ui-left, #ui-left-column-1, #ui-right, #camera-views";
+    for (const element of document.querySelectorAll(shells)) {
+      this.#mutationObserver?.observe(element, {childList:true,attributeFilter:["class","style","hidden"]});
     }
+    const docks = this.#docked ? "#ui-middle, #ui-bottom, #hotbar, #sidebar, #camera-views"
+      : "#scene-controls, #players, #sidebar, #sidebar-content, #ui-middle, #ui-bottom, #hotbar, #khbb-root";
+    for (const element of document.querySelectorAll(docks)) this.#layoutObserver?.observe(element);
   }
 
   #applySafePosition() {
     const root = this.#root;
     if (!root || root.hidden) return;
+    if (this.#docked) {
+      // The middle column can move when the sidebar or camera dock changes.
+      // Measure in screen pixels and compensate in Foundry's scaled UI units.
+      const host = root.parentElement;
+      if (!host?.isConnected) return;
+      const bounds = host.getBoundingClientRect();
+      const delta = (window.innerWidth - bounds.left - bounds.right) / 2;
+      if (bounds.width && Math.abs(delta) > .4) {
+        const shift = parseFloat(host.style.getPropertyValue("--khmh-shift")) || 0;
+        const scale = bounds.width / host.offsetWidth;
+        host.style.setProperty("--khmh-shift", `${shift + delta / scale}px`);
+      }
+      return;
+    }
     if (this.#manualPosition) {
       this.#setManualPosition(this.#manualPosition.left, this.#manualPosition.top);
       return;
@@ -625,6 +919,10 @@ export class MonsterHudController {
     root.style.setProperty("--khmh-safe-right", `${right}px`);
     root.style.setProperty("--khmh-safe-bottom", `${bottom}px`);
   }
+}
+
+function inventorySource(actor){
+  return game.khuzoeInventory?.inventoryOwner?game.khuzoeInventory.inventoryOwner(actor):actor;
 }
 
 export function canUserAccessHudActor(actor, user) {
@@ -667,6 +965,42 @@ function isVisible(element) {
   const style = window.getComputedStyle(element);
   const rect = element.getBoundingClientRect();
   return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+}
+
+function tokenPortrait(src, fallback) {
+  if (!/\.(?:webm|mp4|m4v|ogv)(?:[?#]|$)/i.test(src)) {
+    return `<img class="khmh-portrait" src="${escapeAttribute(src)}" alt="">`;
+  }
+  const poster = game.video?.thumbs?.get?.(src) || fallback || "icons/svg/mystery-man.svg";
+  return `<video class="khmh-portrait" data-token-src="${escapeAttribute(src)}" poster="${escapeAttribute(poster)}" muted loop playsinline preload="none" aria-hidden="true"></video>`;
+}
+
+function syncTokenPortrait(root, previous) {
+  const next = root.querySelector("video.khmh-portrait");
+  if (previous && previous.dataset.tokenSrc === next?.dataset.tokenSrc) {
+    next.replaceWith(previous);
+    if (previous.paused && previous.hasAttribute("src")) void previous.play().catch(() => {});
+    return;
+  }
+  if (previous) {
+    previous.pause();
+    previous.removeAttribute("src");
+    previous.load();
+  }
+  if (!next) return;
+  const fallback = () => {
+    const image = new Image();
+    image.className = next.className;
+    image.alt = "";
+    image.onerror = () => { image.onerror = null; image.src = "icons/svg/mystery-man.svg"; };
+    image.src = next.poster;
+    next.replaceWith(image);
+  };
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return fallback();
+  next.muted = true;
+  next.addEventListener("error", fallback, {once:true});
+  next.src = next.dataset.tokenSrc;
+  void next.play().catch(() => { if (next.isConnected && next.paused) fallback(); });
 }
 
 function escapeHtml(value) {

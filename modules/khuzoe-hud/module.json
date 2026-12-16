@@ -2,14 +2,14 @@
   "id": "khuzoe-hud",
   "title": "Khuzoe HUD",
   "description": "Una veste Khuzoe per la chat D&D 5e, con i token di personaggi, mostri e bersagli e i riepiloghi dei danni.",
-  "version": "0.29.40",
+  "version": "0.32.10",
   "persistentStorage": true,
   "socket": true,
   "authors": [{ "name": "Khuzoe" }],
   "compatibility": { "minimum": "14", "verified": "14.367", "maximum": "14" },
   "relationships": {
     "systems": [{ "id": "dnd5e", "type": "system", "compatibility": { "minimum": "5.3.3", "verified": "5.3.3" } }],
-    "recommends": [{ "id": "midi-qol", "type": "module", "compatibility": { "verified": "14.0.11" } }]
+    "recommends": [{ "id": "khuzoe-automations", "type": "module", "compatibility": { "verified": "0.51.1" } }]
   },
   "esmodules": ["scripts/chat-cards.mjs"],
   "styles": ["styles/chat-cards.css"],

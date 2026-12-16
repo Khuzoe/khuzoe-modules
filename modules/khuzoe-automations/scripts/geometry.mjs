@@ -1,3 +1,4 @@
+import {toolkit} from "./runtime/provider.mjs";
 export function sceneUnitsPerFoot(scene) {
   const units = String(scene?.grid?.units ?? "ft").trim().toLowerCase();
   return /^(m|mt|meter|meters|metre|metres|metro|metri)$/.test(units) ? 0.3048 : 1;
@@ -41,7 +42,7 @@ export function tokenDistanceFeet(source, target) {
   const scene = source.parent ?? globalThis.canvas?.scene;
   const size = Number(scene?.grid?.size ?? scene?.dimensions?.size ?? globalThis.canvas?.dimensions?.size);
   const grid = scene?.grid?.measurePath ? scene.grid : globalThis.canvas?.grid;
-  if (!(size > 0) || !grid?.measurePath) return Number(globalThis.cat?.utils?.tokenUtils?.getDistance?.(source, target) ?? Infinity);
+  if (!(size > 0) || !grid?.measurePath) return Number(toolkit()?.utils?.tokenUtils?.getDistance?.(source, target) ?? Infinity);
   const rectangle = token => {
     const w = Number(token.width ?? 1), h = Number(token.height ?? 1);
     return {x: Number(token.x ?? 0), y: Number(token.y ?? 0), w, h,

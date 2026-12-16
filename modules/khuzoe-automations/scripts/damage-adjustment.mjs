@@ -1,3 +1,8 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
+import {executionId, trace} from "./automation-runtime.mjs";
+
 /** Keep both Midi's damage detail and the prediction read by later CAT reactions consistent. */
 export function appliedDamageAmount(ditem) {
   if (!Array.isArray(ditem?.damageDetail)) return Math.max(0, Number(ditem?.hpDamage ?? 0) + Number(ditem?.tempDamage ?? 0));
@@ -8,12 +13,12 @@ export function appliedDamageAmount(ditem) {
 export function adjustAppliedDamage(ditem, amount, options = {}) {
   // CAT 0.0.7 caps a reduction at hpDamage, which is already capped at the
   // victim's remaining HP. That loses overkill damage (and breaks Death Ward).
-  if (Array.isArray(ditem.damageDetail) && globalThis.MidiQOL?.modifyDamageBy && options.multiplier !== "auto") {
+  if (Array.isArray(ditem.damageDetail) && combatService()?.modifyDamageBy && options.multiplier !== "auto") {
     const type = options.type ?? "none";
     const value = amount < 0 && type !== "healing" ? Math.max(amount, -appliedDamageAmount(ditem)) : amount;
-    MidiQOL.modifyDamageBy({damageItem: ditem, value, type, multiplier: options.multiplier ?? 1});
+    combatService().modifyDamageBy({damageItem: ditem, value, type, multiplier: options.multiplier ?? 1});
     (ditem.rawDamageDetail ??= []).push({value, type});
-  } else globalThis.cat.utils.workflowUtils.modifyDamageAppliedFlat(ditem, amount, options);
+  } else toolkit().utils.workflowUtils.modifyDamageAppliedFlat(ditem, amount, options);
   if (!Number.isFinite(ditem.oldHP) || !Number.isFinite(ditem.oldTempHP) || !Array.isArray(ditem.damageDetail)) return;
   const excluded = new Set(["temphp", "midi-none", "vitality", "maximum"]);
   const components = ditem.damageDetail.filter(part => !excluded.has(part.type));
@@ -35,15 +40,140 @@ export function adjustAppliedDamage(ditem, amount, options = {}) {
 }
 
 const damageEntries = value => Array.isArray(value) ? value : value ? Array.from(value.values?.() ?? Object.values(value)) : [];
-/** Damage after resistance, immunity and target reductions. Never estimates from raw rolls. */
+// Midi replaces damageList between combinedDamage and otherDamage. Retain the
+// actual entries (including later reductions) until this workflow is collected.
+const phases = new WeakMap();
+const previewWarnings = new WeakSet();
+const pending = new Map();
+const receipts = new WeakMap();
+
+// Only the client which produced this phase owns its callbacks. Midi 14 carries
+// calcDamageOptions through the GM card and the normal "calc" actor update.
+function trackManual(target, entry) {
+  if (receipts.has(entry)) return receipts.get(entry);
+  if (!entry?.calcDamageOptions || !target?.actor?.uuid || entry.isHit === false || entry.wasHit === false
+    || !(entry.hpDamage > 0 || entry.tempDamage > 0) || !Number.isFinite(entry.newHP)) return;
+  const id = globalThis.crypto?.randomUUID?.();
+  if (!id) return;
+  const receipt = {id, actor: target.actor.uuid, entry, callbacks: new Map(), expires: Date.now() + 300000};
+  receipts.set(entry, receipt);
+  entry.calcDamageOptions.khuzoeReceipt = id;
+  if (pending.size >= 128) pending.delete(pending.keys().next().value);
+  pending.set(id, receipt);
+  setTimeout(() => pending.delete(id), 300000).unref?.();
+  return receipt;
+}
+
+async function deliver(receipt, name) {
+  const callback = receipt.callbacks.get(name);
+  if (!callback) return;
+  receipt.callbacks.set(name, null);
+  try { await callback(); }
+  catch (error) {
+    console.error("Khuzoe | Risoluzione dei danni manuali", error);
+    khuzoeLog.error("Verifica l’effetto collegato al danno manuale.");
+  }
+}
+
+export async function confirmManualDamage(actor, updates, options) {
+  const receipt = pending.get(options?.khuzoeReceipt);
+  if (!receipt || receipt.actor !== actor.uuid || receipt.expires < Date.now()) return;
+  const hp = actor.system?.attributes?.hp, entry = receipt.entry;
+  const changes = updates?.system?.attributes?.hp;
+  if (changes?.value == null && changes?.temp == null && updates?.["system.attributes.hp.value"] == null
+    && updates?.["system.attributes.hp.temp"] == null) return;
+  if (hp?.value !== entry.newHP || (entry.newTempHP != null && (hp?.temp ?? 0) !== entry.newTempHP)) return;
+  pending.delete(receipt.id);
+  receipt.confirmed = true;
+  for (const name of receipt.callbacks.keys()) await deliver(receipt, name);
+}
+
+export async function whenDamageApplied(workflow, token, name, apply, onlyEntry) {
+  const target = token?.document ?? token;
+  if (!workflow || workflow.aborted || !target?.actor) return;
+  if (automaticDamage(workflow, target.actor)) return apply(workflow);
+  const items = onlyEntry ? [onlyEntry] : targetEntries(workflow, target);
+  let tracked = false;
+  for (const entry of items) {
+    const receipt = receipts.get(entry) ?? pending.get(entry.calcDamageOptions?.khuzoeReceipt);
+    if (!receipt || receipt.actor !== target.actor.uuid || (!receipt.confirmed && !pending.has(receipt.id))) continue;
+    tracked = true;
+    if (receipt.callbacks.has(name)) continue;
+    receipt.callbacks.set(name, () => {
+      if (workflow.aborted) return;
+      trace(executionId(workflow), name, "danno confermato", {before: entry.oldHP, after: entry.newHP});
+      return apply({targets: [target], damageList: [entry], forceApply: true, phaseId: receipt.id});
+    });
+    if (receipt.confirmed) await deliver(receipt, name);
+  }
+  if (!previewWarnings.has(workflow)) {
+    previewWarnings.add(workflow);
+    trace(executionId(workflow), name, tracked ? "in attesa dei PF" : "carta non collegata");
+    khuzoeLog.warn(tracked
+      ? "Khuzoe · Per 5 minuti gli effetti attendono i PF calcolati da Midi. Con importi modificati verifica gli effetti a mano."
+      : "Khuzoe · Carta non collegata. Gestisci gli effetti dopo aver applicato i danni.");
+  }
+}
+
+export function rememberDamagePhase(token, {workflow, damageItem} = {}) {
+  if (!workflow || !damageItem) return;
+  if (!automaticDamage(workflow, (token?.document ?? token)?.actor)) trackManual(token?.document ?? token, damageItem);
+  if (!damageItem.damageSelector) return;
+  const uuid = (token?.document ?? token)?.uuid;
+  if (!uuid) return;
+  if (!phases.has(workflow)) phases.set(workflow, new Map());
+  phases.get(workflow).set(uuid + ":" + damageItem.damageSelector, damageItem);
+}
+
+export function damageTarget(workflow, entry) {
+  const targets = damageEntries(workflow?.targets).map(t => t.document ?? t);
+  const uuid = entry.tokenUuid || entry.targetUuid;
+  if (uuid) return targets.find(t => t.uuid === uuid);
+  if (entry.tokenId) return targets.find(t => t.id === entry.tokenId);
+  const matches = targets.filter(t => entry.actorUuid ? t.actor?.uuid === entry.actorUuid
+    : entry.actorId && t.actor?.id === entry.actorId);
+  if (matches.length === 1) return matches[0];
+}
+
+export function automaticDamage(workflow, actor) {
+  if (!workflow || workflow.aborted) return false;
+  const mode = combatService()?.configSettings?.()?.autoApplyDamage;
+  return mode == null || workflow.forceApply === true || (String(mode).includes("yes")
+    && (mode !== "yesCardNPC" || actor?.type !== "character"));
+}
+
+function targetEntries(workflow, target) {
+  const context = workflow.targets?.size || workflow.targets?.length ? workflow : {targets: [target]};
+  const entries = new Map();
+  for (const entry of [...(phases.get(workflow)?.values() ?? []), ...damageEntries(workflow.damageList)]) {
+    // The usual case is a token UUID. Only fall back to resolving ambiguous
+    // actor IDs against the entire target set for legacy entries.
+    const uuid = entry.tokenUuid || entry.targetUuid;
+    if (uuid ? uuid !== target.uuid : entry.tokenId ? entry.tokenId !== target.id : damageTarget(context, entry) !== target) continue;
+    if (entry.isHit === false || entry.wasHit === false) continue;
+    entries.set(entry.damageSelector ?? "combinedDamage", entry);
+  }
+  return [...entries.values()];
+}
+
+export function damageForTarget(workflow, token) {
+  const target = token?.document ?? token;
+  if (!target || !automaticDamage(workflow, target.actor)) return [];
+  const result = targetEntries(workflow, target);
+  const last = result.at(-1), hp = target.actor?.system?.attributes?.hp;
+  // A preUpdate hook may have cancelled even an automatic application.
+  if (hp && Number.isFinite(last?.oldHP) && Number.isFinite(last.newHP) && last.newHP !== last.oldHP
+    && hp.value === last.oldHP && result.length === 1) return [];
+  if (hp && last?.tempDamage > 0 && last.oldTempHP != null && hp.temp === last.oldTempHP && !last.hpDamage) return [];
+  return result;
+}
+
+/** Damage after resistance and reductions, distinct from the capped loss of HP. */
 export function damageDealt(workflow, target, type) {
-  if (workflow?.aborted) return 0;
-  target = target?.document ?? target;
-  if (!target) return 0;
-  const entry = damageEntries(workflow?.damageList).find(data =>
-    data.tokenUuid === target.uuid || data.targetUuid === target.uuid
-    || data.tokenId === target.id || (!data.tokenUuid && !data.targetUuid && !data.tokenId && (data.actorUuid === target.actor?.uuid || data.actorId === target.actor?.id)));
-  if (!entry || entry.isHit === false) return 0;
+  return damageForTarget(workflow, target).reduce((sum, entry) => sum + effectiveDamage(entry, type), 0);
+}
+
+function effectiveDamage(entry, type) {
   const details = entry.damageDetail ?? entry.damageDetails?.combinedDamage;
   if (!details) return type ? 0 : Math.max(0, Number(entry.hpDamage ?? 0) + Number(entry.tempDamage ?? 0));
   const selectedTypes = type ? new Set(Array.isArray(type) ? type : [type]) : null;

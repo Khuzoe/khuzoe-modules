@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-test("a disabled client registers only its preference and disables only the HUD stylesheet", async () => {
+test("a disabled client keeps compatibility hooks and hides private placeholders without HUD styling", async () => {
   const hooks = new Map();
-  globalThis.Hooks = { once: (name, fn) => hooks.set(name, fn) };
+  globalThis.Hooks = { once: (name, fn) => hooks.set(name, fn), on: (name, fn) => hooks.set(name, fn) };
   globalThis.CSS = { supports: () => true };
   globalThis.CSSRule = { IMPORT_RULE: 3 };
   globalThis.HTMLElement = class {};
@@ -13,17 +13,23 @@ test("a disabled client registers only its preference and disables only the HUD 
   const otherImport = cssImport("other-module/chat-cards.css");
   const linked = { href: hud.href, disabled: false };
   globalThis.document = { baseURI: hud.href, styleSheets: [linked, { href: null, cssRules: [otherImport, hudImport] }] };
-  let preference;
-  globalThis.game = { settings: {
-    register(id, key, options) { assert.equal(id + "." + key, "khuzoe-hud.enabled"); preference = options; },
+  const preferences = new Map();
+  globalThis.game = { user: {isGM:false}, i18n: {lang:"it"}, settings: {
+    register(id, key, options) { assert.equal(id, "khuzoe-hud"); preferences.set(key,options); },
     get: () => false
   } };
 
-  // No DOM observers, custom element registry, socket, or gameplay hooks
-  // are provided in this client. Touching any of them should fail the test.
+  // There are no observers, custom elements or socket on a disabled client.
   await import("../scripts/chat-cards.mjs");
   hooks.get("init")();
-  assert.deepEqual([...hooks.keys()], ["init"]);
+  assert.deepEqual([...hooks.keys()], ["init","setup","dnd5e.renderChatMessage","renderChatMessageHTML"]);
+  assert.deepEqual([...preferences.keys()], ["enabled","virtualChat"]);
+  const preference = preferences.get("enabled");
+  const writes = [], html = { style: {setProperty: (...args) => writes.push(args)} };
+  const render = hooks.get("renderChatMessageHTML");
+  render({isRoll:true,isContentVisible:false},html);
+  render({isRoll:true,isContentVisible:true},html);
+  assert.deepEqual(writes,[["display","none","important"]]);
   assert.equal(preference.scope, "client");
   assert.equal(preference.default, true);
   assert.equal(preference.config, true);

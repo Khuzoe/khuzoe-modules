@@ -1,3 +1,43 @@
+import {PATH as PLAN,validatePlan} from './khuzoe-rules.mjs';
+
+// The receiver advertises this separately from creation support. Never derive it
+// from an AI response or a patch submitted by the browser.
+export function npcPlanAccess(record) {
+  const npcCatalog=record?.snapshot?.versions?.npcAutomationCatalog;
+  return [3,4].includes(npcCatalog) ? {npcCatalog} : {};
+}
+export function checkNpcPlan(item, permissions={}, live=false) {
+  const plan=nativeGet(item,PLAN);
+  if(![3,4].includes(permissions.npcCatalog)||nativeActivitiesAmbiguous(item))
+    throw new Error("Per i blocchi aggiorna Wiki Sync e sincronizza la scheda con Khuzoe attivo.");
+  const activities=item.system?.activities??{};
+  if(live){
+    const modules=globalThis.game?.modules, khuzoe=modules?.get?.("khuzoe-automations");
+    const engine=khuzoe?.active&&!modules.get("midi-qol")?.active&&khuzoe.api?.composition;
+    if(engine?.version!==1||!engine.native||!(engine.catalog>=permissions.npcCatalog))
+      throw new Error("Il mondo non supporta più i blocchi della proposta. Sincronizza la scheda.");
+  }
+  if(plan===undefined)return;
+  if(!["feat","weapon","equipment","tool","consumable","spell"].includes(item.type))throw new Error("Scegli una capacità o un oggetto che supporti i blocchi.");
+  validatePlan(plan,activities,{catalog:permissions.npcCatalog});
+  for(const entry of plan.rules) {
+    const activity=activities[entry.activity];
+    if(entry.action==="strike")throw new Error("Il multiattacco rimane a scelta del DM.");
+    if(entry.action==="progress"||entry.action==="progressCurse"){
+      const linked=id=>id===entry.activity||activities[id]?.midiProperties?.triggeredActivityId===entry.activity;
+      const duplicate=status=>status===entry.kind||status===entry.amount;
+      const native=item.flags?.["khuzoe-automations"]?.npcRules?.activities||{};
+      if(Object.entries(native).some(([id,r])=>linked(id)&&r?.conditions?.some(duplicate))||
+         plan.rules.some(r=>["condition","saveEnd"].includes(r.action)&&duplicate(r.kind)&&(!r.activity||linked(r.activity))))
+        throw new Error("La trasformazione in due stadi applica già queste condizioni. Togli l’effetto duplicato.");
+    }
+    if(!entry.activity)continue;
+    if(["hit","critical","miss"].includes(entry.event)&&activity?.type!=="attack")
+      throw new Error("Collega il blocco all’attacco che determina l’esito.");
+    if(["failedSave","saved"].includes(entry.event)&&activity?.type!=="save")
+      throw new Error("Collega il blocco al tiro salvezza che determina l’esito.");
+  }
+}
 export const NPC_NATIVE_EDITOR_VERSION = 1;
 export const LEGENDARY_USE_PATH = "flags.cripta-wiki-sync.legendaryUse";
 export function nativeLegendaryUse(flags) {
@@ -84,7 +124,7 @@ export function nativeDiff(base, next, type, permissions = {}, prefix = "") {
     const literalKeys = objects && [...Object.keys(a), ...Object.keys(b)].some(name => name.includes("."));
     const newContainer = !hasBase && hasNext && b && typeof b === "object" && !Array.isArray(b) && ["flags", "flags.khuzoe-automations"].includes(path);
     if (path === "flags.cripta-wiki-sync" && type === "Item") result.push(...nativeDiff(a || {}, b || {}, type, permissions, path));
-    else if (path !== LEGENDARY_USE_PATH && ((objects && !literalKeys) || newContainer)) result.push(...nativeDiff(a || {},b,type,permissions,path));
+    else if (path !== PLAN && path !== LEGENDARY_USE_PATH && ((objects && !literalKeys) || newContainer)) result.push(...nativeDiff(a || {},b,type,permissions,path));
     else {
       const patch = { path, op: hasNext ? "set" : "delete", baseExists: hasBase, ...(hasBase ? {baseValue: clone(a)} : {}), ...(hasNext ? {value: clone(b)} : {}) };
       nativeValidatePatch(type,patch,permissions); result.push(patch);
@@ -183,7 +223,21 @@ export function nativeValidateChanges(source, target, patches, permissions = {})
   if (target.type === "Item" && nativeActivitiesAmbiguous(source) && (!nativeEqual(source.system?.activities,next.system?.activities)
     || !nativeEqual(source.flags?.["khuzoe-automations"]?.npcRules,next.flags?.["khuzoe-automations"]?.npcRules)
     || !nativeEqual(source.flags?.["khuzoe-automations"]?.midiRollConfig,next.flags?.["khuzoe-automations"]?.midiRollConfig))) throw new Error("Questa capacità contiene attività con identificativi duplicati. Correggile in Foundry prima di cambiarne le meccaniche.");
-  const immutable = ["flags.core"];
+  const changingPlan=!nativeEqual(nativeGet(source,PLAN),nativeGet(next,PLAN));
+  if(changingPlan){
+    if(target.type!=="Item"||!paths.includes(PLAN)||nativeActivitiesAmbiguous(source))
+      throw new Error("La modifica include dati riservati o gestiti automaticamente.");
+    checkNpcPlan(next,permissions);
+  } else if(target.type==="Item"&&nativeGet(source,PLAN)?.rules?.length) {
+    const activities=next.system?.activities??{};
+    const existing=nativeGet(source,PLAN).rules;
+    if(Array.isArray(existing))for(const entry of existing){
+      const id=entry?.activity,previous=id&&source.system?.activities?.[id];
+      if(previous&&previous.type!==activities[id]?.type)
+        throw new Error("Una regola Khuzoe usa ancora l’attività da modificare.");
+    }
+  }
+  const immutable = ["flags.core", ...["followUps","charges","transformation","ruleIndex"].map(key => "flags.khuzoe-automations." + key)];
   if (target.type === "Item") {
     const otherFlags = item => Object.fromEntries(Object.entries(item.flags?.["cripta-wiki-sync"] || {}).filter(([key]) => key !== "legendaryUse"));
     if (!nativeEqual(otherFlags(source), otherFlags(next))) throw new Error("La modifica include dati gestiti da Wiki Sync.");

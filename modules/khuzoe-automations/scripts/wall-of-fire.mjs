@@ -1,3 +1,6 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {runCompleteActivity} from "./activity-compat.mjs";
 import {sceneUnitsPerFoot} from "./geometry.mjs";
@@ -126,7 +129,7 @@ function castLevel(workflow) {
 
 function saveDc(workflow) {
   const activity = workflow?.activity;
-  const configured = globalThis.cat?.utils?.activityUtils?.getSaveDC?.(activity);
+  const configured = toolkit()?.utils?.activityUtils?.getSaveDC?.(activity);
   return Number(configured ?? workflow?.castData?.saveDC ?? workflow?.actor?.system?.attributes?.spelldc ?? 10);
 }
 
@@ -148,7 +151,7 @@ function concentrationEffect(actor, item) {
 }
 
 async function choose(title, prompt, options) {
-  const buttonDialog = globalThis.cat?.utils?.dialogUtils?.buttonDialog;
+  const buttonDialog = toolkit()?.utils?.dialogUtils?.buttonDialog;
   if (typeof buttonDialog !== "function") return;
   return buttonDialog(title, prompt, options, {displayAsRows: true});
 }
@@ -283,7 +286,7 @@ async function placeTemplate(data) {
 
 async function deleteDocument(document) {
   if (!document) return;
-  const remove = globalThis.cat?.utils?.documentUtils?.deleteDocument;
+  const remove = toolkit()?.utils?.documentUtils?.deleteDocument;
   if (typeof remove === "function") return remove(document);
   return document.delete?.();
 }
@@ -302,7 +305,7 @@ function templateRay(template, distanceFeet) {
 }
 
 async function createRegion(scene, data) {
-  const create = globalThis.cat?.utils?.documentUtils?.createEmbeddedDocuments;
+  const create = toolkit()?.utils?.documentUtils?.createEmbeddedDocuments;
   if (typeof create === "function") {
     const result = await create(scene, "Region", [data]);
     return values(result)[0];
@@ -351,13 +354,13 @@ async function linkRegionsToConcentration(actor, item, regions) {
   const effect = concentrationEffect(actor, item);
   if (!effect || !regions.length) return false;
 
-  const makeDependent = globalThis.cat?.utils?.documentUtils?.makeDependent;
+  const makeDependent = toolkit()?.utils?.documentUtils?.makeDependent;
   if (typeof makeDependent === "function") {
     await makeDependent(effect, regions);
     return true;
   }
 
-  const addConcentrationDependent = globalThis.MidiQOL?.addConcentrationDependent;
+  const addConcentrationDependent = combatService()?.addConcentrationDependent;
   if (typeof addConcentrationDependent === "function") {
     for (const region of regions) await addConcentrationDependent(actor, region, item);
     return true;
@@ -379,7 +382,7 @@ async function resolveRegions(uuids) {
 }
 
 function updateWorkflowTargets(workflow, tokens) {
-  const update = globalThis.cat?.utils?.workflowUtils?.updateTargets;
+  const update = toolkit()?.utils?.workflowUtils?.updateTargets;
   if (typeof update === "function") return update(workflow, tokens);
   const ids = tokens.map(token => tokenDocument(token)?.id).filter(Boolean);
   return globalThis.game?.user?.updateTokenTargets?.(ids);
@@ -426,7 +429,7 @@ function playWallAnimation({shape, wallRegion, line, center, diameter, gridDista
 
 function abortWorkflow(workflow, message) {
   if (workflow) workflow.aborted = true;
-  if (message) globalThis.ui?.notifications?.warn?.(message);
+  if (message) khuzoeLog.warn(message);
   return false;
 }
 
@@ -648,7 +651,7 @@ function damageExecutor() {
   if (!globalThis.game?.user?.isGM) return false;
   // CAT may use Midi's preferred GM instead of Foundry's active GM. Both
   // dispatch paths must run on that same client to share the in-flight lock.
-  const isTheGM = globalThis.cat?.utils?.queryUtils?.isTheGM;
+  const isTheGM = toolkit()?.utils?.queryUtils?.isTheGM;
   if (typeof isTheGM === "function") return isTheGM();
   const activeGM = globalThis.game?.users?.activeGM;
   return !activeGM || activeGM.id === globalThis.game.user.id;

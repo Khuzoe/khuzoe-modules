@@ -1,3 +1,4 @@
+import {conditionIcon,effectCondition} from "./condition-icons.mjs";
 import {ID, canEdit, tr} from "./stats.mjs";
 
 // The token HUD mixes adverse states, beneficial states and bookkeeping markers.
@@ -17,17 +18,6 @@ function statusCorner(effect) {
   const matches=id=>effect.statuses?.has(id) || (effect.id && effect.id===CONFIG.statusEffects[id]?._id);
   if (matches(concentration) || (concentration!=="concentrating" && matches("concentrating"))) return "right";
   if (matches("reaction")) return "left";
-}
-
-function conditionId(effect,actorType) {
-  for (const id of effect.statuses ?? []) {
-    if (!debuffs.has(id)) continue;
-    const status=CONFIG.statusEffects[id];
-    if (!status || status.hud===false || status.hud?.actorTypes?.includes(actorType)===false) continue;
-    // A spell may grant a condition while displaying its own, separate icon.
-    if (status._id===effect.id || status.img===effect.img
-        || game.i18n.localize(status.name)===effect.name) return id;
-  }
 }
 
 function showFrame(cycle) {
@@ -85,14 +75,15 @@ async function applyMapChoices(token,pass) {
   const overrides=iconChoices(token), effects=token.actor?.appliedEffects ?? [];
   const container=token.effects, native=effects.filter(defaultIcon);
   const visible=effects.filter(e=>overrides[effectKey(e)] ?? defaultIcon(e));
-  const conditions=new Map(), corners=new Map();
+  const conditions=new Map(), corners=new Map(), art=new Map();
   for (const effect of visible) {
+    const id=effectCondition(effect,token.actor.type);
+    if (id) art.set(effect,conditionIcon(id));
     const corner=statusCorner(effect);
     if (corner) {corners.set(effect,corner);continue;}
-    const id=!effect.flags.core?.overlay && conditionId(effect,token.actor.type);
-    if (id) conditions.set(effect,id);
+    if (debuffs.has(id) && !effect.flags.core?.overlay) conditions.set(effect,id);
   }
-  if (!corners.size && conditions.size<2 && !effects.some(e=>typeof overrides[effectKey(e)]==="boolean")) {
+  if (!corners.size && !art.size && !effects.some(e=>typeof overrides[effectKey(e)]==="boolean")) {
     stopRotation(token);return;
   }
   const overlay=visible.findLast(e=>e.flags.core?.overlay && !corners.has(e)), keep=new Set(visible);
@@ -101,9 +92,21 @@ async function applyMapChoices(token,pass) {
   for (const sprite of [...container.children]) {
     if (sprite===container.bg || !(sprite instanceof PIXI.Sprite)) continue;
     const effect=native[sprite.zIndex];
-    if (!effect) continue;
+    if (!effect || sprite.khuzoeReaction) continue;
     if (!keep.has(effect)) { container.removeChild(sprite); sprite.destroy(); }
     else sprites.set(effect,sprite);
+  }
+  if (art.size && globalThis.foundry?.canvas?.loadTexture) {
+    await Promise.all([...art].map(async ([effect,src])=>{
+      const sprite=sprites.get(effect);
+      if (!sprite) return;
+      const image=await foundry.canvas.loadTexture(src);
+      if (image?.valid && !sprite.destroyed && draws.get(token)===pass) {
+        sprite.texture=image;
+        sprite.tint=0xffffff;
+      }
+    }));
+    if (draws.get(token)!==pass || token.destroyed || container.destroyed) return;
   }
   const oldOverlay=container.overlay;
   container.overlay=null;
@@ -111,8 +114,8 @@ async function applyMapChoices(token,pass) {
   let slot;
   for (const [index,effect] of visible.entries()) {
     let sprite=sprites.get(effect);
-    if (!sprite && effect.img) {
-      sprite=await token._drawEffect(effect.img,effect.tint);
+    if (!sprite && (art.has(effect) || effect.img)) {
+      sprite=await token._drawEffect(art.get(effect) ?? effect.img,art.has(effect)?null:effect.tint);
       if (draws.get(token)!==pass || token.destroyed || container.destroyed) {
         if (sprite && !sprite.destroyed) sprite.destroy();
         return;

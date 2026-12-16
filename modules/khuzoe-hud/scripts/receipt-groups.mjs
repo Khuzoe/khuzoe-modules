@@ -1,3 +1,5 @@
+import { windowChat } from "./virtual-log.mjs";
+import {nativeCards,nativeReport,syncCompactTargets} from "./native-chat.mjs";
 import { clearSeriesPresentation, rollGroups } from "./roll-groups.mjs";
 import { concentrationRows } from "./concentration.mjs";
 import { historyCards, readHistoryRows } from "./history-cards.mjs";
@@ -59,7 +61,20 @@ function prepareHistoryTrays(log) {
 function followChatBottom(scroll, openAtBottom, signal) {
   const atEnd = (top, end) => top >= end - 1; // scrollTop can be fractional.
   let following = openAtBottom || atEnd(scroll.scrollTop, scroll.scrollHeight - scroll.clientHeight);
-  let bottom;
+  let bottom, interactionUntil = -1;
+  // Swapping the tail can clamp scrollTop without changing the final log
+  // height. In that case there may be a scroll event but no resize at all.
+  const win = scroll.ownerDocument?.defaultView;
+  let followFrame = 0;
+  function cancelFrame() {
+    if (followFrame) win.cancelAnimationFrame(followFrame);
+    followFrame = 0;
+  }
+  signal.addEventListener("abort", cancelFrame, {once:true});
+  const noteInput = () => { cancelFrame(); interactionUntil = performance.now() + 600; };
+  for (const event of ["pointerdown","pointerup","wheel","touchstart","touchmove","keydown"]) {
+    scroll.addEventListener(event,noteInput,{signal,passive:true,capture:true});
+  }
   scroll.toggleAttribute("data-khhud-follow-bottom", following);
   signal.addEventListener("abort", () => scroll.removeAttribute("data-khhud-follow-bottom"), { once: true });
   function sync(resized) {
@@ -70,7 +85,13 @@ function followChatBottom(scroll, openAtBottom, signal) {
     // The browser may deliver scroll and resize in either order. At the old
     // end (or clamped to a shorter log) the reader is still following.
     if (bottom !== undefined) {
-      const next = atEnd(top, Math.min(bottom, end));
+      // Several replacements can shrink and regrow the log in the same
+      // frame. A resize is not a request from the reader to leave the end.
+      // After an input event respect a move up even if the resize callback
+      // arrives first. The jump button can reach the old end before a resize.
+      const wasClamped = following && (resized || end !== bottom || followFrame !== 0)
+        && performance.now() > interactionUntil;
+      const next = wasClamped || atEnd(top, Math.min(bottom, end));
       if (next !== following) {
         following = next;
         scroll.toggleAttribute("data-khhud-follow-bottom", following);
@@ -93,7 +114,15 @@ function followChatBottom(scroll, openAtBottom, signal) {
   scroll.addEventListener("scroll", trackBoundary, { signal, passive: true });
   // Also handle a host that updates its scroll classification after our listener.
   scroll.addEventListener("scrollend", trackBoundary, { signal, passive: true });
-  return () => sync(true);
+  const resize = () => sync(true);
+  resize.tailChanged = () => {
+    if (!win || followFrame || !following || performance.now() <= interactionUntil) return;
+    followFrame = win.requestAnimationFrame(() => {
+      followFrame = 0;
+      if (!signal.aborted && following && performance.now() > interactionUntil) sync(true);
+    });
+  };
+  return resize;
 }
 
 // Measure each departing card once in layout pixels. ResizeObserver preserves
@@ -104,13 +133,27 @@ class ChatHistory extends HTMLElement {
     if (!this.log) return;
     this.events = new AbortController();
     const syncBottom = followChatBottom(this.parentElement, this.openAtBottom, this.events.signal);
+    this.tailChanged = syncBottom.tailChanged;
     this.openAtBottom = false;
+    // ResizeObserver is read-only. Committing content-visibility from the
+    // observer itself can invalidate its parent in the same delivery cycle.
+    const queued = this.measurements = new Map();
+    const commit = () => {
+      this.measureFrame = 0;
+      for (const [target,height] of queued) {
+        if (target.parentElement !== this.log || target.hasAttribute("data-khhud-resting")) continue;
+        if (!historySizeFromAttribute) target.style.setProperty("--khhud-history-height", height + "px");
+        target.setAttribute("data-khhud-resting", String(height));
+      }
+      queued.clear();
+    };
     this.sizes = new ResizeObserver(entries => {
       let resized = false;
       for (const { target, borderBoxSize, contentBoxSize } of entries) {
         if (target === this.log) { resized = true; continue; }
         if (target === this.parentElement) {
           resized = true;
+          this.resizeWindow?.(contentBoxSize[0]?.blockSize);
           const width = contentBoxSize[0]?.inlineSize;
           if (!width || width === this.width) continue;
           if (this.width !== undefined) {
@@ -129,17 +172,17 @@ class ChatHistory extends HTMLElement {
         const height = contentBoxSize[0]?.blockSize;
         if (target.parentElement !== this.log || !borderBoxSize[0]?.blockSize || height === undefined) continue;
         this.sizes.unobserve(target);
-        // Store the measurement outside the visibility observers' style filter.
-        // Older browsers still get the exact scroll height through the CSS variable.
-        if (!historySizeFromAttribute) target.style.setProperty("--khhud-history-height", `${height}px`);
-        target.setAttribute("data-khhud-resting", String(height));
+        queued.set(target,height);
+        if (!this.measureFrame) this.measureFrame = requestAnimationFrame(commit);
       }
       if (resized) syncBottom();
     });
     this.viewport = new IntersectionObserver(entries => {
       for (const { target, isIntersecting } of entries) {
-        if (target.parentElement !== this.log || !target.classList.contains("khhud-message")) continue;
+        if (target.parentElement !== this.log || !target.classList.contains("khhud-message")
+          || target.classList.contains("khhud-native-attached")) continue;
         if (isIntersecting) {
+          queued.delete(target);
           this.sizes.unobserve(target);
           target.removeAttribute("data-khhud-resting");
         } else if (!target.matches("[data-khhud-resting], [data-khhud-folded], [data-khhud-fold-member]")) {
@@ -150,13 +193,15 @@ class ChatHistory extends HTMLElement {
     this.sizes.observe(this.parentElement);
     this.sizes.observe(this.log);
     for (const card of this.log.children) this.track(card);
+    if (this.virtualize) this.resizeWindow = windowChat(this.app, this.log, this.events.signal, this.series);
   }
 
   track(card) {
-    if (card.matches(".chat-message:not(.khhud-reduced-duplicate)")) this.viewport?.observe(card);
+    if (card.matches(".chat-message:not(.khhud-native-attached, .khhud-reduced-duplicate)")) this.viewport?.observe(card);
   }
 
   untrack(card) {
+    this.measurements?.delete(card);
     this.viewport?.unobserve(card);
     this.sizes?.unobserve(card);
     card.removeAttribute("data-khhud-resting");
@@ -165,7 +210,11 @@ class ChatHistory extends HTMLElement {
 
   disconnectedCallback() {
     this.events?.abort();
+    this.resizeWindow = null;
     clearTimeout(this.resizeTimer);
+    if (this.measureFrame) cancelAnimationFrame(this.measureFrame);
+    this.measureFrame = 0;
+    this.measurements?.clear();
     this.viewport?.disconnect();
     this.sizes?.disconnect();
     this.viewport = null;
@@ -189,21 +238,22 @@ export function addCardDeleteOption(_app, entries) {
     const doc = game.messages.get(id);
     return doc?.isContentVisible && doc.visible !== false && doc.canUserModify(game.user, "delete");
   });
+  const allowSingle = menu => !menu?.header || !canDeleteGroup(menu.ids);
   entries.splice(index, 1, {
     ...native,
     visible: row => {
       const menu = deleteMenu(row);
-      return !menu?.ids && native.visible(menu?.child ?? row);
+      return allowSingle(menu) && native.visible(menu?.child ?? row);
     },
     onClick: (event, row) => {
       const menu = deleteMenu(row);
       const target = menu?.child ?? row;
-      if (!menu?.ids && target.isConnected && game.messages.has(target.dataset.messageId) && native.visible(target)) {
+      if (allowSingle(menu) && target.isConnected && game.messages.has(target.dataset.messageId) && native.visible(target)) {
         return native.onClick(event, target);
       }
     }
   }, {
-    label: "KHUZOE_HUD.DeleteGroup", icon: native.icon, group: native.group,
+    label: "KHUZOE_HUD.DeleteGroup", icon: "fa-solid fa-layer-group", group: native.group,
     visible: row => {
       const ids = deleteMenu(row)?.ids;
       return !!ids && canDeleteGroup(ids);
@@ -224,7 +274,8 @@ function visibleEntry(element) {
   return element && !element.matches(concealed) && getComputedStyle(element).display !== "none";
 }
 
-function canGroupReceipt(doc) {
+function canGroupReceipt(doc, report = nativeReport(doc)) {
+  if (report) return true;
   const midi = doc?.flags?.["midi-qol"];
   if (!doc?.isContentVisible || doc.visible === false || !Array.isArray(midi?.undoDamage)) return false;
   if (!game.user.isGM) return !!midi.playerDamageCard;
@@ -289,6 +340,14 @@ export function watchReceiptGroups(_app, root, _context, options) {
   history.hidden = true;
   history.openAtBottom = !!options?.isFirstRender;
   const byId = new Map();
+  const linkedRolls = new Map();
+  const syncNative = nativeCards(byId, (row, joined) => {
+    // A linked attack or damage roll already lives in the activation card.
+    // Avoid measuring its hidden original until it becomes independent again.
+    if (joined) history.untrack(row);
+    else history.track(row);
+    updateHistory(row);
+  }, linkedRolls);
   const concentrationParents = new Map();
   const updateConcentration = concentrationRows(log, byId, concentrationParents);
   const groups = new Map();
@@ -297,13 +356,27 @@ export function watchReceiptGroups(_app, root, _context, options) {
   const attached = new Map();
   const cardMembers = new WeakMap();
   const seriesTails = new WeakMap();
+  history.app = _app;
+  history.virtualize = game.settings.get("khuzoe-hud", "virtualChat");
+  history.series = row => row && cardMembers.get(seriesTails.get(row)?.head ?? row);
   // A reordered row borrows the chronological slot of another visible row.
   const rollSlots = new Map();
   const changedSlots = new Set();
   let shiftedRanks = false;
   const anchors = new Map();
   const ledgers = new Map();
-  const updateHistory = historyCards(log, cardMembers, rollSlots, head => ledgers.get(seriesTails.get(head)?.tail ?? head));
+  // A shared actor banner may cover several independent HP records.
+  // Fold them together, but keep placement and undo scoped to the source.
+  const updateHistory = historyCards(log, cardMembers, rollSlots, head => {
+    const members = cardMembers.get(head);
+    if (!members) return ledgers.get(head);
+    const receipts = [];
+    for (const row of members) {
+      const owned = ledgers.get(row);
+      if (owned) receipts.push(...owned);
+    }
+    return receipts;
+  });
   const changedReceipts = new Set();
   const maskedRows = new WeakMap();
   const rollOrigins = new WeakMap();
@@ -316,7 +389,7 @@ export function watchReceiptGroups(_app, root, _context, options) {
     let panel;
     for (let row = log.lastElementChild; row; row = row.previousElementSibling) {
       if (!row.matches(".chat-message") || attached.has(row) || concentrationParents.has(row)
-        || row.matches(`${hiddenRoll}, .khhud-reduced-duplicate, [data-khhud-obsolete-attack]`)) continue;
+        || row.matches(`${hiddenRoll}, .khhud-native-attached, .khhud-reduced-duplicate, [data-khhud-obsolete-attack]`)) continue;
       const doc = game.messages.get(row.dataset.messageId);
       if (doc?.visible === false) continue;
       if (doc?.isContentVisible) {
@@ -346,19 +419,22 @@ export function watchReceiptGroups(_app, root, _context, options) {
       else rollSlots.set(el, slot);
       changedSlots.add(el);
     } else if (shiftedRanks) changedSlots.add(el);
+    ledgers.get(el)?.at(-1)?.classList.toggle("khhud-joined-next", !!tail && tail !== el);
     if (previous === anchor) return;
     if (anchor) seriesTails.set(el, anchor);
     else seriesTails.delete(el);
-    if ((previous?.tail ?? null) === tail) return;
-    for (const receipt of groups.get(el.dataset.messageId)?.receipts ?? []) changedReceipts.add(receipt);
-  }, hasReceipt, previousTail => {
-    for (const receipt of ledgers.get(previousTail) ?? []) changedReceipts.add(receipt);
-  }, moveCheckTail);
+  }, hasReceipt, undefined, moveCheckTail);
 
-  function idsInCard(head) {
-    if (head.hasAttribute("data-khhud-roll-follow")) return new Set();
+  function idsInCard(clicked) {
+    const source = attached.get(clicked) ?? clicked;
+    const head = seriesTails.get(source)?.head ?? source;
+    if (head.parentElement !== log || head.hasAttribute("data-khhud-roll-follow")) return new Set();
     const rows = new Set(cardMembers.get(head) ?? [head]);
     for (const row of rows) {
+      // Only include rolls that the HUD actually embedded in this card.
+      for (const roll of linkedRolls.get(row.dataset.messageId) ?? []) {
+        if (roll.classList.contains("khhud-native-attached")) rows.add(roll);
+      }
       for (const receipt of groups.get(row.dataset.messageId)?.receipts ?? []) {
         if (attached.get(receipt) === row) rows.add(receipt);
       }
@@ -379,28 +455,35 @@ export function watchReceiptGroups(_app, root, _context, options) {
       if (child && concentrationParents.get(child) === row) deleteMenus.set(log, { row, child });
       return;
     }
-    if (row.matches("[data-khhud-roll-follow], .khhud-grouped-receipt, .khhud-concentration-attached")) return;
-    const cover = row.querySelector(":scope > .message-header > .khhud-wiki-cover");
-    const banner = event.target.closest(".message-header, .khhud-banner, .khhud-roll-avatar, .khhud-history-toggle");
-    if (!banner || (cover && (banner.matches(".khhud-banner") || event.target.closest(".flavor-text")))) return;
+    if (row.matches(".khhud-concentration-attached, .khhud-native-attached, .khhud-virtual-row")) return;
     const ids = [...idsInCard(row)];
-    if (ids.length > 1) deleteMenus.set(log, { row, ids, collect: () => idsInCard(row) });
+    if (ids.length < 2) return;
+    // Keep individual Delete on the body, results and each HP record.
+    // The shared header still acts on the whole group by default.
+    const header = !row.matches("[data-khhud-roll-follow], .khhud-grouped-receipt") &&
+      !!event.target.closest(".message-header, .khhud-roll-avatar, .khhud-history-toggle");
+    deleteMenus.set(log, { row, ids, header, collect: () => idsInCard(row) });
   }, { capture: true });
   function refreshRolls(rows) {
     updateRolls(rows);
     if (changedReceipts.size || changedSlots.size) positionLedgers(new Set(), new Set());
     syncRepeatPanel();
   }
+  // Attack, hit updates, damage and expiry can all touch a row in one frame.
+  // Leave native buttons and visibility in place. Only regroup the final DOM.
   const targetChanges = new Set();
+  let regroup = 0;
+  function refreshTargets() {
+    regroup = 0;
+    const rows = [...targetChanges].filter(el => el.parentElement === log && el.isConnected);
+    targetChanges.clear();
+    if (rows.length) refreshRolls(rows);
+  }
   log.addEventListener("khhud-roll-targets-changed", event => {
     const row = event.target.closest(".chat-message");
     if (row?.parentElement !== log) return;
-    if (!targetChanges.size) queueMicrotask(() => {
-      const rows = [...targetChanges].filter(el => el.parentElement === log);
-      targetChanges.clear();
-      if (rows.length) refreshRolls(rows);
-    });
     targetChanges.add(row);
+    if (!regroup) regroup = log.ownerDocument.defaultView.requestAnimationFrame(refreshTargets);
   });
   log.addEventListener("khhud-roll-surface-changed", e => {
     const head = e.target.closest(".chat-message");
@@ -507,10 +590,10 @@ export function watchReceiptGroups(_app, root, _context, options) {
     if (changedReceipts.size) {
       const affected = new Set();
       for (const receipt of changedReceipts) {
+        // A receipt follows the action's visual slot, never the actor's last roll.
         const source = attached.get(receipt);
-        const tail = source && (seriesTails.get(source)?.tail ?? source);
         const previous = anchors.get(receipt);
-        if (previous === tail) continue;
+        if (previous === source) continue;
         touched.add(receipt);
         if (previous) {
           const members = ledgers.get(previous);
@@ -518,23 +601,23 @@ export function watchReceiptGroups(_app, root, _context, options) {
           affected.add(previous);
           receipt.classList.remove("khhud-joined-next");
         }
-        if (!tail) { anchors.delete(receipt); clearLedger(receipt); continue; }
-        anchors.set(receipt, tail);
-        if (!ledgers.has(tail)) ledgers.set(tail, []);
-        ledgers.get(tail).push(receipt);
-        affected.add(tail);
+        if (!source) { anchors.delete(receipt); clearLedger(receipt); continue; }
+        anchors.set(receipt, source);
+        if (!ledgers.has(source)) ledgers.set(source, []);
+        ledgers.get(source).push(receipt);
+        affected.add(source);
       }
       changedReceipts.clear();
-      for (const tail of affected) {
-        updateHistory(tail);
-        const receipts = ledgers.get(tail);
-        tail.classList.toggle("khhud-joined-next", !!receipts.length);
-        if (!receipts.length) { ledgers.delete(tail); continue; }
+      for (const source of affected) {
+        updateHistory(source);
+        const receipts = ledgers.get(source);
+        source.classList.toggle("khhud-joined-next", !!receipts.length);
+        if (!receipts.length) { ledgers.delete(source); continue; }
         receipts.sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
         const panels = receipts.map(el => el.querySelector(":scope > .message-content"));
         const open = receipts.some(el => expanded.has(el.dataset.messageId));
         receipts.forEach((receipt, index) => {
-          receipt.classList.toggle("khhud-joined-next", index < receipts.length - 1);
+          receipt.classList.toggle("khhud-joined-next", index < receipts.length - 1 || source.hasAttribute("data-khhud-roll-next"));
           const multi = receipts.length > 1;
           receipt.toggleAttribute("data-khhud-ledger-row", multi);
           receipt.toggleAttribute("data-khhud-ledger-follow", index > 0);
@@ -555,15 +638,18 @@ export function watchReceiptGroups(_app, root, _context, options) {
     const message = source && game.messages.get(group.id);
     const usable = message?.isContentVisible && message.visible !== false && !message.flags?.["midi-qol"]?.undoDamage && visible(source)
       && !source.querySelector(".chat-card > .card-header > .summary")?.closest(concealed);
+    let report;
     for (const receipt of group.receipts) {
       const doc = game.messages.get(receipt.dataset.messageId);
       const header = receipt.querySelector(":scope > .message-header");
-      const link = usable && canGroupReceipt(doc) && visible(receipt) && header
+      const native = nativeReport(doc) ?? null;
+      const link = usable && canGroupReceipt(doc, native) && visible(receipt) && header
         && receipt.querySelector(":scope > .message-content .khhud-results");
       const button = header?.querySelector(":scope > .khhud-receipt-toggle");
       receipt.classList.toggle("khhud-grouped-receipt", !!link);
       receipt.classList.toggle("khhud-gm-receipt", !!link && game.user.isGM);
       if (link) {
+        if (native?.source === group.id) report = native;
         syncReceiptPalette(receipt, source);
         if (!button) receiptToggle(header, expanded.has(doc.id), game.user.isGM, open => {
           setOpen(ledgers.get(anchors.get(receipt)) ?? [receipt], open);
@@ -580,6 +666,10 @@ export function watchReceiptGroups(_app, root, _context, options) {
           touched.add(receipt);
         }
       }
+    }
+    if (game.user.isGM && message?.flags?.["khuzoe-automations"]?.compact?.attack) {
+      const results = source.querySelector(".khhud-compact-attack");
+      if (results) syncCompactTargets(message,results,report);
     }
   }
 
@@ -602,6 +692,21 @@ export function watchReceiptGroups(_app, root, _context, options) {
   function observeRow(group, row) {
     observedStyles.set(row, externalRowStyle(row));
     group.observer.observe(row, observeOptions);
+  }
+
+  // A single dice reveal / theme change may wake many groups. Read all
+  // visibility states before writing any seams or changing the roll order.
+  const pendingVisibility = new Set();
+  function flushVisibility() {
+    const affected = [...pendingVisibility].filter(group => groups.get(group.id) === group);
+    pendingVisibility.clear();
+    if (!affected.length) return;
+    const visible = readVisibility(affected);
+    const touched = new Set();
+    for (const group of affected) refresh(group, touched, visible);
+    if (touched.size) updateRolls(touched);
+    positionLedgers(new Set(), touched);
+    syncRepeatPanel();
   }
 
   function groupFor(id) {
@@ -627,11 +732,8 @@ export function watchReceiptGroups(_app, root, _context, options) {
         if (palette) for (const receipt of group.receipts) if (attached.get(receipt) === source) syncReceiptPalette(receipt, source);
         return;
       }
-      const touched = new Set();
-      refresh(group, touched, readVisibility([group]));
-      if (touched.size) updateRolls(touched);
-      positionLedgers(new Set(), touched);
-      syncRepeatPanel();
+      if (!pendingVisibility.size) queueMicrotask(flushVisibility);
+      pendingVisibility.add(group);
     });
     groups.set(id, group);
     return group;
@@ -642,6 +744,25 @@ export function watchReceiptGroups(_app, root, _context, options) {
   }
 
   function update(added, removed, replacements, boundaries = new Set()) {
+    // Page moves and empty slots affect layout order, never receipts or rolls.
+    // Avoid re-running the card observers on every old row in a page.
+    const unranked = [];
+    for (const el of removed) {
+      if (el.classList.contains("khhud-archive-block") || el.classList.contains("khhud-virtual-row")) {
+        removed.delete(el);
+      }
+    }
+    for (const el of added) {
+      if (!el.classList.contains("khhud-virtual-row") && !el.classList.contains("khhud-archive-block")) continue;
+      const rank = ranks.get(replacements.get(el));
+      if (rank !== undefined) { ranks.set(el, rank); writeOrder(el); }
+      else if (log.classList.contains("khhud-reordered-log")) unranked.push(el);
+      added.delete(el);
+    }
+    if (!added.size && !removed.size) {
+      if (unranked.length) setPositions(new Set(unranked),new Set());
+      return;
+    }
     syncRecentTrays?.(added);
     const newRows = [...added];
     const affected = new Set();
@@ -674,7 +795,6 @@ export function watchReceiptGroups(_app, root, _context, options) {
       affected.add(group);
     }
     for (const el of Array.from(added)) {
-      history.track(el);
       const id = el.dataset.messageId;
       if (!id || !el.matches(".chat-message")) continue;
       byId.set(id, el);
@@ -705,19 +825,23 @@ export function watchReceiptGroups(_app, root, _context, options) {
         rollOrigins.set(el, rollOrigin);
         changedOrigins.add(rollOrigin);
       }
-      if (!canGroupReceipt(doc)) continue;
-      const sourceId = doc.flags?.["khuzoe-hud"]?.sourceMessageId ?? doc.flags?.dnd5e?.originatingMessage;
+      const report = nativeReport(doc) ?? null;
+      if (!canGroupReceipt(doc, report)) continue;
+      const sourceId = report?.source ?? doc.flags?.["khuzoe-hud"]?.sourceMessageId ?? doc.flags?.dnd5e?.originatingMessage;
       if (!sourceId || sourceId === id) continue;
       const group = groupFor(sourceId);
       group.receipts.add(el);
       origin.set(el, group);
       affected.add(group);
     }
-    for (const el of removed) if (!byId.has(el.dataset.messageId)) expanded.delete(el.dataset.messageId);
+    for (const el of removed) if (!game.messages.has(el.dataset.messageId)) expanded.delete(el.dataset.messageId);
+    for (const row of syncNative(newRows,removed)) boundaries.add(row);
+    for (const row of newRows) history.track(row);
     // Read all visibility states before writing seams, avoiding one style flush
     // per pair when Foundry mounts a whole history page.
     const visible = readVisibility(affected);
     for (const group of affected) {
+      pendingVisibility.delete(group);
       group.observer.disconnect();
       refresh(group, touched, visible);
       if (!group.receipts.size) { groups.delete(group.id); continue; }
@@ -732,7 +856,11 @@ export function watchReceiptGroups(_app, root, _context, options) {
       for (const attack of globalThis.dnd5e?.registry?.messages?.get(id, "attack") ?? []) boundaries.add(byId.get(attack.id));
     }
     for (const el of touched) boundaries.add(el);
-    const appended = !removed.size && newRows.length === 1 && boundaries.size === 1 ? newRows[0] : null;
+    // A receipt arriving this frame can already satisfy a pending regroup.
+    const appended = !removed.size && newRows.length === 1 && boundaries.size === 1 && !targetChanges.size ? newRows[0] : null;
+    for (const row of targetChanges) if (row.parentElement === log) boundaries.add(row);
+    targetChanges.clear();
+    for (const el of unranked) added.add(el);
     updateRolls(boundaries, appended);
     if (appended) updateHistory(seriesTails.get(appended)?.head);
     positionLedgers(added, touched);
@@ -757,6 +885,14 @@ export function watchReceiptGroups(_app, root, _context, options) {
         if (old.dataset?.messageId && old.dataset.messageId === el.dataset?.messageId) {
           replacements.set(el, replacements.get(old) ?? old);
         }
+      }
+    }
+    // A compact attack can hot-swap its card two or three times within a
+    // frame. Keep the final pixel only for a reader who was already there.
+    if (added.size && removed.size && replacements.size) {
+      let tail = log.lastElementChild;
+      for (let n = 0; tail && n < 8; n++, tail = tail.previousElementSibling) {
+        if (replacements.has(tail)) { history.tailChanged?.(); break; }
       }
     }
     update(added, removed, replacements, boundaries);

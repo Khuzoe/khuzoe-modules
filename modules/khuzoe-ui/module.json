@@ -1,0 +1,10 @@
+{
+  "id": "khuzoe-ui",
+  "title": "Khuzoe UI",
+  "description": "Libreria condivisa per il tema, la colonna laterale e i pannelli Khuzoe. I moduli che la usano la caricano direttamente.",
+  "version": "1.0.2",
+  "library": true,
+  "authors": [{"name": "Khuzoe"}],
+  "compatibility": {"minimum": "14.367", "verified": "14.367"},
+  "esmodules": ["scripts/ui.mjs"]
+}

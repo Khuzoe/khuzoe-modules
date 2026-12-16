@@ -38,7 +38,7 @@ export function automaticQuickActions(actor) {
     .map(option => option.ref);
 }
 
-function isMultiattackOption(option) {
+export function isMultiattackOption(option) {
   const values = [option.item?.identifier, option.label].map(value => String(value ?? "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -103,7 +103,7 @@ export async function useAction(option, event) {
 export function itemActionOption(item, activities = activityArray(item), preferredActivity = null) {
   const usable = activities.filter(activity => activity?.canUse !== false);
   const representative = preferredActivity
-    ?? usable.find(activity => !isPassiveActivity(activity))
+    ?? usable.find(activity => !isPassiveActivity(item, activity))
     ?? usable[0]
     ?? null;
   return actionOption(item, null, { representative, hasActivities: usable.length > 0 });
@@ -121,9 +121,9 @@ export function actionOption(item, activity, { representative = activity, hasAct
     activityType: activity?.type,
     img: item.img
   });
-  const activationType = sourceActivity?.activation?.type ?? item.system?.activation?.type ?? "";
+  const activationType = activationTypeOf(item, sourceActivity);
   const activation = globalThis.CONFIG?.DND5E?.activityActivationTypes?.[activationType];
-  const uses = usageData(sourceActivity?.uses ?? item.system?.uses);
+  const uses = usageData(sourceActivity?.uses?.max > 0 ? sourceActivity.uses : item.system?.uses);
   const label = item.name || activity?.name || "Azione";
   const subtitle = activation?.label;
   const cost = ["legendary", "mythic"].includes(activationType)
@@ -145,7 +145,7 @@ export function actionOption(item, activity, { representative = activity, hasAct
     activityType: sourceActivity?.type ?? "item",
     activationType,
     legendary: ["legendary", "mythic"].includes(activationType),
-    passive: Boolean(activation?.passive),
+    passive: isPassiveActivity(item, sourceActivity),
     canUse: sourceActivity?.canUse !== false,
     cost,
     uses,
@@ -153,9 +153,27 @@ export function actionOption(item, activity, { representative = activity, hasAct
   };
 }
 
-function isPassiveActivity(activity) {
-  const type = activity?.activation?.type ?? "";
-  return Boolean(globalThis.CONFIG?.DND5E?.activityActivationTypes?.[type]?.passive);
+export function activationTypeOf(item, activity) {
+  const activation = activity?.activation;
+  return activation?.type || (activation?.override ? "" : item.system?.activation?.type) || "";
+}
+
+// Empty utility activities from imports can pass canUse. Ignore just those
+// placeholders inside a mixed item, keeping secondary rolls and effects.
+export function isTraitPlaceholder(item, activity) {
+  return (item.type === "feat" || item.type === "equipment")
+    && activity?.type === "utility" && !activationTypeOf(item, activity)
+    && !activity.roll?.formula && !activity.consumption?.targets?.length
+    && !activity.effects?.length && !activity.effects?.size && !activity.macroData?.command;
+}
+
+function isPassiveActivity(item, activity) {
+  const type = activationTypeOf(item, activity);
+  // The D&D5e sheet groups feats without an activation under passive traits.
+  // The empty string has no entry in activityActivationTypes.
+  if (!type && activity && item.type === "feat") return true;
+  return type === "passive" || isTraitPlaceholder(item, activity)
+    || Boolean(globalThis.CONFIG?.DND5E?.activityActivationTypes?.[type]?.passive);
 }
 
 export function spellGroups(actor) {
@@ -192,7 +210,7 @@ function usageData(uses) {
   return { max, spent, value, label: String(uses?.label ?? "") };
 }
 
-function activityArray(item) {
+export function activityArray(item) {
   const activities = item.system?.activities;
   if (!activities) return [];
   return Array.from(activities.values?.() ?? activities);

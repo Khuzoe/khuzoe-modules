@@ -259,7 +259,6 @@ function styleCorner(texture, image) {
   }
   texture.toggleAttribute("data-khhud-light-body", style.lightBody);
   texture.toggleAttribute("data-khhud-outline-body", style.outline);
-  texture.firstElementChild.style.objectViewBox = `inset(0 ${(1 - cornerWidth) * 100}% ${(1 - cornerHeight) * 100}% 0)`;
   if (texture.firstElementChild.getAttribute("src") !== src || texture.dataset.khhudFoot !== style.foot) {
     texture.firstElementChild.src = src;
     texture.dataset.khhudFoot = style.foot;
@@ -437,7 +436,8 @@ class WikiBanner extends HTMLElement {
     const ratio = String(image.naturalWidth / image.naturalHeight);
     if (message.style.getPropertyValue("--khhud-cover-ratio") !== ratio) message.style.setProperty("--khhud-cover-ratio", ratio);
     const surface = this.host === message ? message : this.host.closest(".message-content");
-    if (!surface || (surface !== message && !this.host.querySelector(":scope > .khhud-ability-image"))) return;
+    if (!surface || (surface !== message && !this.host.closest(".khhud-reduced-card")
+      && !this.host.querySelector(":scope > .khhud-ability-image"))) return;
     if (!this.texture) {
       this.texture = document.createElement("span");
       this.texture.className = "khhud-banner-texture";

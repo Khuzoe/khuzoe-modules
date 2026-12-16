@@ -40,13 +40,55 @@ export function cachePartyMembers(uuids = partyRoster()) {
   mapMembers = new Set(uuids);
 }
 
+// A transformed token has a new actorId. Only the original target identifies
+// the party member. Neither the spellcaster nor the creature template does.
+function originalMember(actor,doc) {
+  const flags=actor?.flags, kh=flags?.["khuzoe-automations"];
+  const form=kh?.wildShape?.active ? kh.wildShape : kh?.shapechange;
+  const native=flags?.dnd5e, tokenFlags=doc?.flags?.dnd5e;
+  let uuid;
+  if (form && form.active!==false) {
+    if (doc && form.targetUuid && form.targetUuid!==doc.uuid) return null;
+    // A synthetic actor belongs to just its own token. Its base actor ID
+    // must not grant access to other copies of the creature.
+    uuid=form.originalActorUuid || (form.originalActorId && "Actor."+form.originalActorId);
+    if (uuid && (typeof uuid!=="string" || !uuid.startsWith("Actor."))) return null;
+  }
+  if (!uuid) {
+    const id=(native?.isPolymorphed || (native?.originalActor && actor?.isPolymorphed))
+      ? native?.originalActor : tokenFlags?.isPolymorphed && tokenFlags.originalActor;
+    if (!id) return null;
+    uuid="Actor."+id;
+  }
+  return mapMembers.has(uuid) ? uuid : null;
+}
+
+function linkedMember(actor,doc) {
+  const uuid=doc?.actorId ? "Actor."+doc.actorId : actor?.uuid;
+  return mapMembers.has(uuid) ? uuid : originalMember(actor,doc);
+}
+
 export function partyMemberUuid(token) {
   if (!mapMembers) cachePartyMembers();
-  const doc = token.document;
+  const doc=token.document;
   if (mapMembers.has(doc.uuid)) return doc.uuid;
-  if (!doc.actorLink) return null;
-  const actorUuid = doc.actorId ? `Actor.${doc.actorId}` : token.actor?.uuid;
-  return mapMembers.has(actorUuid) ? actorUuid : null;
+  return doc.actorLink ? linkedMember(token.actor,doc) : null;
+}
+
+export function partySubject(subject) {
+  if (!mapMembers) cachePartyMembers();
+  if (!subject.uuid || mapMembers.has(subject.uuid)) return true;
+  const doc=subject.documentName==="Token" ? subject : subject.token;
+  if (doc) return mapMembers.has(doc.uuid) || !!(doc.actorLink && linkedMember(doc.actor,doc));
+  if (originalMember(subject)) return true;
+  // A GM can also put a linked token's UUID on the roster directly.
+  for (const id of mapMembers) {
+    if (!id.startsWith("Scene.")) continue;
+    const [,scene,,token]=id.split(".");
+    const linked=game.scenes?.get(scene)?.tokens.get(token);
+    if (linked?.actorLink && linked.actorId===subject.id) return true;
+  }
+  return false;
 }
 
 export function healthBarIds(doc, {includeHPFields = false} = {}) {

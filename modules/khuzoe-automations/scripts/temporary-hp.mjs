@@ -10,7 +10,8 @@ export async function grantTemporaryHP(actor, amount, source) {
   return withDocumentLock(actor, "temporary-hp", async () => {
     if (amount <= Number(actor.system?.attributes?.hp?.temp ?? 0)) return false;
     await updateDocumentSafely(actor, {"system.attributes.hp.temp": amount, [FLAG]: source?.uuid ?? source ?? null});
-    return true;
+    return Number(actor.system?.attributes?.hp?.temp) === amount
+      && (actor.flags?.[SCOPE]?.temporaryHPSource ?? null) === (source?.uuid ?? source ?? null);
   });
 }
 
@@ -32,9 +33,10 @@ export function preserveTemporaryDamageSource(actor, amount, updates) {
 
 export function prepareTemporaryHPUpdate(actor, updates) {
   const value = updates["system.attributes.hp.temp"] ?? get(updates, "system.attributes.hp.temp");
-  if (value === undefined || updates[FLAG] !== undefined) return;
+  if (value === undefined) return;
   const pending = pendingDamage.get(actor.uuid);
   pendingDamage.delete(actor.uuid);
+  if (updates[FLAG] !== undefined || get(updates, FLAG) !== undefined) return;
   if (pending && pending.expires > Date.now() && Number(value) === pending.value) return;
   // An unclassified replacement must never be deleted with an older spell.
   if (actor.flags?.[SCOPE]?.temporaryHPSource) updates[FLAG] = null;

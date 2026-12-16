@@ -1,3 +1,6 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {activityKey} from "./activity-keys.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {sceneUnitsPerFoot} from "./geometry.mjs";
 
@@ -19,10 +22,10 @@ const moteActivity = item => item?.system?.activities?.get?.(item.flags?.[MODULE
 const usesPath = item => `system.activities.${moteActivity(item)?.id ?? moteActivity(item)?._id}.uses`;
 const active = effect => effect && !effect.disabled && !effect.isSuppressed && !effect.duration?.expired
   && state(effect).expiresAt > time();
-const key = activity => activity?.midiProperties?.identifier;
+export const canUseCrownMote = item => Boolean(active(root(item)) && crownMotes(item));
 const lock = (actor, callback) => withDocumentLock(actor, FLAG, callback);
-const warn = message => ui.notifications.warn(`Crown of Stars: ${message}`);
-const report = error => { console.error("Khuzoe Automations | Crown of Stars", error); ui.notifications.error(`Crown of Stars: ${error.message}`); };
+const warn = message => khuzoeLog.warn(`Crown of Stars: ${message}`);
+const report = error => { console.error("Khuzoe Automations | Crown of Stars", error); khuzoeLog.error(`Crown of Stars: ${error.message}`); };
 const update = (document, data) => document.update(data, INTERNAL);
 
 export const CROWN_OF_STARS_AUTOMATION = {
@@ -48,7 +51,7 @@ export function crownLight(motes, units = 1) {
 async function visibility(item, visible) {
   if (!item) return;
   const method = visible ? "unhideActivities" : "rehideActivities";
-  await cat.utils.itemUtils[method](item, [ATTACK]);
+  await toolkit().utils.itemUtils[method](item, [ATTACK]);
 }
 
 async function clearCounter(item) {
@@ -81,10 +84,10 @@ async function sync(item, {endEmpty = false, scene} = {}) {
 }
 
 export async function prepareCrownOfStars({workflow, activity = workflow?.activity} = {}) {
-  if (key(activity) !== ATTACK) return;
-  const original = activity.item ?? workflow?.item;
+  const original = activity?.item ?? workflow?.item;
+  if (activityKey(original, activity) !== ATTACK) return;
   const item = await fromUuid(original.uuid) ?? original;
-  if (!active(root(item)) || !crownMotes(item)) {
+  if (!canUseCrownMote(item)) {
     warn("non ci sono stelle disponibili. Lancia prima l'incantesimo.");
     return true; // CAT cancels a pre-use event on a truthy result.
   }
@@ -95,7 +98,7 @@ export async function prepareCrownOfStars({workflow, activity = workflow?.activi
 }
 
 export async function castCrownOfStars({workflow} = {}) {
-  if (!workflow || workflow.aborted || key(workflow.activity) !== CAST || finished.has(workflow)) return;
+  if (!workflow || workflow.aborted || activityKey(workflow.item, workflow.activity) !== CAST || finished.has(workflow)) return;
   finished.add(workflow);
   const item = await fromUuid(workflow.item.uuid) ?? workflow.item;
   await lock(item.actor, async () => {
@@ -131,7 +134,7 @@ export async function castCrownOfStars({workflow} = {}) {
 }
 
 export async function finishCrownMote({workflow} = {}) {
-  if (!workflow || key(workflow.activity) !== ATTACK) return;
+  if (!workflow || activityKey(workflow.item, workflow.activity) !== ATTACK) return;
   // Native activity consumption spends exactly one use, independently of hits.
   // Delay final deletion until a roll exists: Midi can refund a rejected use
   // after its chat card was created, including the final available star.

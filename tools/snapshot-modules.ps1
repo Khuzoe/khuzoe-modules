@@ -19,6 +19,11 @@ foreach ($id in $ModuleId) {
     $roots = @('module.json','scripts','styles','templates','lang','assets','icons','images','fonts','lib','tests','tools','packData','package.json','package-lock.json','README.md','CHANGELOG.md','LICENSE','LICENSE.md','LICENSE.txt','THIRD_PARTY_NOTICES.md')
     $roots += @($manifest.scripts)
     $roots += @($manifest.esmodules)
+    $roots += @($manifest.styles | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.src } })
+    $roots += @($manifest.languages | ForEach-Object { $_.path })
+    $runtimeFiles = @($config.moduleRuntimeFiles.$id)
+    foreach ($name in $runtimeFiles) { if ($name -and $name -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*\.(mjs|js|css)$') { throw "File runtime non valido: $name" } }
+    $roots += $runtimeFiles
     $roots += @($manifest.packs | ForEach-Object { $_.path })
     New-Item -ItemType Directory -Path $target | Out-Null
     foreach ($relative in ($roots | Where-Object { $_ } | Sort-Object -Unique)) {

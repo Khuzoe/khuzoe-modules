@@ -1,5 +1,5 @@
 export const MODULE_ID = "khuzoe-monster-hud";
-export const MODULE_TITLE = "Khuzoe Monster HUD";
+export const MODULE_TITLE = "Khuzoe Action Bar";
 
 export const FLAGS = Object.freeze({
   CONFIG: "config",
@@ -7,6 +7,7 @@ export const FLAGS = Object.freeze({
 });
 
 export const SETTINGS = Object.freeze({
+  DOCKED: "docked",
   ENABLED: "enabled",
   FOLLOW_COMBAT: "followCombat",
   ALLOW_OWNERS: "allowOwners",

@@ -1,4 +1,5 @@
 import {ID, cachePartyMembers, hitPoints, onMap, partyMemberUuid, partyRoster as roster, tr} from "./stats.mjs";
+import {passiveScores} from "./party-tools.mjs";
 
 const eligible=actor=>actor?.type==="character" || actor?.type==="npc";
 const sameHP=(a,b)=>a.current===b.current && a.max===b.max && a.temp===b.temp;
@@ -17,13 +18,16 @@ function source(uuid) {
 function publicVitals(uuid,{actor,token}) {
   const hp=eligible(actor) && hitPoints(actor);
   if (!hp) return null;
-  const art=token?.texture.src;
+  const art=token?.texture?.src;
   const img=art && !/\.(webm|mp4)(?:[?#]|$)/i.test(art) ? art : actor.img;
   return {uuid,name:token?.name ?? actor.name,img,...hp};
 }
 
 let savedVitals;
 function memberVitals(uuid, ref) {
+  // The GM snapshot belongs to the base actor. A visible party form has
+  // its own HP pool, including for players without access to its sheet.
+  if (isForm(uuid,ref.token)) return publicVitals(uuid,ref);
   if (ref.actor?.testUserPermission(game.user,"OBSERVER")) {
     const live=publicVitals(uuid,ref);
     if (live) return live;
@@ -33,20 +37,50 @@ function memberVitals(uuid, ref) {
   return share ? sharedVitals(share) : publicVitals(uuid,ref);
 }
 
+export function isGroundItem(token) {
+  const merchant=token.document.flags?.["khuzoe-merchant"];
+  return merchant?.groundLoot || merchant?.container || token.actor?.flags?.["khuzoe-merchant"]?.groundLootProxy===true;
+}
+
 export function mapVitals(token) {
-  if (!onMap(token)) return null;
-  const doc=token.document, merchant=doc.flags?.["khuzoe-merchant"];
-  if (merchant?.groundLoot || merchant?.container || token.actor?.flags?.["khuzoe-merchant"]?.groundLootProxy===true) return null;
+  if (!onMap(token) || isGroundItem(token)) return null;
+  const doc=token.document;
   if (game.user.isGM) return hitPoints(token.actor);
   const uuid=partyMemberUuid(token);
   return uuid ? memberVitals(uuid,{actor:token.actor,token:doc}) : null;
 }
 
+function isForm(uuid,doc) {
+  return doc?.actorLink && !!doc.actorId && uuid?.startsWith("Actor.") && uuid!=="Actor."+doc.actorId;
+}
+
+// Keep only visible forms on this canvas. The world roster, permission
+// checks and shared snapshots remain tied to the original character.
+const forms=new Map();
+export function trackPartyForm(token) {
+  const doc=token.document;
+  const uuid=doc.actorLink && partyMemberUuid(token);
+  if (!uuid || !isForm(uuid,doc) || !onMap(token) || isGroundItem(token)) return forms.delete(token);
+  if (forms.get(token)===uuid) return false;
+  forms.set(token,uuid);
+  return true;
+}
+export const forgetPartyForm=token=>forms.delete(token);
+export const clearPartyForms=()=>forms.clear();
+
 export function partyMembers() {
   return roster().flatMap(uuid=>{
-    const ref=source(uuid), row=memberVitals(uuid,ref);
+    let ref;
+    for (const [token,member] of forms) {
+      if (member===uuid && onMap(token) && partyMemberUuid(token)===uuid) {
+        ref={actor:token.actor,token:token.document};
+        break;
+      }
+    }
+    ref ??= source(uuid);
+    const row=memberVitals(uuid,ref);
     if (!row) return [];
-    return [{...row,actor:ref.actor,editable:!!ref.actor?.canUserModify(game.user,"update")}];
+    return [{...row,...passiveScores(ref.actor),actor:ref.actor,editable:!!ref.actor?.canUserModify(game.user,"update")}];
   });
 }
 

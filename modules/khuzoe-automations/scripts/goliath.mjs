@@ -1,3 +1,6 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
 import {adjustAppliedDamage, appliedDamageAmount} from "./damage-adjustment.mjs";
@@ -40,7 +43,7 @@ function values(collection) {
 }
 
 function ownerUserId(document) {
-  return globalThis.cat.utils.queryUtils.firstOwner(document, true) ?? game.user.id;
+  return toolkit().utils.queryUtils.firstOwner(document, true) ?? game.user.id;
 }
 
 function incomingDamage(ditem) {
@@ -62,8 +65,8 @@ function usesRemaining(item) {
 }
 
 function actorCanReact(actor) {
-  if (!actor || typeof globalThis.MidiQOL?.setReactionUsed !== "function") return false;
-  if (globalThis.cat.utils.actorUtils.hasUsedReaction(actor)) return false;
+  if (!actor || typeof combatService()?.setReactionUsed !== "function") return false;
+  if (toolkit().utils.actorUtils.hasUsedReaction(actor)) return false;
   if (Number(actor?.system?.attributes?.hp?.value ?? 1) <= 0) return false;
   return !values(actor?.statuses).some(status => INCAPACITATING_STATUSES.has(String(status)));
 }
@@ -137,7 +140,7 @@ export async function useStonesEndurance({workflow, targetToken, ditem, document
   if (!actorCanReact(actor) || !document || damage <= 0 || usesRemaining(document) <= 0) return false;
   if (damageItemWasHandled(ditem, document)) return false;
 
-  const confirmed = await globalThis.cat.utils.dialogUtils.confirm(
+  const confirmed = await toolkit().utils.dialogUtils.confirm(
     document.name ?? "Stone's Endurance",
     `<p>Hai subito <strong>${damage}</strong> danni. Usare la reazione per ridurli di <strong>1d12 + Costituzione</strong>?</p>`,
     {userId: ownerUserId(actor)}
@@ -163,7 +166,7 @@ export async function useStonesEndurance({workflow, targetToken, ditem, document
   } catch (error) {
     if (reservation) await refundReservation(reservation, actor);
     console.error("Khuzoe Automations | Stone's Endurance non riuscita; uso e reazione sono stati ripristinati.", error);
-    ui.notifications?.error?.("Stone's Endurance non riuscita: uso e reazione sono stati ripristinati.");
+    khuzoeLog.error("Stone's Endurance non riuscita: uso e reazione sono stati ripristinati.");
     return false;
   }
 }

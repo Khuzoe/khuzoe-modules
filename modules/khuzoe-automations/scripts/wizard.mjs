@@ -1,3 +1,5 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {toolkit,cancelChoice} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {adjustAppliedDamage, appliedDamageAmount} from "./damage-adjustment.mjs";
 import {runSyntheticActivity} from "./activity-compat.mjs";
@@ -78,7 +80,7 @@ function identifier(document) {
 }
 
 function ownerUserId(document) {
-  return globalThis.cat.utils.queryUtils.firstOwner(document, true) ?? game.user.id;
+  return toolkit().utils.queryUtils.firstOwner(document, true) ?? game.user.id;
 }
 
 function itemActivity(item, id) {
@@ -152,14 +154,14 @@ async function prepareArcaneRecovery({workflow, document, item}) {
   const feature = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!feature || workflow?.activity?.id !== WIZARD_ACTIVITY_IDS.arcaneRecovery) return;
   if (itemUsesRemaining(feature) <= 0) {
-    ui.notifications.warn(`${feature.name}: Arcane Recovery è già stata utilizzata.`);
+    khuzoeLog.warn(`${feature.name}: Arcane Recovery è già stata utilizzata.`);
     return true;
   }
 
   const budget = arcaneRecoveryBudget(feature.actor);
   const slots = recoverableWizardSlots(feature.actor).filter(slot => slot.level <= budget);
   if (!slots.length) {
-    ui.notifications.info(`${feature.name}: non ci sono slot recuperabili dal 1° al 5° livello.`);
+    khuzoeLog.info(`${feature.name}: non ci sono slot recuperabili dal 1° al 5° livello.`);
     return true;
   }
 
@@ -173,20 +175,20 @@ async function prepareArcaneRecovery({workflow, document, item}) {
       weight: slot.level
     }
   }));
-  const selection = await globalThis.cat.utils.dialogUtils.selectAmounts(
+  const selection = await toolkit().utils.dialogUtils.selectAmounts(
     feature.name,
     `<p>Scegli gli slot da recuperare. La somma dei loro livelli non può superare <strong>${budget}</strong>.</p>`,
     fields,
     {totalMax: budget, userId: ownerUserId(feature.actor)}
   );
-  if (!selection) return true;
+  if (!selection) return cancelChoice(workflow);
 
   const recovered = slots
     .map(slot => ({slot, amount: Math.max(0, Math.floor(Number(selection[slot.id]) || 0))}))
     .filter(({amount}) => amount > 0);
   const total = recovered.reduce((sum, {slot, amount}) => sum + slot.level * amount, 0);
   if (!recovered.length || total <= 0 || total > budget || recovered.some(({slot, amount}) => amount > slot.missing)) {
-    ui.notifications.warn(`${feature.name}: selezione degli slot non valida.`);
+    khuzoeLog.warn(`${feature.name}: selezione degli slot non valida.`);
     return true;
   }
   workflow.khuzoeArcaneRecovery = recovered;
@@ -201,7 +203,7 @@ async function finishArcaneRecovery({workflow, document, item}) {
   const budget = arcaneRecoveryBudget(feature.actor);
   const total = recovered.reduce((sum, {slot, amount}) => sum + slot.level * amount, 0);
   if (total > budget || recovered.some(({slot, amount}) => !current.has(slot.id) || amount > current.get(slot.id).missing)) {
-    ui.notifications.warn(`${feature.name}: gli slot disponibili sono cambiati; riprova.`);
+    khuzoeLog.warn(`${feature.name}: gli slot disponibili sono cambiati; riprova.`);
     return;
   }
 
@@ -214,7 +216,7 @@ async function finishArcaneRecovery({workflow, document, item}) {
   try { await updateDocumentSafely(feature.actor, updates); }
   catch (error) { await refundResources(receipt); throw error; }
   const summary = recovered.map(({slot, amount}) => `${amount}× livello ${slot.level}`).join(", ");
-  ui.notifications.info(`${feature.name}: recuperati ${summary}.`);
+  khuzoeLog.info(`${feature.name}: recuperati ${summary}.`);
 }
 
 function bladesongEffectData(item) {
@@ -257,18 +259,18 @@ async function prepareBladesong({workflow, document, item}) {
   const active = effectByIdentifier(feature.actor, BLADESONG_EFFECT_ID);
   if (activityId === WIZARD_ACTIVITY_IDS.bladesongEnd) {
     if (!active) {
-      ui.notifications.info(`${feature.name} non è attiva.`);
+      khuzoeLog.info(`${feature.name} non è attiva.`);
       return true;
     }
     workflow.khuzoeBladesong = {mode: "end", effect: active};
     return;
   }
   if (active) {
-    ui.notifications.info(`${feature.name} è già attiva.`);
+    khuzoeLog.info(`${feature.name} è già attiva.`);
     return true;
   }
   if (itemUsesRemaining(feature) <= 0) {
-    ui.notifications.warn(`${feature.name}: nessun utilizzo disponibile.`);
+    khuzoeLog.warn(`${feature.name}: nessun utilizzo disponibile.`);
     return true;
   }
   workflow.khuzoeBladesong = {mode: "start"};
@@ -281,14 +283,14 @@ async function finishBladesong({workflow, document, item}) {
   return withDocumentLock(feature, "bladesong", async () => {
   if (pending.mode === "end") {
     const active = effectByIdentifier(feature.actor, BLADESONG_EFFECT_ID);
-    if (active) await globalThis.cat.utils.documentUtils.deleteDocument(active);
+    if (active) await toolkit().utils.documentUtils.deleteDocument(active);
     return;
   }
   if (itemUsesRemaining(feature) <= 0 || effectByIdentifier(feature.actor, BLADESONG_EFFECT_ID)) return;
   const receipt = await reserveResources(feature.actor, {item: feature});
   if (!receipt) return;
   try {
-    const created = await globalThis.cat.utils.effectUtils.createEffects(feature.actor, [bladesongEffectData(feature)], {rules: RULES});
+    const created = await toolkit().utils.effectUtils.createEffects(feature.actor, [bladesongEffectData(feature)], {rules: RULES});
     if (!created?.length) await refundResources(receipt);
   } catch (error) { await refundResources(receipt); throw error; }
   });
@@ -321,7 +323,7 @@ export async function endBladesongIfIncapacitated(actor) {
     if (Object.keys(updates).length) await updateDocumentSafely(active, updates);
     return false;
   }
-  await globalThis.cat.utils.documentUtils.deleteDocument(active);
+  await toolkit().utils.documentUtils.deleteDocument(active);
   return true;
 }
 
@@ -336,8 +338,8 @@ function twoHandedWeaponAttack(workflow) {
 
 async function endBladesongAfterTwoHandedAttack({workflow, document} = {}) {
   if (!document?.parent || !twoHandedWeaponAttack(workflow)) return;
-  await globalThis.cat.utils.documentUtils.deleteDocument(document);
-  ui.notifications.info("Bladesong termina dopo l'attacco effettuato usando due mani.");
+  await toolkit().utils.documentUtils.deleteDocument(document);
+  khuzoeLog.info("Bladesong termina dopo l'attacco effettuato usando due mani.");
 }
 
 export function scheduleBladesongStatusCheck(actor) {
@@ -360,10 +362,10 @@ async function useSongOfDefense({workflow, targetToken, sourceToken, ditem, docu
   if (!actor || !ditem || !effectByIdentifier(actor, BLADESONG_EFFECT_ID)) return;
   const damage = incomingDamage(ditem);
   if (damage <= 0) return;
-  if (globalThis.cat.utils.actorUtils.hasUsedReaction(actor)) return;
-  if (!globalThis.cat.utils.actorUtils.hasSpellSlots(actor, 1)) return;
+  if (toolkit().utils.actorUtils.hasUsedReaction(actor)) return;
+  if (!toolkit().utils.actorUtils.hasSpellSlots(actor, 1)) return;
 
-  const selection = await globalThis.cat.utils.dialogUtils.selectSpellSlot(
+  const selection = await toolkit().utils.dialogUtils.selectSpellSlot(
     actor,
     document?.name ?? "Song of Defense",
     `<p>Spendere uno slot per ridurre i <strong>${damage}</strong> danni in arrivo?</p>`,
@@ -401,7 +403,7 @@ async function applySongOfVictory({workflow, actor, document}) {
   if (!actor || !workflow || !meleeWeaponAttack(workflow)) return;
   if (!effectByIdentifier(actor, BLADESONG_EFFECT_ID)) return;
   const intelligence = Math.max(1, Number(actor.system?.abilities?.int?.mod ?? 0));
-  await globalThis.cat.utils.workflowUtils.bonusDamage(workflow, String(intelligence), {
+  await toolkit().utils.workflowUtils.bonusDamage(workflow, String(intelligence), {
     damageType: workflow.defaultDamageType
   });
 }

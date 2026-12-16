@@ -58,6 +58,22 @@ test('missing runtime file and wrong id fail before publication', () => fixture(
   manifest.esmodules = ['scripts/missing.js']; await writeFile(manifestPath, JSON.stringify(manifest));
   await assert.rejects(collectModule(source, 'khuzoe-merchant', config), /ENOENT/);
 }));
+
+test('explicit root runtime files are packaged and unsafe or missing names fail', () => fixture(async (root, config) => {
+  const id = 'khuzoe-merchant', source = path.join(root, 'modules', id);
+  await writeFile(path.join(source, 'helper.mjs'), 'export const helper = true;');
+  await writeFile(path.join(source, 'preview.css'), 'body { color: red; }');
+  await writeFile(path.join(source, 'private.json'), '{"local":true}');
+  config.moduleRuntimeFiles = { [id]: ['helper.mjs', 'preview.css'] };
+  const module = await collectModule(source, id, config);
+  assert(module.files.has('helper.mjs'));
+  assert(module.files.has('preview.css'));
+  assert(!module.files.has('private.json'));
+  config.moduleRuntimeFiles[id] = ['../helper.mjs'];
+  await assert.rejects(collectModule(source, id, config), /runtime non valido/);
+  config.moduleRuntimeFiles[id] = ['missing.mjs'];
+  await assert.rejects(collectModule(source, id, config), /ENOENT/);
+}));
 test('only declared pack revisions and no local development folders included', () => fixture(async (root, config) => {
   const source = path.join(root, 'modules', 'khuzoe-merchant');
   for (const revision of ['pack-v1', 'pack-v2']) {

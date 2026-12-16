@@ -133,7 +133,7 @@ import {
       return {
         ...context,
         actor: this.actor,
-        choices
+        choices: choices.map(choice => ({ ...choice, webm: isWebm(choice.src) }))
       };
     }
 
@@ -194,6 +194,7 @@ import {
       const context = await super._prepareContext(options);
       const variants = getActorTokenVariants(this.actor).map((variant) => ({
         ...variant,
+        webm: isWebm(variant.src),
         size: variant.width,
         managed: !isEditableTokenVariant(variant)
       }));
@@ -202,6 +203,7 @@ import {
         actor: this.actor,
         baseToken: {
           name: game.i18n.localize(`${MODULE_ID}.labels.baseToken`),
+          webm: isWebm(getActorTokenPath(this.actor)),
           src: getActorTokenPath(this.actor),
           width: getActorTokenWidth(this.actor),
           height: getActorTokenHeight(this.actor)
@@ -271,7 +273,7 @@ import {
     _chooseImage() {
       if (this._busy) return;
       openFilePicker({
-        type: "image",
+        type: "imagevideo",
         current: stripCacheBust(getActorTokenPath(this.actor)) || "",
         callback: (path) => this._addSource(path, fileNameFromPath(path))
       });
@@ -283,17 +285,17 @@ import {
       event.currentTarget.classList.remove("is-dragging");
       if (this._busy) return;
 
-      const files = getImageFiles(event.dataTransfer);
+      const files = getImageFiles(event.dataTransfer, true);
       if (files.length) {
         for (const file of files) {
-          const dataUrl = await readFileAsDataUrl(file);
-          await this._addSource(dataUrl, file.name);
+          const source = isWebm(file) ? file : await readFileAsDataUrl(file);
+          await this._addSource(source, file.name);
         }
         return;
       }
 
       const path = getDroppedPath(event.dataTransfer);
-      if (path && isImagePath(path)) {
+      if (path && (isImagePath(path) || isWebm(path))) {
         await this._addSource(path, fileNameFromPath(path));
         return;
       }
@@ -547,6 +549,7 @@ import {
     }
 
     async close(options) {
+      if (isVideo(this.editorState.token.image)) this.editorState.token.image.pause();
       this._eventDocument?.removeEventListener("paste", this._boundPaste);
       this._eventDocument = null;
       this._resizeObserver?.disconnect();
@@ -624,6 +627,7 @@ import {
       if (!tokenPath || this._editingTokenVariantId !== "base") return;
 
       try {
+        if (isWebm(tokenPath) || this.editorState.token.dirty) return;
         const baseImage = await loadImage(tokenPath);
         if (tokenStateMatchesBaseImage(this.editorState.token, baseImage)) return;
 
@@ -827,7 +831,7 @@ import {
       this._dropzones[target]?.classList.remove("is-dragging");
       this._selectedTarget = target;
 
-      const files = getImageFiles(event.dataTransfer);
+      const files = getImageFiles(event.dataTransfer, target === "token");
       if (files.length > 1) return this._addLayerFiles(target, files);
 
       const file = files[0];
@@ -932,7 +936,7 @@ import {
     _chooseImage(target) {
       const state = this.editorState[target];
       openFilePicker({
-        type: "image",
+        type: target === "token" ? "imagevideo" : "image",
         current: state?.sourcePath || "",
         callback: (path) => this._loadImagePath(target, path, { dirty: true, restoreTransform: false })
       });
@@ -943,6 +947,7 @@ import {
       const destination = this.editorState[target];
       if (!source || !destination || !hasRenderableStateImage(source)) return;
 
+      if (isVideo(source.image)) return;
       if (!source.image) {
         const canvas = this._renderOutputCanvas(from);
         await this._setImage(target, canvas.toDataURL("image/png"), {
@@ -975,6 +980,7 @@ import {
     }
 
     _getEditableState(target) {
+      if (isVideo(this.editorState[target]?.image)) return null;
       const state = this.editorState[target];
       if (!state) return null;
       return getActiveLayer(state);
@@ -992,6 +998,9 @@ import {
     }
 
     async _addLayerFiles(target, files) {
+      if (isVideo(this.editorState[target].image) || files.some(isWebm)) {
+        return ui.notifications.warn(game.i18n.localize("khuzoe-tokenizer.labels.webm"));
+      }
       const imageFiles = files.filter((file) => isImageFile(file));
       if (!imageFiles.length) {
         ui.notifications.warn(game.i18n.localize(`${MODULE_ID}.notifications.unsupportedFile`));
@@ -1188,6 +1197,9 @@ import {
     }
 
     async _loadImageFile(target, file) {
+      if (target === "token" && isWebm(file)) {
+        return this._setImage(target, file, { sourceName: file.name, dirty: true });
+      }
       if (!isImageFile(file)) {
         ui.notifications.warn(game.i18n.localize(`${MODULE_ID}.notifications.unsupportedFile`));
         return;
@@ -1224,7 +1236,13 @@ import {
       this._syncEmptyState(target);
 
       try {
-        const image = await loadImage(src);
+        const animated = target === "token" && isWebm(src);
+        const image = animated ? await loadWebm(src) : await loadImage(src);
+        if (animated) {
+          Object.assign(state, this._createBlankTokenVariantState());
+          this._syncFrameControls();
+          this._syncBackgroundControls(target);
+        }
         state.image = image;
         state.sourceName = options.sourceName || "";
         state.sourcePath = options.sourcePath || "";
@@ -1450,6 +1468,23 @@ import {
       const canvas = this._canvases[target];
       if (!canvas) return;
 
+      if (target === "token") {
+        const image = this.editorState.token.image;
+        const video = isVideo(image) ? image : null;
+        const previous = canvas.parentElement.querySelector("video");
+        if (previous && previous !== video) {
+          previous.pause();
+          previous.remove();
+        }
+        getRoot(this.element)?.classList.toggle("ktz-webm", Boolean(video));
+        if (video) {
+          if (previous !== video) {
+            canvas.after(video);
+            video.play().catch(() => {});
+          }
+          return;
+        }
+      }
       const rect = canvas.getBoundingClientRect();
       const width = Math.max(1, rect.width);
       const height = Math.max(1, rect.height);
@@ -1592,6 +1627,10 @@ import {
 
     async _exportTarget(target, directory) {
       const state = this.editorState[target];
+      if (target === "token" && isVideo(state.image)) {
+        const outputPath = await saveWebm(state.image, directory, "token-base");
+        return { outputPath, sourcePath: outputPath, layers: [], sourceIsFlattened: true };
+      }
       const outputCanvas = this._renderOutputCanvas(target);
       const outputBlob = await canvasToWebpBlob(outputCanvas, getWebpQuality());
       const outputHash = await hashBlob(outputBlob);
@@ -1679,11 +1718,9 @@ import {
         const variants = getActorTokenVariants(this.actor);
         const existingIndex = variants.findIndex((variant) => variant.id === editingVariantId);
         const variantId = existingIndex >= 0 ? variants[existingIndex].id : generateVariantId();
-        const canvas = this._renderOutputCanvas("token");
-        const blob = await canvasToWebpBlob(canvas, getWebpQuality());
-        const imageHash = await hashBlob(blob);
-        const fileName = `token-variant-${sanitizeSegment(variantId)}-${imageHash}.webp`;
-        const storedPath = await uploadBlob(actorDirectory, fileName, blob);
+        const storedPath = isVideo(state.image)
+          ? await saveWebm(state.image, actorDirectory, "token-variant-" + sanitizeSegment(variantId))
+          : await uploadVariantCanvas(this._renderOutputCanvas("token"), actorDirectory, variantId);
         const outputPath = stripCacheBust(storedPath);
 
         const now = new Date().toISOString();
@@ -1906,7 +1943,8 @@ import {
       const thumb = document.createElement("div");
       thumb.className = "ktz-variant-thumb";
       if (variant.src) {
-        const image = document.createElement("img");
+        const image = isWebm(variant.src) ? createVideo() : document.createElement("img");
+        if (isWebm(variant.src)) image.autoplay = true;
         image.src = variant.src;
         image.alt = variant.name;
         thumb.appendChild(image);
@@ -3667,16 +3705,17 @@ import {
     return getImageFiles(dataTransfer)[0] || null;
   }
 
-  function getImageFiles(dataTransfer) {
+  function getImageFiles(dataTransfer, token = false) {
+    const accept = file => isImageFile(file) || (token && isWebm(file));
     if (!dataTransfer) return [];
 
-    const files = Array.from(dataTransfer.files || []).filter((candidate) => isImageFile(candidate));
+    const files = Array.from(dataTransfer.files || []).filter(accept);
     if (files.length) return files;
 
     return Array.from(dataTransfer.items || [])
-      .filter((item) => item.kind === "file" && item.type?.startsWith("image/"))
+      .filter(item => item.kind === "file")
       .map((item) => item.getAsFile())
-      .filter((file) => isImageFile(file));
+      .filter(accept);
   }
 
   function getDroppedPath(dataTransfer) {
@@ -3694,6 +3733,42 @@ import {
     } catch (_error) {
       return text;
     }
+  }
+
+  function isWebm(src) {
+    if (typeof src === "string") return /\.webm$/i.test(src.split(/[?#]/)[0]);
+    return src?.type === "video/webm" || /\.webm$/i.test(src?.name || "");
+  }
+
+  function createVideo() {
+    const video = document.createElement("video");
+    video.loop = video.muted = video.playsInline = true;
+    return video;
+  }
+
+  // Keep the original file or Foundry path alongside the decoded preview.
+  const webmSources = new WeakMap();
+  function isVideo(image) {
+    return webmSources.has(image);
+  }
+
+  async function loadWebm(src) {
+    const video = createVideo();
+    const url = typeof src === "string" ? src : await readFileAsDataUrl(src.slice(0, src.size, "video/webm"));
+    await new Promise((resolve, reject) => {
+      video.preload = "auto";
+      video.onloadeddata = () => video.videoWidth ? resolve() : reject(new Error("Missing video track"));
+      video.onerror = () => reject(new Error("Cannot decode WebM"));
+      video.src = url;
+    });
+    webmSources.set(video, src);
+    return video;
+  }
+
+  async function saveWebm(video, directory, prefix) {
+    const source = webmSources.get(video);
+    if (typeof source === "string") return source;
+    return uploadBlob(directory, prefix + "-" + await hashBlob(source) + ".webm", source);
   }
 
   function isImageFile(file) {
@@ -3770,6 +3845,10 @@ import {
   async function uploadTokenVariantSource(actor, src, sourceName = "", variantId = generateVariantId()) {
     if (!actor || !src) throw new Error("Missing Actor or token variant source.");
 
+    if (isWebm(src)) {
+      const video = await loadWebm(src);
+      return saveWebm(video, await ensureActorOutputDirectory(actor), "token-variant-" + sanitizeSegment(variantId));
+    }
     const image = await loadImage(src);
     const configuredSize = Math.round(Number(game.settings.get(MODULE_ID, "tokenSize")) || 1024);
     const sourceSize = getImageMaxDimension(image);
@@ -3790,14 +3869,17 @@ import {
     context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
 
     const actorDirectory = await ensureActorOutputDirectory(actor);
+    return uploadVariantCanvas(canvas, actorDirectory, variantId);
+  }
 
+  async function uploadVariantCanvas(canvas, actorDirectory, variantId) {
     const blob = await canvasToWebpBlob(canvas, getWebpQuality());
     const imageHash = await hashBlob(blob);
     const fileName = `token-variant-${sanitizeSegment(variantId)}-${imageHash}.webp`;
     return uploadBlob(actorDirectory, fileName, blob);
   }
   async function uploadBlob(directory, fileName, blob) {
-    const file = new File([blob], fileName, { type: "image/webp" });
+    const file = new File([blob], fileName, { type: fileName.endsWith(".webm") ? "video/webm" : "image/webp" });
     const response = await filePickerClass().upload(DATA_SOURCE, directory, file, {}, { notify: false });
     const uploadedPath = stripCacheBust(response?.path || "");
     if (!uploadedPath) {

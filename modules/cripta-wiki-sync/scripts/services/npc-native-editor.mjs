@@ -1,3 +1,4 @@
+import {checkNpcPlan} from './npc-native-model.mjs';
 import { NPC_NATIVE_EDITOR_VERSION, nativeGet, nativeHas, nativeValidateChanges, nativePatchConflict, nativePatchSatisfied, nativeEqual, nativeEditorSource,nativeNormalizeActorRanges } from "./npc-native-model.mjs";
 import {nativeUndoPatches} from './npc-native-undo.mjs';
 import {nativePreserveActivityReferencePatches} from './npc-native-automation.mjs';
@@ -25,7 +26,9 @@ export async function applyNpcNativeEditor(actor, command, services) {
   const readSource=()=>nativeEditorSource(sourceOf(document),target.type);
   const before=readSource();let patches=command.patches;
   let next;
-  try { const permissions={...command.nativePermissions,sharedRuntime:actor.prototypeToken?.actorLink !== false};next=nativeValidateChanges(before,target,patches,permissions);if(target.type==='Actor'){nativeNormalizeActorRanges(before,next);patches=patches.map(patch=>patch.op==='set'?{...patch,value:nativeGet(next,patch.path)}:patch);next=nativeValidateChanges(before,target,patches,permissions);}if(target.type==='Item'){patches=nativePreserveActivityReferencePatches(before,patches,permissions);next=nativeValidateChanges(before,target,patches,permissions);} }
+  try { const permissions={...command.nativePermissions,sharedRuntime:actor.prototypeToken?.actorLink !== false};next=nativeValidateChanges(before,target,patches,permissions);if(target.type==='Actor'){nativeNormalizeActorRanges(before,next);patches=patches.map(patch=>patch.op==='set'?{...patch,value:nativeGet(next,patch.path)}:patch);next=nativeValidateChanges(before,target,patches,permissions);}if(target.type==='Item'){
+    if(patches.some(p=>p.path==="flags.khuzoe-automations.composition"))checkNpcPlan(next,permissions,true);
+    patches=nativePreserveActivityReferencePatches(before,patches,permissions);next=nativeValidateChanges(before,target,patches,permissions);} }
   catch(error) { return {status:"failed",error:error.message}; }
   const comparableBefore=comparableSource(before,next,target.type);
   const conflicting=patches.filter(patch=>nativePatchConflict(comparableBefore,patch));

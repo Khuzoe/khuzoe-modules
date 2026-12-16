@@ -1,6 +1,6 @@
 import { MODULE_ID } from "./calendar-math.mjs";
 import { CalendarController } from "./controller.mjs";
-import { CalendarWindow, configureApps, openCalendar, updateViews } from "./apps.mjs";
+import { CalendarWindow, configureApps, dockClock, openCalendar, updateViews } from "./apps.mjs";
 import { installSmallTimeAdapter } from "./smalltime-compat.mjs";
 
 const controller = new CalendarController();
@@ -10,8 +10,8 @@ controller.realtime.enabled = false;
 configureApps(controller);
 Hooks.once("init", () => {
   game.settings.register(MODULE_ID, "binding", { scope: "world", config: false, type: Object, default: { enabled: false }, onChange: () => { if (game.ready) controller.applyBinding(); } });
-  game.settings.register(MODULE_ID, "showClock", { name: "Mostra l'orologio compatto", hint: "Apre il calendario con un clic. Questa preferenza vale solo per te.", scope: "client", config: true, type: Boolean, default: true, onChange: () => { if (game.ready) { updateViews(); void controller.ensureVisibleData(); } } });
-  game.settings.register(MODULE_ID, "clockPosition", { scope: "client", config: false, type: Object, default: {} });
+  game.settings.register(MODULE_ID, "showClock", { name: "Mostra l'orologio compatto", hint: "Mostra l’orologio nella colonna a sinistra. Premi − o + per ridurlo o espanderlo. Fai clic sull’ora per aprire il calendario.", scope: "client", config: true, type: Boolean, default: true, onChange: () => { if (game.ready) { updateViews(); void controller.ensureVisibleData(); } } });
+  game.settings.register(MODULE_ID, "clockCollapsed", { scope: "client", config: false, type: Boolean, default: false });
   game.settings.register(MODULE_ID, "realtime", { scope: "world", config: false, type: Object, default: { running: false, speed: 1 }, onChange: () => { if (game.ready) controller.realtime.changed(); } });
   game.settings.registerMenu(MODULE_ID, "calendar", { name: "Calendario della campagna", label: "Apri calendario", hint: "Data, eventi e note condivisi con la wiki.", icon: "fa-solid fa-calendar-days", type: CalendarWindow, restricted: false });
   game.keybindings.register(MODULE_ID, "openCalendar", { name: "Apri calendario", editable: [{ key: "KeyK", modifiers: ["Shift"] }], onDown: () => { openCalendar(); return true; }, restricted: false });
@@ -23,6 +23,7 @@ Hooks.on("getSceneControlButtons", controls => {
   if (Array.isArray(tokens.tools)) tokens.tools.push({ ...tool, onClick: openCalendar });
   else tokens.tools[MODULE_ID] = { ...tool, order: Object.keys(tokens.tools).length };
 });
+for (const hook of ["renderCameraViews", "closeCameraViews", "renderPlayers"]) Hooks.on(hook, dockClock);
 Hooks.on("updateWorldTime", (...args) => controller.onWorldTime(...args));
 Hooks.on("updateUser", () => { if (game.ready) controller.onUsersChanged(); });
 Hooks.on("userConnected", () => { if (game.ready) controller.onUsersChanged(); });

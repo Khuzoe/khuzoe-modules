@@ -1,25 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ClockWidget, clampClockPosition } from "../scripts/clock-widget.mjs";
+import { ClockWidget } from "../scripts/clock-widget.mjs";
 
-function fixture() {
-  const advances = [], positions = [], errors = [];
+function fixture(collapsed = false) {
+  const advances = [], saves = [], errors = [];
   const controller = { isGM: true, linked: true, writable: true, context: { localPullWrites: true }, binding: {}, async advance(amount, unit) { advances.push({ amount, unit }); } };
-  const widget = new ClockWidget(controller, { open() {}, readPosition: () => ({}), savePosition: value => positions.push(value), report: error => errors.push(error), document: {}, window: { innerWidth: 1000, innerHeight: 700, removeEventListener() {} } });
-  // DOM integration and pointer capture are exercised in widget-preview.mjs.
+  const widget = new ClockWidget(controller, {
+    open() {}, collapsed, saveCollapsed: value => saves.push(value), report: error => errors.push(error), document: {}
+  });
   widget.update = () => {};
-  widget.root = { style: {}, classList: { add() {}, remove() {} }, getBoundingClientRect: () => ({ width: 254, height: 132 }) };
-  let capture = null;
-  widget.grip = { focus() {}, setPointerCapture(id) { capture = id; }, hasPointerCapture: id => capture === id, releasePointerCapture() { capture = null; } };
-  widget.place({ left: 100, top: 100 });
-  const pointer = (x, y, id = 1) => ({ pointerId: id, isPrimary: true, button: 0, clientX: x, clientY: y, preventDefault() {}, stopPropagation() {} });
-  return { widget, controller, advances, positions, errors, pointer };
+  widget.root = { remove() {} };
+  widget.content = {};
+  widget.date = {};
+  widget.indicator = {};
+  widget.fold = { setAttribute(key, value) { this[key] = value; } };
+  return { widget, controller, advances, saves, errors };
 }
 
 test("all four shortcuts use the existing native calendar command, including negative steps", async () => {
   const f = fixture();
   for (let i = 0; i < 4; i++) await f.widget.advance(i);
   assert.deepEqual(f.advances, [{ amount: -1, unit: "hour" }, { amount: -15, unit: "minute" }, { amount: 15, unit: "minute" }, { amount: 1, unit: "hour" }]);
+});
+
+test("custom minutes accept signed integers and reject malformed changes", async () => {
+  const f = fixture();
+  for (const text of ["+3", "+8", "-12", " −5 ", "42"]) assert.ok(await f.widget.advanceMinutes(text));
+  for (const text of ["", "0", "+", "2.5", "1e2", "3h", "--9", "999999999999999999"]) {
+    assert.equal(await f.widget.advanceMinutes(text), false);
+  }
+  assert.deepEqual(f.advances, [3, 8, -12, -5, 42].map(amount => ({amount, unit: "minute"})));
 });
 
 test("widget shortcuts follow the configured calendar steps", async () => {
@@ -32,7 +42,7 @@ test("widget shortcuts follow the configured calendar steps", async () => {
 test("readers, unlinked clocks, pull-disabled accounts and unresolved writes cannot advance", async () => {
   for (const override of [{ isGM: false }, { linked: false }, { writable: false }, { context: { localPullWrites: false } }, { conflict: "Conflict" }, { binding: { pending: {} } }, { binding: { incoming: {} } }, { busy: true }]) {
     const f = fixture(); Object.assign(f.controller, override);
-    await f.widget.advance(2); assert.equal(f.advances.length, 0);
+    await f.widget.advance(2); await f.widget.advanceMinutes("-12"); assert.equal(f.advances.length, 0);
   }
 });
 
@@ -51,32 +61,95 @@ test("failed commands restore controls and expose the error", async () => {
   assert.equal(f.errors[0].message, "Permission changed"); assert.equal(f.widget.advancing, false);
 });
 
-test("dragging saves once on release and never changes the calendar", async () => {
-  const f = fixture();
-  f.widget.startDrag(f.pointer(110, 110));
-  f.widget.moveDrag(f.pointer(210, 230));
-  f.widget.moveDrag(f.pointer(280, 250));
-  assert.equal(f.positions.length, 0);
-  f.widget.endDrag(f.pointer(280, 250)); await f.widget.saveQueue;
-  assert.deepEqual(f.positions, [{ left: 270, top: 240 }]); assert.equal(f.advances.length, 0);
+test("a minimized clock restores independently and keeps the campaign time untouched", async () => {
+  const { widget, saves, advances } = fixture(true);
+  widget.renderFold();
+  assert.equal(widget.content.hidden, true);
+  assert.equal(widget.date.hidden, true);
+  assert.equal(widget.fold["aria-expanded"], "false");
+  assert.equal(widget.indicator.textContent, "+");
+  assert.deepEqual(saves, []);
+  widget.toggleCollapsed();
+  assert.equal(widget.content.hidden, false);
+  assert.equal(widget.date.hidden, false);
+  assert.equal(widget.fold["aria-expanded"], "true");
+  assert.equal(widget.indicator.textContent, "−");
+  widget.toggleCollapsed();
+  await widget.saveQueue;
+  assert.deepEqual(saves, [false, true]);
+  assert.deepEqual(advances, []);
 });
 
-test("cancellation, pointer mismatches and a simple grip click never save a move", async () => {
-  const f = fixture();
-  f.widget.startDrag(f.pointer(110, 110));
-  f.widget.moveDrag(f.pointer(400, 400, 2));
-  assert.deepEqual(f.widget.position, { left: 100, top: 100 });
-  f.widget.moveDrag(f.pointer(400, 400)); f.widget.endDrag(f.pointer(400, 400), true);
-  assert.deepEqual(f.widget.position, { left: 100, top: 100 });
-  f.widget.startDrag(f.pointer(110, 110)); f.widget.endDrag(f.pointer(110, 110));
-  await f.widget.saveQueue; assert.equal(f.positions.length, 0);
+function column(slots) {
+  return {
+    slots, moves: 0,
+    querySelector(selector) { return slots[selector] ?? null; },
+    insertBefore(root, before) {
+      this.moves++;
+      root.parentElement = this;
+      root.nextElementSibling = before;
+    }
+  };
+}
+
+test("the clock stays above settings or native controls when scenes and users mount at the top", () => {
+  const { widget } = fixture();
+  const party = {}, controls = {}, players = {};
+  const cameras = column({ ":scope > .user-controls": controls });
+  const left = column({ ":scope > #players": players });
+  let active = cameras;
+  widget.document = { querySelector: () => active, getElementById: () => left };
+  widget.dock();
+  assert.equal(widget.root.nextElementSibling, controls);
+  cameras.slots[":scope > #khuzoe-token-stats-party"] = party;
+  widget.dock();
+  widget.dock();
+  assert.equal(cameras.moves, 1);
+  assert.equal(widget.root.nextElementSibling, controls);
+  cameras.slots[":scope > #khuzoe-token-stats-users"] = {};
+  widget.dock();
+  assert.equal(widget.root.nextElementSibling, controls);
+  const settings = {};
+  cameras.slots[":scope > #khuzoe-token-stats-settings"] = settings;
+  widget.dock();
+  widget.dock();
+  assert.equal(widget.root.nextElementSibling, settings);
+  assert.equal(cameras.moves, 2);
+  const scenes = {};
+  cameras.slots[":scope > #khuzoe-token-stats-scenes"] = scenes;
+  widget.dock();
+  widget.dock();
+  assert.equal(widget.root.nextElementSibling, settings);
+  assert.equal(cameras.moves, 2);
+  delete cameras.slots[":scope > #khuzoe-token-stats-scenes"];
+  widget.dock();
+  assert.equal(widget.root.nextElementSibling, settings);
+  assert.equal(cameras.moves, 2);
+  delete cameras.slots[":scope > #khuzoe-token-stats-settings"];
+  widget.dock();
+  assert.equal(widget.root.nextElementSibling, controls);
+  active = null;
+  widget.dock();
+  assert.equal(widget.root.parentElement, left);
+  assert.equal(widget.root.nextElementSibling, players);
+  left.slots[":scope > #khuzoe-token-stats-party"] = party;
+  widget.dock();
+  assert.equal(widget.root.nextElementSibling, players);
+  widget.destroy();
+  widget.dock();
+  assert.equal(left.moves, 1);
 });
 
-test("positions stay reachable after a smaller viewport and keyboard moves persist", async () => {
-  assert.deepEqual(clampClockPosition({ left: 1900, top: 1000 }, { width: 254, height: 132 }, { width: 400, height: 300 }), { left: 138, top: 160 });
-  assert.deepEqual(clampClockPosition({ left: -100, top: -50 }, { width: 254, height: 132 }, { width: 400, height: 300 }), { left: 8, top: 8 });
-  const f = fixture();
-  f.widget.onKey({ key: "ArrowRight", shiftKey: true, preventDefault() {}, stopPropagation() {} }); await f.widget.saveQueue;
-  assert.deepEqual(f.positions, [{ left: 150, top: 100 }]);
-  assert.equal(f.advances.length, 0);
+test("a failed preference write does not block the next toggle", async () => {
+  const { widget, saves, errors } = fixture();
+  widget.saveCollapsed = async value => {
+    if (value) throw new Error("Read-only client");
+    saves.push(value);
+  };
+  widget.toggleCollapsed();
+  widget.toggleCollapsed();
+  await widget.saveQueue;
+  assert.equal(errors[0].message, "Read-only client");
+  assert.deepEqual(saves, [false]);
+  assert.equal(widget.content.hidden, false);
 });

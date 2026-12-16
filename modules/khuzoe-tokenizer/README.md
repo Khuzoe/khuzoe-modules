@@ -1,5 +1,11 @@
 # Khuzoe Tokenizer
 
+## 1.4.0 — Token animati WebM
+
+Trascina un WebM sul riquadro Token o selezionalo da Foundry. Salvalo come base o variante. In Gestisci varianti puoi trascinare anche più video. Le anteprime sono silenziose e in ciclo.
+
+Il file locale viene caricato senza conversione. I file già disponibili in Foundry restano collegati al percorso scelto. Prepara il video con ritaglio, trasparenza e cornice desiderati prima di importarlo. Un WebM sostituisce la composizione del token. Restano disponibili scala e griglia delle varianti. Avatar, oggetti e livelli rimangono statici.
+
 ## 1.3.1 — Copia immagine per i giocatori
 
 Chi si collega al tavolo via HTTP può usare **M → Copia** nei browser che supportano il comando di copia per le immagini. Se il browser richiede un gesto manuale, fai clic destro sul ritratto (oppure tienilo premuto su touch) e scegli **Copia immagine**.

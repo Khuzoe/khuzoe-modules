@@ -1,3 +1,8 @@
+import {retainEmbrace,connectEmbrace,snapshotForm,restoreForm} from "./wild-memory.mjs";
+import {mergeGear} from "./runtime/variants.mjs";
+import {khuzoeLog} from "./diagnostics.mjs";
+import {listen as onCombat} from "./runtime/combat-provider.mjs";
+import {toolkit,cancelChoice} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
 import {applyResolvedDamage} from "./resolved-damage.mjs";
@@ -180,6 +185,8 @@ function formData(actor, sourceLabel = "Mondo") {
     uuid: actor?.uuid,
     name: actor?.name ?? "Forma senza nome",
     img: actor?.img || actor?.prototypeToken?.texture?.src || "icons/svg/mystery-man.svg",
+    hp: actor?.system?.attributes?.hp?.max ?? actor?.system?.attributes?.hp?.value ?? "—",
+    ac: actor?.system?.attributes?.ac?.value ?? actor?.system?.attributes?.ac?.flat ?? "—",
     cr: Number.isFinite(cr) ? cr : 0,
     size: actor?.system?.traits?.size || "med",
     type,
@@ -347,8 +354,10 @@ function transformationSettings(actor) {
 }
 
 export async function revertWithRetainedSpellUses(wrapped, ...args) {
-  const before = this.flags?.[MODULE_ID]?.[STATE_FLAG]?.retainedSpellUses;
-  if (!before || !Object.keys(before).length) return wrapped(...args);
+  const state = this.flags?.[MODULE_ID]?.[STATE_FLAG];
+  if (!state) return wrapped(...args);
+  const memory = snapshotForm(this,state);
+  const before = state.retainedSpellUses ?? {};
   const spells = Object.keys(before).map(id => this.items.get(id)).filter(Boolean);
   const after = snapshotItemUses(spells);
   const result = await wrapped(...args);
@@ -356,6 +365,8 @@ export async function revertWithRetainedSpellUses(wrapped, ...args) {
   if (original) {
     // Native D&D5e restores slot values. Item- and activity-limited spells
     // require their own counters on the returned actor (including token deltas).
+    try { await restoreForm(original,memory); }
+    catch (error) { console.warn("Khuzoe | Recupero condizioni e cariche",error); }
     const updates = returnedItemUses(original, before, after);
     if (updates.length) await original.updateEmbeddedDocuments("Item", updates, {khuzoeWildShape: true});
   }
@@ -480,6 +491,7 @@ function isAttackActivity(activity) {
 async function prepareTransformedActor(transformedActor, originalItem, source, limits, state) {
   if (!transformedActor) throw new Error("La forma trasformata non è stata trovata.");
 
+  await connectEmbrace(transformedActor,originalItem.actor,state);
   await transformedActor.update({
     [`flags.${MODULE_ID}.${STATE_FLAG}`]: state
   }, {khuzoeWildShape: true, criptaWikiSyncCommand: true});
@@ -598,7 +610,7 @@ async function performWildShapeRevert({actorUuid, overflow = 0}) {
     const originalActor = actorFromUuidDocument(original);
     const excess = Math.max(0, Math.floor(Number(overflow) || 0));
     if (originalActor && excess > 0) {
-      const token = globalThis.cat.utils.actorUtils.getFirstToken(originalActor);
+      const token = toolkit().utils.actorUtils.getFirstToken(originalActor);
       const sourceItem = values(originalActor.items).find(item => item.system?.identifier === "wild-shape");
       const applied = await applyResolvedDamage(originalActor, excess, {token, sourceItem, origin: "wild-shape-overflow"});
       if (!applied) throw new Error("Wild Shape: danno eccedente non applicato; riprova dalla scheda danni.");
@@ -708,7 +720,7 @@ class WildShapePicker extends HandlebarsApplicationV2 {
     const uuid = new FormData(this.form).get("formUuid");
     const selected = this.#forms.find(form => form.uuid === uuid);
     if (!selected) {
-      ui.notifications.warn("Seleziona una forma valida.");
+      khuzoeLog.warn("Seleziona una forma valida.");
       return;
     }
     this.#finish(selected);
@@ -740,7 +752,7 @@ async function prepareWildShapeUse({workflow, actor, item}) {
 
   if (actor.isPolymorphed) {
     if (!actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) {
-      ui.notifications.warn("L'attore è già trasformato da un altro effetto.");
+      khuzoeLog.warn("L'attore è già trasformato da un altro effetto.");
       return true;
     }
     return;
@@ -755,11 +767,11 @@ async function prepareWildShapeUse({workflow, actor, item}) {
     });
     if (!data?.forms?.length) {
       const suffix = data?.remainingUses === 0 ? " Non rimangono utilizzi disponibili." : " Controlla compendi, cartelle e forme conosciute.";
-      ui.notifications.warn(`Nessuna forma valida disponibile.${suffix}`);
+      khuzoeLog.warn(`Nessuna forma valida disponibile.${suffix}`);
       return true;
     }
     const selected = await chooseForm(data, actor.name);
-    if (!selected) return true;
+    if (!selected) return cancelChoice(workflow);
     workflow.khuzoeWildShapeSelection = {
       actorReference,
       sourceUuid: selected.uuid,
@@ -768,7 +780,7 @@ async function prepareWildShapeUse({workflow, actor, item}) {
     };
   } catch (error) {
     console.error(`${MODULE_TITLE} | Preparazione Wild Shape non riuscita.`, error);
-    ui.notifications.error(`Wild Shape non riuscita: ${error.message}`);
+    khuzoeLog.error(`Wild Shape non riuscita: ${error.message}`);
     return true;
   }
 }
@@ -793,10 +805,10 @@ async function finishWildShapeUse({workflow, actor, item}) {
       itemUuid: selection.itemUuid,
       itemId: selection.itemId
     });
-    if (result?.ok) ui.notifications.info(`${actor.name} assume la forma: ${result.sourceName}.`);
+    if (result?.ok) khuzoeLog.info(`${actor.name} assume la forma: ${result.sourceName}.`);
   } catch (error) {
     console.error(`${MODULE_TITLE} | Wild Shape non riuscita.`, error);
-    ui.notifications.error(`Wild Shape non riuscita: ${error.message}`);
+    khuzoeLog.error(`Wild Shape non riuscita: ${error.message}`);
   }
 }
 
@@ -829,7 +841,7 @@ async function prepareCombatWildShapeHealing({workflow, actor, item}) {
   const slotActor = wildShapeSlotActor(actor) ?? actor;
   const choices = spellSlotChoices(slotActor);
   if (!choices.length) {
-    ui.notifications.warn("Nessuno slot incantesimo disponibile.");
+    khuzoeLog.warn("Nessuno slot incantesimo disponibile.");
     return true;
   }
 
@@ -846,7 +858,7 @@ async function prepareCombatWildShapeHealing({workflow, actor, item}) {
     },
     close: () => null
   });
-  if (!selectedKey) return true;
+  if (!selectedKey) return cancelChoice(workflow);
   const selected = choices.find(choice => choice.key === selectedKey);
   if (!selected) return true;
   workflow.khuzoeWildShapeHealing = {key: selected.key, level: selected.level};
@@ -861,7 +873,7 @@ async function finishCombatWildShapeHealing({workflow, actor, item}) {
   if (!slotActor) throw new Error("Riserva di slot non disponibile.");
   const selected = spellSlotChoices(slotActor).find(choice => choice.key === prepared?.key && choice.level === prepared?.level);
   if (!selected) {
-    ui.notifications.warn("Lo slot selezionato non è più disponibile.");
+    khuzoeLog.warn("Lo slot selezionato non è più disponibile.");
     return;
   }
 
@@ -919,7 +931,7 @@ async function finishPendingOverflow(actor) {
     await requestAsGm("revert", {actorUuid: actor.uuid, overflow: Number(pending?.amount ?? 0)});
   } catch (error) {
     console.error(`${MODULE_TITLE} | Ritorno automatico da Wild Shape non riuscito.`, error);
-    if (game.user?.isGM || actor.isOwner) ui.notifications.error(`Ritorno da Wild Shape non riuscito: ${error.message}`);
+    if (game.user?.isGM || actor.isOwner) khuzoeLog.error(`Ritorno da Wild Shape non riuscito: ${error.message}`);
   }
 }
 
@@ -1086,10 +1098,10 @@ export class WildShapeSourceConfig extends HandlebarsApplicationV2 {
         knownForms: data.getAll("knownForms").map(String)
       };
       await this.#item.setFlag(MODULE_ID, ACTOR_FLAG, itemConfig);
-      ui.notifications.info(`Sorgenti Wild Shape salvate per ${this.#item.name}.`);
+      khuzoeLog.info(`Sorgenti Wild Shape salvate per ${this.#item.name}.`);
     } else {
       await game.settings.set(MODULE_ID, WORLD_SOURCES_SETTING, config);
-      ui.notifications.info("Sorgenti Wild Shape del mondo salvate.");
+      khuzoeLog.info("Sorgenti Wild Shape del mondo salvate.");
     }
   }
 }
@@ -1127,7 +1139,7 @@ export function enhanceWildShapeMedkit(app, section) {
     event.preventDefault();
     event.stopPropagation();
     const item = select ? actor.items.get(select.value) : items[0];
-    if (!item) return ui.notifications.warn("Capacità di trasformazione non disponibile.");
+    if (!item) return khuzoeLog.warn("Capacità di trasformazione non disponibile.");
     new WildShapeSourceConfig(item).render({force: true});
   });
   row.append(button);
@@ -1213,9 +1225,9 @@ export function exposeWildShapeApi() {
       const item = target?.documentName === "Item" ? target
         : target?.documentName === "Actor" ? findWildShapeItems(target)[0]
           : null;
-      if (!item) return ui.notifications.warn("Seleziona una capacità Wild Shape incorporata in un attore.");
+      if (!item) return khuzoeLog.warn("Seleziona una capacità Wild Shape incorporata in un attore.");
       if (target?.documentName === "Actor" && findWildShapeItems(target).length > 1) {
-        return ui.notifications.warn("Questo attore possiede più trasformazioni: scegli la capacità dal Medkit.");
+        return khuzoeLog.warn("Questo attore possiede più trasformazioni: scegli la capacità dal Medkit.");
       }
       return new WildShapeSourceConfig(item).render({force: true});
     },
@@ -1259,6 +1271,8 @@ Hooks.once("socketlib.ready", () => {
 Hooks.on("dnd5e.transformActorV2", (host, source, data, _settings, options = {}) => {
   const state = options.khuzoeWildShape;
   if (!state) return;
+  mergeGear(host,data);
+  retainEmbrace(host,data);
   foundry.utils.setProperty(data, `flags.${MODULE_ID}.${STATE_FLAG}`, {
     ...state,
     originalActorId: host.id,
@@ -1267,7 +1281,7 @@ Hooks.on("dnd5e.transformActorV2", (host, source, data, _settings, options = {})
   });
 });
 
-Hooks.on("midi-qol.preTargetDamageApplication", rememberPendingOverflow);
+onCombat("midi-qol.preTargetDamageApplication", rememberPendingOverflow);
 Hooks.on("dnd5e.applyDamage", actor => void finishPendingOverflow(actor));
 
 Hooks.on("updateActor", (actor, changes, options = {}, userId = "") => {

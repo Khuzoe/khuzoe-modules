@@ -1,3 +1,6 @@
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
+import {executionId} from "./automation-runtime.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {getWizardLevel} from "./wizard.mjs";
@@ -41,14 +44,14 @@ async function updateWardIcon(actor) {
   const item = wardItem(actor);
   const effects = values(actor?.effects).filter(effect => effect.flags?.cat?.identifier === EFFECT);
   if (!item?.flags?.[MODULE]?.wardCreated) {
-    for (const effect of effects) await cat.utils.documentUtils.deleteDocument(effect);
+    for (const effect of effects) await toolkit().utils.documentUtils.deleteDocument(effect);
     return;
   }
   const name = `Arcane Ward — ${wardPoints(actor)}/${wardMaximum(actor)}`;
   if (effects[0]) {
     if (effects[0].name !== name) await updateDocumentSafely(effects[0], {name});
-    for (const duplicate of effects.slice(1)) await cat.utils.documentUtils.deleteDocument(duplicate);
-  } else await cat.utils.effectUtils.createEffects(actor, [{name, img: item.img, origin: item.uuid, type: "base",
+    for (const duplicate of effects.slice(1)) await toolkit().utils.documentUtils.deleteDocument(duplicate);
+  } else await toolkit().utils.effectUtils.createEffects(actor, [{name, img: item.img, origin: item.uuid, type: "base",
     showIcon: 1, transfer: false, system: {changes: []}, duration: {units: "seconds", value: null},
     flags: {cat: {identifier: EFFECT}, [MODULE]: {ward: true}}}], {rules: "2014"});
 }
@@ -68,7 +71,7 @@ function setupSocket() {
 }
 async function dispatch(action, data) {
   setupSocket();
-  const gm = cat.utils.queryUtils?.gmUser?.() ?? game.users?.activeGM;
+  const gm = toolkit().utils.queryUtils?.gmUser?.() ?? game.users?.activeGM;
   if (gm?.id && gm.id !== game.user.id) {
     if (!socket) throw new Error("Arcane Ward: collegamento al GM non disponibile.");
     return socket.executeAsUser(action, gm.id, data);
@@ -103,11 +106,11 @@ export async function wardAfterSpell({workflow, document} = {}) {
   (workflow[PLAN] ??= {}).spellHandled = true;
   let create = false;
   if (!item.flags?.[MODULE]?.wardCreated) {
-    create = await cat.utils.dialogUtils.buttonDialog("Arcane Ward", `<p>Creare la protezione con ${wardMaximum(actor)} PF? Puoi crearla una volta per riposo lungo.</p>`,
-      [["Crea protezione", true], ["Non ora", false]], {userId: cat.utils.queryUtils?.firstOwner?.(actor, true) ?? game.user.id});
+    create = await toolkit().utils.dialogUtils.buttonDialog("Arcane Ward", `<p>Creare la protezione con ${wardMaximum(actor)} PF? Puoi crearla una volta per riposo lungo.</p>`,
+      [["Crea protezione", true], ["Non ora", false]], {userId: toolkit().utils.queryUtils?.firstOwner?.(actor, true) ?? game.user.id});
     if (!create) return;
   }
-  return dispatch("khuzoeWardSpell", {actorUuid: actor.uuid, castLevel, id: workflow.id ?? workflow.uuid ?? uuid(), create});
+  return dispatch("khuzoeWardSpell", {actorUuid: actor.uuid, castLevel, id: executionId(workflow) ?? uuid(), create});
 }
 export async function resetWard({actorUuid}) {
   const actor = await fromUuid(actorUuid);
@@ -134,8 +137,8 @@ export function beforeWardDamage(damage, options = {}) {
   if (midi && options.ignore !== true) {
     const superSaver = midi.superSaver && !ignores(options, "superSaver", damage.type);
     if (midi.saved && !ignores(options, "saved", damage.type)) amount *= superSaver ? 0
-      : midi.superSaver ? (globalThis.MidiQOL?.configSettings?.().defaultSaveMultiplier ?? 0.5) : midi.saveMultiplier ?? 1;
-    else if (superSaver) amount *= globalThis.MidiQOL?.configSettings?.().defaultSaveMultiplier ?? 0.5;
+      : midi.superSaver ? (combatService()?.configSettings?.().defaultSaveMultiplier ?? 0.5) : midi.saveMultiplier ?? 1;
+    else if (superSaver) amount *= combatService()?.configSettings?.().defaultSaveMultiplier ?? 0.5;
   }
   return Math.max(0, Math.floor(amount * Number(options.multiplier ?? 1)));
 }
@@ -194,7 +197,7 @@ function damageChunks(ditem) {
   const all = ditem.damageDetails;
   if (ditem.damageSelector === "combinedDamage" && all?.calcDamageOptions) {
     const keys = ["defaultDamage", "bonusDamage"];
-    if (globalThis.MidiQOL?.configSettings?.().singleConcentrationRoll) keys.push("otherDamage");
+    if (combatService()?.configSettings?.().singleConcentrationRoll) keys.push("otherDamage");
     return keys.filter(key => all[`raw${key}`]?.length).map(key => ({damages: pack(all[`raw${key}`]), options: pack(all.calcDamageOptions[key] ?? ditem.calcDamageOptions)}));
   }
   return [{damages: pack(ditem.rawDamageDetail ?? []), options: pack(ditem.calcDamageOptions ?? {})}];
@@ -213,7 +216,7 @@ export function wardDamagePreview({workflow, targetToken, sourceToken, ditem, do
   const chunks = damageChunks(ditem);
   const result = calculateWardDamage(actor, chunks);
   if (!result?.absorbed) return;
-  const plan = {id: `${workflow?.id ?? workflow?.uuid ?? uuid()}:${actor.uuid}:${ditem.damageSelector ?? "damage"}`,
+  const plan = {id: `${executionId(workflow) ?? uuid()}:${actor.uuid}:${ditem.damageSelector ?? "damage"}`,
     chunks, previewAmount: result.amount, absorbed: result.absorbed,
     before: {hp: Number(actor.system.attributes.hp.value), temp: Number(actor.system.attributes.hp.temp ?? 0),
       tempSource: actor.flags?.[MODULE]?.temporaryHPSource ?? null}};
@@ -271,7 +274,7 @@ export async function wardActorUpdate(wrapped, updates = {}, options = {}) {
     cardIntents.delete(key);
   }
   if (!plan?.chunks || plan.appliedAmount === undefined) return wrapped(updates, options);
-  const gm = cat.utils.queryUtils?.gmUser?.() ?? game.users?.activeGM;
+  const gm = toolkit().utils.queryUtils?.gmUser?.() ?? game.users?.activeGM;
   if (gm?.id && gm.id !== game.user.id) {
     setupSocket();
     if (!socket) throw new Error("Arcane Ward: collegamento al GM non disponibile.");

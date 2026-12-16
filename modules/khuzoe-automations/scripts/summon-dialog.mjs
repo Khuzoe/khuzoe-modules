@@ -1,3 +1,5 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {CANNON_SIZE, MODULE, artwork, associations, cannonFreeMax, cannonsPerAction, cannonPool, isProp, modes, moods, propImage, remaining, settings, spellPools, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 
@@ -32,7 +34,7 @@ export async function configureSummon(item, def) {
           callback: setImage}).browse();
         row.querySelector("[data-token]").onclick = () => {
           const tokens = globalThis.canvas?.tokens?.controlled ?? [];
-          if (tokens.length !== 1) return ui.notifications.info("Seleziona un token sulla scena per copiarne l’immagine.");
+          if (tokens.length !== 1) return khuzoeLog.info("Seleziona un token sulla scena per copiarne l’immagine.");
           setImage(tokens[0].document.texture.src);
         };
         row.ondragover = event => event.preventDefault();
@@ -74,7 +76,7 @@ export async function configureSummon(item, def) {
     }
     async function add(actor) {
       if (actor?.flags?.cat?.summon?.sourceActor) actor = await fromUuid(actor.flags.cat.summon.sourceActor);
-      if (actor?.documentName !== "Actor" || actor.isToken || actor.flags?.cat?.summon) return ui.notifications.warn("Scegli un Actor dalla directory o dal compendio.");
+      if (actor?.documentName !== "Actor" || actor.isToken || actor.flags?.cat?.summon) return khuzoeLog.warn("Scegli un Actor dalla directory o dal compendio.");
       if (def.key === "nythera") linked.length = 0;
       if (!linked.some(x => x.uuid === actor.uuid)) linked.push({uuid: actor.uuid, name: actor.name, mode: "",
         image: actor.prototypeToken?.texture?.src ?? actor.img, width: actor.prototypeToken?.width ?? 1, height: actor.prototypeToken?.height ?? 1});
@@ -103,7 +105,7 @@ export async function pickPoint(actor, image, label, size = 1) {
   if (!canvas?.scene) throw Error("Apri una scena per posizionare il token.");
   const token = actor.getActiveTokens?.()?.[0]?.document ?? {width: 1, rotation: 0};
   const centerpoint = token.object?.center ?? canvas.stage.pivot;
-  const aim = await cat.utils.crosshairUtils.aimCrosshair({token, centerpoint, maxRange: 0, drawBoundries: false,
+  const aim = await toolkit().utils.crosshairUtils.aimCrosshair({token, centerpoint, maxRange: 0, drawBoundries: false,
     checkOverlap: false, trackDistance: false, crosshairsConfig: {icon: image, label, anchorTopLeft: false,
       resolution: size < 1 ? 4 : size % 2 ? 1 : -1, shape: size < 1 ? "rect" : "circle", size: size * canvas.dimensions.distance / 2}});
   return aim && !aim.cancelled ? {x: aim.x, y: aim.y, elevation: Number(token.elevation ?? 0)} : null;

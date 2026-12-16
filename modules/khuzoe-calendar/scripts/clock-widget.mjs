@@ -1,3 +1,4 @@
+import {leftColumn, placeWidget, setIfChanged, setAttributeIfChanged} from "../../khuzoe-ui/scripts/ui.mjs";
 import { MODULE_ID, formatDate, formatTime, esc } from "./calendar-math.mjs";
 
 const STEPS = [
@@ -7,21 +8,15 @@ const STEPS = [
   { amount: 1, unit: "hour", label: "+1 h", title: "Avanti di un'ora" }
 ];
 
-export function clampClockPosition(position, size, viewport) {
-  const edge = 8;
-  return {
-    left: Math.round(Math.max(edge, Math.min(position.left, Math.max(edge, viewport.width - size.width - edge)))),
-    top: Math.round(Math.max(edge, Math.min(position.top, Math.max(edge, viewport.height - size.height - edge))))
-  };
-}
-
 export class ClockWidget {
-  constructor(controller, { open, readPosition, savePosition, report, document = globalThis.document, window = globalThis.window }) {
+  constructor(controller, { open, collapsed = false, saveCollapsed, report, document = globalThis.document }) {
     this.controller = controller;
-    this.open = open; this.readPosition = readPosition; this.savePosition = savePosition; this.report = report;
-    this.document = document; this.window = window;
+    this.open = open;
+    this.collapsed = collapsed;
+    this.saveCollapsed = saveCollapsed;
+    this.report = report;
+    this.document = document;
     this.saveQueue = Promise.resolve();
-    this.onResize = () => { if (!this.drag) this.place(this.position); };
   }
   get blockedReason() {
     const c = this.controller;
@@ -39,120 +34,134 @@ export class ClockWidget {
       title: `${step.amount > 0 ? "+" : ""}${step.amount} ${{ minute: "minuti", hour: "ore", day: "giorni" }[step.unit]}`
     })) : STEPS;
   }
-  renderSteps() {
-    this.controls.innerHTML = this.steps.map((step, index) => `<button type="button" data-step="${index}" aria-label="${esc(step.title)}">${esc(step.label)}</button>`).join("");
-    this.controls.querySelectorAll('[data-step]').forEach(button => button.addEventListener("click", () => this.advance(Number(button.dataset.step))));
-    this.stepsSignature = JSON.stringify(this.steps);
+  renderSteps(steps = this.steps, signature = JSON.stringify(steps)) {
+    const controls = steps.map((step, index) => `<button type="button" data-step="${index}" data-direction="${step.amount > 0 ? "forward" : "back"}" aria-label="${esc(step.title)}">${esc(step.label)}</button>`);
+    const middle = steps.findIndex((step, i) => step.unit === "minute" && step.amount > 0
+      && steps[i - 1]?.unit === "minute" && steps[i - 1].amount < 0);
+    controls.splice(middle < 0 ? Math.ceil(steps.length / 2) : middle, 0,
+      '<input class="kc-hud-minutes" type="text" placeholder="± min" aria-label="Variazione in minuti" autocomplete="off" spellcheck="false" enterkeyhint="go">');
+    this.controls.innerHTML = controls.join("");
+    this.stepButtons = this.controls.querySelectorAll('[data-step]');
+    this.stepButtons.forEach(button => button.addEventListener("click", () => this.advance(Number(button.dataset.step))));
+    const input = this.minutes = this.controls.querySelector(".kc-hud-minutes");
+    input.addEventListener("keydown", async event => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        input.value = "";
+        input.blur();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        if (event.repeat || !input.value.trim()) return;
+        if (await this.advanceMinutes(input.value)) input.value = "";
+        else input.select();
+      }
+    });
+    this.stepsSignature = signature;
   }
   create() {
     const root = this.document.createElement("section");
     root.id = `${MODULE_ID}-clock`;
     root.setAttribute("aria-label", "Orologio della campagna");
     root.innerHTML = `<div class="kc-hud-head">
-      <button type="button" class="kc-hud-grip" title="Trascina per spostare. Puoi usare anche le frecce della tastiera." aria-label="Sposta orologio: trascina o usa le frecce della tastiera">
-        <svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true"><circle cx="3" cy="4" r="1.5"/><circle cx="9" cy="4" r="1.5"/><circle cx="3" cy="10" r="1.5"/><circle cx="9" cy="10" r="1.5"/><circle cx="3" cy="16" r="1.5"/><circle cx="9" cy="16" r="1.5"/></svg>
+      <button type="button" class="kc-hud-open" aria-label="Apri calendario">
+        <i class="fa-solid fa-calendar-days" aria-hidden="true"></i>
+        <span id="${root.id}-date" class="kc-hud-date"></span><span class="kc-hud-time"></span>
       </button>
-      <button type="button" class="kc-hud-open" title="Apri calendario" aria-label="Apri calendario">
-        <span class="kc-hud-date"></span><span class="kc-hud-time"></span><span class="kc-hud-status"></span>
+      <button type="button" class="kc-hud-fold" aria-controls="${root.id}-date ${root.id}-content">
+        <span class="kc-hud-indicator" aria-hidden="true"></span>
       </button>
-    </div><div class="kc-hud-controls" role="group" aria-label="Avanza o arretra il tempo"></div>`;
+    </div>
+    <div id="${root.id}-content" class="kc-hud-content">
+      <div class="kc-hud-status"></div>
+      <button type="button" class="kc-hud-login" hidden><i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>Accedi alla wiki</button>
+      <div class="kc-hud-controls" role="group" aria-label="Avanza o arretra il tempo"></div>
+    </div>`;
     this.root = root;
-    this.grip = root.querySelector(".kc-hud-grip");
+    this.fold = root.querySelector(".kc-hud-fold");
+    this.indicator = root.querySelector(".kc-hud-indicator");
+    this.content = root.querySelector(".kc-hud-content");
+    this.fold.addEventListener("click", () => this.toggleCollapsed());
+    root.addEventListener("keydown", event => event.stopPropagation());
     this.controls = root.querySelector(".kc-hud-controls");
+    this.loginButton = root.querySelector(".kc-hud-login");
+    this.loginButton.addEventListener("click", () => {
+      try { this.controller.client?.login(); }
+      catch (error) { this.report(error); }
+    });
     this.date = root.querySelector(".kc-hud-date"); this.time = root.querySelector(".kc-hud-time"); this.status = root.querySelector(".kc-hud-status");
-    root.querySelector(".kc-hud-open").addEventListener("click", () => this.open());
+    this.openButton = root.querySelector(".kc-hud-open");
+    this.openButton.addEventListener("click", () => this.open());
+    this.renderFold();
     this.renderSteps();
-    this.grip.addEventListener("pointerdown", event => this.startDrag(event));
-    this.grip.addEventListener("pointermove", event => this.moveDrag(event));
-    this.grip.addEventListener("pointerup", event => this.endDrag(event));
-    this.grip.addEventListener("pointercancel", event => this.endDrag(event, true));
-    this.grip.addEventListener("lostpointercapture", event => this.endDrag(event, true));
-    this.grip.addEventListener("keydown", event => this.onKey(event));
-    this.document.body.append(root);
-    this.window.addEventListener("resize", this.onResize);
-    const saved = this.readPosition() || {};
-    this.position = Number.isFinite(saved.left) && Number.isFinite(saved.top) ? saved : null;
+    this.dock();
+  }
+  dock() {
+    if (!this.root) return;
+    placeWidget(leftColumn(this.document).host, "clock", this.root);
+  }
+  renderFold() {
+    this.date.hidden = this.collapsed;
+    this.content.hidden = this.collapsed;
+    this.indicator.textContent = this.collapsed ? "+" : "−";
+    this.fold.setAttribute("aria-expanded", String(!this.collapsed));
+    this.fold.setAttribute("aria-label", this.collapsed ? "Espandi calendario" : "Minimizza calendario");
+  }
+  toggleCollapsed() {
+    const collapsed = !this.collapsed;
+    this.collapsed = collapsed;
+    this.renderFold();
+    this.saveQueue = this.saveQueue.then(() => this.saveCollapsed(collapsed)).catch(this.report);
   }
   update(show = true) {
     if (!show) { this.destroy(); return; }
     if (!this.root) this.create();
     const c = this.controller, clock = c.clock, def = c.definition;
-    this.date.textContent = clock && def ? formatDate(def, clock.date) : "Calendario della campagna";
-    this.date.title = this.date.textContent;
-    this.time.textContent = clock && def ? formatTime(clock.time) : c.busy ? "Caricamento…" : !c.context.campaignId ? "Seleziona campagna" : "Data non disponibile";
-    this.status.textContent = c.error || c.conflict ? "Da allineare" : c.busy || this.advancing ? "Aggiornamento…" : "";
-    if (!clock && c.error) this.status.textContent = "Apri per vedere il problema";
-    this.status.hidden = !this.status.textContent;
-    this.status.title = c.error || c.conflict || this.status.textContent;
-    this.controls.hidden = !c.isGM || !c.linked;
-    if (JSON.stringify(this.steps) !== this.stepsSignature) this.renderSteps();
+    const date = clock && def ? formatDate(def, clock.date) : "";
+    const time = clock && def ? formatTime(clock.time) : c.busy ? "Caricamento…" : !c.context.campaignId ? "Seleziona campagna" : "Data non disponibile";
+    setIfChanged(this.date, "textContent", date);
+    setAttributeIfChanged(this.root, "data-has-clock", Boolean(clock && def));
+    setIfChanged(this.time, "textContent", time);
+    setAttributeIfChanged(this.openButton, "aria-label", ["Apri calendario", date, time].filter(Boolean).join(" · "));
+    const status = !clock && c.error ? "Apri per vedere il problema" : c.error || c.conflict ? "Da allineare" : c.busy || this.advancing ? "Aggiornamento…" : "";
+    setIfChanged(this.status, "textContent", status);
+    setIfChanged(this.status, "hidden", !status);
+    setIfChanged(this.status, "title", String(c.error || c.conflict || status));
+    setIfChanged(this.loginButton, "hidden", !c.client?.login || (!!c.context.authenticated && !c.accessDenied));
+    setIfChanged(this.controls, "hidden", !c.isGM || !c.linked);
+    const steps = this.steps, signature = JSON.stringify(steps);
+    if (signature !== this.stepsSignature) this.renderSteps(steps, signature);
     const reason = this.blockedReason;
-    this.root.querySelectorAll("[data-step]").forEach(button => {
-      button.disabled = Boolean(reason);
-      button.title = reason || this.steps[Number(button.dataset.step)]?.title;
+    setIfChanged(this.minutes, "disabled", Boolean(reason));
+    setIfChanged(this.minutes, "title", reason || "Minuti, ad esempio +3 o −12. Invio per applicare, Esc per annullare.");
+    this.stepButtons.forEach(button => {
+      setIfChanged(button, "disabled", Boolean(reason));
+      setIfChanged(button, "title", reason || steps[Number(button.dataset.step)].title);
     });
-    // Preserve the drag handle and keyboard focus during world-time updates.
-    if (!this.drag) this.place(this.position);
   }
-  place(position) {
-    if (!this.root) return;
-    const size = this.root.getBoundingClientRect();
-    const viewport = { width: this.window.innerWidth, height: this.window.innerHeight };
-    const fallback = { left: viewport.width - size.width - (viewport.width > 800 ? 330 : 18), top: 80 };
-    this.position = clampClockPosition(position || fallback, size, viewport);
-    this.root.style.left = `${this.position.left}px`;
-    this.root.style.top = `${this.position.top}px`;
+  advance(index) {
+    return this.applyStep(this.steps[index]);
   }
-  startDrag(event) {
-    if (event.button !== 0 || event.isPrimary === false || this.drag) return;
-    event.preventDefault(); event.stopPropagation();
-    this.grip.focus({ preventScroll: true });
-    this.drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, start: { ...this.position }, moved: false };
-    this.grip.setPointerCapture(event.pointerId);
-    this.root.classList.add("is-dragging");
-  }
-  moveDrag(event) {
-    const drag = this.drag;
-    if (!drag || event.pointerId !== drag.pointerId) return;
-    event.preventDefault(); event.stopPropagation();
-    if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
-    drag.moved = true;
-    this.place({ left: drag.start.left + event.clientX - drag.x, top: drag.start.top + event.clientY - drag.y });
-  }
-  endDrag(event, cancelled = false) {
-    const drag = this.drag;
-    if (!drag || event.pointerId !== drag.pointerId) return;
-    this.drag = null;
-    this.root.classList.remove("is-dragging");
-    if (this.grip.hasPointerCapture(drag.pointerId)) this.grip.releasePointerCapture(drag.pointerId);
-    if (cancelled) this.place(drag.start);
-    else { this.place(this.position); if (drag.moved) this.persist(); }
-  }
-  onKey(event) {
-    if (event.key === "Escape" && this.drag) {
-      event.preventDefault(); event.stopPropagation(); this.endDrag({ pointerId: this.drag.pointerId }, true); return;
+  async advanceMinutes(value) {
+    if (this.blockedReason) return false;
+    const text = value.trim().replace("−", "-");
+    const amount = Number(text);
+    if (!/^[+-]?\d+$/.test(text) || !Number.isSafeInteger(amount * 60) || !amount) {
+      this.report(new Error("Inserisci minuti interi diversi da zero, ad esempio +3 o −12."));
+      return false;
     }
-    const vector = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
-    if (!vector || this.drag) return;
-    event.preventDefault(); event.stopPropagation();
-    const step = event.shiftKey ? 50 : 10;
-    this.place({ left: this.position.left + vector[0] * step, top: this.position.top + vector[1] * step });
-    this.persist();
+    return this.applyStep({amount, unit: "minute"});
   }
-  persist() {
-    const position = { ...this.position };
-    this.saveQueue = this.saveQueue.then(() => this.savePosition(position)).catch(this.report);
-  }
-  async advance(index) {
-    if (this.blockedReason || !this.steps[index]) return;
+  async applyStep(step) {
+    if (this.blockedReason || !step) return false;
     this.advancing = true; this.update();
-    try { await this.controller.advance(this.steps[index].amount, this.steps[index].unit); }
-    catch (error) { this.report(error); }
+    try { await this.controller.advance(step.amount, step.unit); return true; }
+    catch (error) { this.report(error); return false; }
     finally { this.advancing = false; if (this.root) this.update(); }
   }
   destroy() {
-    this.window.removeEventListener("resize", this.onResize);
-    if (this.drag) this.endDrag({ pointerId: this.drag.pointerId }, true);
-    this.root?.remove(); this.root = null;
+    this.root?.remove();
+    this.stepButtons = null;
+    this.root = null;
   }
 }

@@ -1,0 +1,17 @@
+{
+  "id": "khuzoe-inventory",
+  "title": "Khuzoe Inventory",
+  "version": "1.2.1",
+  "description": "Inventario per PG e PNG in D&D5e. Crea oggetti con 81 icone personalizzabili, gestisci le borse e usa i consumabili.",
+  "authors": [{"name": "Khuzoe"}],
+  "compatibility": {"minimum":"14","verified":"14.367"},
+  "relationships": {
+    "systems": [{"id":"dnd5e","type":"system","compatibility":{"minimum":"5.3.0","verified":"5.3.3"}}]
+  },
+  "esmodules": ["scripts/main.js"],
+  "styles": ["styles/inventory.css"],
+  "languages": [
+    {"lang":"it","name":"Italiano","path":"lang/it.json"},
+    {"lang":"en","name":"English","path":"lang/en.json"}
+  ]
+}

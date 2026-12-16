@@ -94,6 +94,7 @@ export async function captureNpcNativeSnapshot(actor, context) {
       ...(context.nativeAbilityCreate ? {nativeAbilityCreate: context.nativeAbilityCreate} : {}),
       ...(context.nativeSheetEditor ? {nativeSheetEditor: context.nativeSheetEditor} : {}),
       ...(context.legendaryUse ? {legendaryUse: context.legendaryUse} : {}),
+      ...([3,4].includes(context.npcAutomationCatalog)?{npcAutomationCatalog:context.npcAutomationCatalog}:{}),
       ...(context.nativeAbilityEdit ? {nativeAbilityEdit: context.nativeAbilityEdit} : {}),
       ...(context.npcRulesHealingTypes ? {npcRulesHealingTypes: context.npcRulesHealingTypes} : {}),
       foundry: { generation: Number(context.foundry?.generation || 14), version: String(context.foundry?.version || "") },

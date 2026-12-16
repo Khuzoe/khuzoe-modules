@@ -1,6 +1,10 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {listen as onCombat} from "./runtime/combat-provider.mjs";
+import {intrinsic} from "./engine/programs.mjs";
+import {effectiveMaximum} from "./automation-runtime.mjs";
 import {isCombatExecutor} from "./combat-events.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
-import {ACTIONS, MODULE, SUMMONS, summonDefinition, summonState, values} from "./summon-profiles.mjs";
+import {ACTIONS, canReturnWithNythera, MODULE, SUMMONS, summonDefinition, summonState, values} from "./summon-profiles.mjs";
 import {configureSummon, planSummon, summonDialog} from "./summon-dialog.mjs";
 import {concentrationEnded, dismiss, groupInitiative, resizeExistingCannons, sendSummon, setupSummonSocket, summonsOf, summonToken, woodlandTokens} from "./summon-service.mjs";
 import {controlSummon, manageSummons} from "./summon-commands.mjs";
@@ -8,7 +12,7 @@ import {SummonPlacementPreview} from "./summon-placement.mjs";
 import {linkedBallistaAttackData} from "./summon-models.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 
-const warn = e => { console.error("Khuzoe Automations | Evocazione", e); ui.notifications.warn(e.message ?? String(e)); };
+const warn = e => { console.error("Khuzoe Automations | Evocazione", e); khuzoeLog.warn(e.message ?? String(e)); };
 const running = new Set();
 async function placeFromSheet(item, def, requestId) {
   const preview = new SummonPlacementPreview(canvas.scene, item.uuid, requestId);
@@ -31,7 +35,7 @@ async function use(item, def, action) {
     const requestId = foundry.utils.randomID();
     const created = await placeFromSheet(item, def, requestId);
     if (created?.length) {
-      ui.notifications.info(`${item.name} · ${created.length === 1 ? "token piazzato" : created.length + " token piazzati"}.`);
+      khuzoeLog.info(`${item.name} · ${created.length === 1 ? "token piazzato" : created.length + " token piazzati"}.`);
       if (def.key === "hand") await manageSummons(item, def, {readyHand: created[0], castRequest: requestId});
     }
   } finally { running.delete(key); }
@@ -39,8 +43,9 @@ async function use(item, def, action) {
 
 // Intercept only our explicit activities before native / Midi consumption. The GM
 // commits the entire group and its actual payment once, after the last placement.
+const actionsById = new Map(Object.entries(ACTIONS).map(([name, id]) => [id, name]));
 export function interceptSummon(activity, usage = {}) {
-  if ([usage.workflow?.workflowOptions, usage.midiOptions?.workflowOptions].some(o => o?.khuzoeInternalActivity || o?.khuzoeSummonRoll)) return;
+  if (usage.khuzoeInternalActivity || [usage.workflow?.workflowOptions, usage.midiOptions?.workflowOptions].some(o => o?.khuzoeInternalActivity || o?.khuzoeSummonRoll)) return;
   const candidate = activity?.item;
   const actor = candidate?.actor;
   if (!actor) return;
@@ -55,8 +60,11 @@ export function interceptSummon(activity, usage = {}) {
   }
   if (item.flags?.cat?.automation?.source !== MODULE) return;
   const def = summonDefinition(item);
-  const action = Object.keys(ACTIONS).find(k => ACTIONS[k] === (activity.id ?? activity._id));
-  if (def && action) {
+  if (!def) return;
+  const activityId = activity.id ?? activity._id;
+  const action = intrinsic(def.identifier, () => Object.keys(ACTIONS).find(k => ACTIONS[k] === activityId),
+    () => actionsById.get(activityId), def.rules, def.type);
+  if (action) {
     if (actor.isOwner || game.user.isGM) void use(item, def, action).catch(warn);
     return false;
   }
@@ -80,10 +88,10 @@ async function finishSummonDamage(w) {
   if (!["mending","riparare"].includes(w.item?.system?.identifier) || w.activity?.type === "heal") return;
   for (const target of values(w.targets)) {
     const actor = target.actor;
-    if (summonState(actor)?.key !== "cannon" || actor.system.attributes.hp.value >= actor.system.attributes.hp.max) continue;
+    if (summonState(actor)?.key !== "cannon" || actor.system.attributes.hp.value >= effectiveMaximum(actor.system.attributes.hp)) continue;
     const roll = await new Roll("2d6").evaluate();
     await roll.toMessage({flavor: "Mending · Torretta", speaker: ChatMessage.getSpeaker({actor})});
-    await updateDocumentSafely(actor, {"system.attributes.hp.value": Math.min(actor.system.attributes.hp.max, actor.system.attributes.hp.value + roll.total)});
+    await updateDocumentSafely(actor, {"system.attributes.hp.value": Math.min(effectiveMaximum(actor.system.attributes.hp), actor.system.attributes.hp.value + roll.total)});
   }
 }
 async function finishCombatUpdate(combat) {
@@ -102,7 +110,7 @@ async function finishCombatUpdate(combat) {
 }
 const prompted = new Set();
 async function offerNythera(actor) {
-  if (!actor?.statuses?.has("dead") && Number(actor?.system?.attributes?.death?.failure ?? 0) < 3) { prompted.delete(actor?.uuid); return; }
+  if (!canReturnWithNythera(actor)) { prompted.delete(actor?.uuid); return; }
   const player = values(game.users).find(u => u.active && !u.isGM && actor.testUserPermission(u, "OWNER")) ?? game.users.activeGM;
   if (!player || player.id !== game.user.id || prompted.has(actor.uuid)) return;
   const ny = summonsOf(actor, "nythera").find(a => summonToken(a) && a.system.attributes.hp.value > 0);
@@ -120,7 +128,7 @@ export function registerSummonHooks() {
     if (summonState(actor)?.key === "woodland") delete config.options.fixed;
   });
   Hooks.on("dnd5e.preUseActivity", interceptSummon);
-  Hooks.on("midi-qol.preTargetingV2", data => interceptSummon(data?.workflow?.activity, data?.usage));
+  onCombat("midi-qol.preTargetingV2", data => interceptSummon(data?.workflow?.activity, data?.usage));
   Hooks.on("renderApplicationV2", (app, html) => {
     const item = app.document;
     if (item?.documentName !== "Item" || !item.actor || !item.isOwner || !summonDefinition(item)) return;
@@ -134,7 +142,7 @@ export function registerSummonHooks() {
     const close = header.querySelector('[data-action="close"]');
     header.insertBefore(button, close?.parentElement === header ? close : null);
   });
-  Hooks.on("midi-qol.RollComplete", w => { void finishSummonDamage(w).catch(warn); });
+  onCombat("midi-qol.RollComplete", w => { void finishSummonDamage(w).catch(warn); });
   Hooks.on("dnd5e.preApplyDamage", (actor, amount, changes) => {
     const state = summonState(actor);
     if (state?.key === "cannon" && state.repairable && amount > 0 && actor.system.attributes.hp.value <= 0) {

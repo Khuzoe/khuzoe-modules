@@ -1,3 +1,4 @@
+import {toolkit} from "./runtime/provider.mjs";
 const MODULE = "khuzoe-automations";
 const pending = new Map();
 const completed = new Set();
@@ -6,7 +7,7 @@ const installed = new WeakSet();
 
 export function isCombatExecutor() {
   if (!globalThis.game?.user?.isGM) return false;
-  const query = globalThis.cat?.utils?.queryUtils;
+  const query = toolkit()?.utils?.queryUtils;
   if (query?.isTheGM) return query.isTheGM();
   const gm = query?.gmUser?.() ?? globalThis.game?.users?.activeGM;
   return !gm || gm.id === game.user.id;
@@ -54,7 +55,7 @@ export function triggerCombatFallback(combat, prior = combat?.previous, current 
   if (!isCombatExecutor() || !combat?.started || !combat.isActive) return Promise.resolve(false);
   if (!(current?.round > (prior?.round ?? 0)
     || (current?.round === prior?.round && current?.turn > prior?.turn))) return Promise.resolve(false);
-  const CombatEvent = globalThis.cat?.lib?.Events?.CombatEvent;
+  const CombatEvent = toolkit()?.lib?.Events?.CombatEvent;
   if (!CombatEvent) return Promise.resolve(false);
   const events = [];
   for (const [state, pass] of [[prior, "turnEnd"], [current, "turnStart"]]) {

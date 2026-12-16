@@ -1,0 +1,58 @@
+#khuzoe-migration .window-content { min-height:0; overflow:hidden; padding: 14px 18px; }
+#khuzoe-migration .km {
+ --line:color-mix(in srgb,currentColor 17%,transparent);
+ --tint:color-mix(in srgb,currentColor 5%,transparent);
+ display:flex;flex-direction:column;gap:12px;min-height:0;height:100%;width:100%;container-type:inline-size;
+ color:var(--color-text-primary);font:14px/1.35 var(--font-body, sans-serif);
+}
+#khuzoe-migration .km :is(.km-head,nav,.km-tools,footer,.km-pages){display:flex;align-items:center;gap:8px;flex:none}
+#khuzoe-migration .km .km-head,#khuzoe-migration .km footer{justify-content:space-between}
+#khuzoe-migration .km .km-head{flex-wrap:wrap}
+#khuzoe-migration .km .km-head>div{flex:1;min-width:220px}
+#khuzoe-migration .km-head strong {font:600 1.36rem var(--font-h2,var(--font-body));letter-spacing:.01em}
+#khuzoe-migration .km small{display:block;font-size:.81rem;opacity:.76;line-height:1.35}
+#khuzoe-migration .km button{margin:0;width:auto;padding-inline:12px;font-size:.87rem;white-space:nowrap;min-height:30px}
+#khuzoe-migration .km nav{border-bottom:1px solid var(--line);overflow:auto;gap:2px}
+#khuzoe-migration .km nav button {flex:1;background:none;color:inherit;border:0;border-bottom:2px solid transparent;box-shadow:none;border-radius:0;height:40px;padding-inline:6px;gap:7px}
+#khuzoe-migration .km nav button:hover{background:var(--tint)}
+#khuzoe-migration .km nav button[aria-pressed=true]{border-bottom-color:var(--color-warm-2,#bf8127);font-weight:700;background:var(--tint)}
+#khuzoe-migration .km nav b{font:600 .76rem var(--font-body);border-radius:1em;background:var(--tint);padding:3px 8px;font-variant-numeric:tabular-nums}
+#khuzoe-migration .km-tools input{flex:1;min-width:120px;padding-inline:10px}
+#khuzoe-migration .km-tools select{flex:0 1 155px;min-width:96px;font-size:.88rem}
+#khuzoe-migration .km-list{min-height:0;flex:1;overflow:auto;scrollbar-gutter:stable;border-block:1px solid var(--line)}
+#khuzoe-migration .km-row{display:grid;grid-template-columns:20px minmax(0,1.05fr) minmax(0,1.55fr) 120px;gap:12px;align-items:center;min-height:64px;padding:10px 8px;margin:0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#khuzoe-migration .km-row:hover,#khuzoe-migration .km-row:has(:checked){background:var(--tint)}
+#khuzoe-migration .km-row input{margin:0;width:17px;height:17px}
+#khuzoe-migration .km-row input:disabled{opacity:.22}
+#khuzoe-migration .km .km-link{color:inherit;border:0;background:none;display:block;text-align:left;padding:0;white-space:normal;overflow-wrap:anywhere;font-weight:650;min-height:0;height:auto;line-height:1.3}
+#khuzoe-migration .km .km-link:hover{text-decoration:underline}
+#khuzoe-migration .km-why{font-size:.85rem}
+#khuzoe-migration .km-meta{display:grid;gap:4px;justify-items:end}
+#khuzoe-migration .km .km-meta button {font-size:.77rem;opacity:.8;font-weight:400}
+#khuzoe-migration .km-tag{font-size:.77rem;font-weight:600;background:var(--tint);border-radius:4px;padding:3px 8px;border:1px solid var(--line)}
+#khuzoe-migration .km-tag.ready{background:#57985429;border-color:#76aa5a90}
+#khuzoe-migration .km-tag.review{background:#ca8a2224;border-color:#cb902e88}
+#khuzoe-migration .km-pages{justify-content:center;padding-block:12px}
+#khuzoe-migration .km-empty{padding:48px 0;text-align:center;opacity:.8}
+#khuzoe-migration .km details{padding:12px;background:#ca8a2224;cursor:pointer}
+#khuzoe-migration .km footer{border-top:1px solid var(--line);padding-top:10px}
+#khuzoe-migration .km .km-main{min-width:140px;font-weight:600}
+#khuzoe-migration .km-main:enabled{background:#713e27;color:#fff4db;border-color:#bd8745}
+#khuzoe-migration .km-note{font-size:.88rem;overflow-wrap:anywhere}
+@container(max-width:700px){
+ #khuzoe-migration .km .km-tools{flex-wrap:wrap}
+ #khuzoe-migration .km-tools input{flex-basis:100%}
+ #khuzoe-migration .km-row{grid-template-columns:20px minmax(0,1fr) 118px;gap:6px}
+ #khuzoe-migration .km-why{grid-column:2/-1}
+ #khuzoe-migration .km-meta{grid-area:1/3}
+}
+
+#khuzoe-migration .km-guide{display:flex;align-items:center;gap:6px 22px;flex-wrap:wrap;background:var(--tint);padding:9px 13px;border-left:3px solid var(--color-warm-2,#bf8127);border-radius:3px;font-size:.92em}
+#khuzoe-migration .km-guide small{flex:1 0 100%;font-size:.93em}
+#khuzoe-migration .km .km-more{padding:0;background:transparent;margin-top:3px;cursor:default}
+#khuzoe-migration .km-more summary{cursor:pointer;opacity:.86;font-size:.94em}
+#khuzoe-migration .km .km-more small{margin-top:5px;font-size:.96em;overflow-wrap:anywhere}
+#khuzoe-migration .km-tag.native{background:var(--tint);border-color:#76aa5a90}
+#khuzoe-migration .km .km-variant{font-weight:600;opacity:1;margin-top:4px}
+#khuzoe-migration .km-tools{flex-wrap:wrap}
+@container(max-height:480px){#khuzoe-migration .km-guide{display:none}}

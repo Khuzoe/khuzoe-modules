@@ -193,6 +193,8 @@
   filter: contrast(1.06) saturate(0.82);
 }
 
+video.khbb-portrait-image { min-width: 0; min-height: 0; object-fit: contain; }
+
 .khbb-portrait-icon {
   color: rgba(212, 192, 138, 0.72);
   font-size: 22px;

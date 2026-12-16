@@ -5,6 +5,7 @@
 - Non pubblicare l'intera cartella dati Foundry; tenere fuori mondi, impostazioni, credenziali, file utente, cache, node_modules e backup.
 - Non versionare node_modules come sorgenti: gli ZIP delle applicazioni includono soltanto le dipendenze runtime necessarie, verificate e con le relative licenze. Il publisher usa i pacchetti già compilati e controlla dimensione, SHA-256 e contenuto, senza richiedere i sorgenti dell'app.
 - Configurazione di distribuzione: `publisher.config.json`. La build incorpora URL catalogo e identificatori nell'app. Dopo modifiche alla configurazione ricompilare e aumentare la versione app se cambia il binario distribuito.
+- Per moduli con file JavaScript o CSS nella cartella principale, elencare i file aggiuntivi in `moduleRuntimeFiles.<id>`: snapshot e publisher includono soltanto i nomi esplicitamente autorizzati.
 - Per ogni modifica runtime a `modules/<id>`, aumentare la versione di QUEL modulo, mantenendo l'identificatore. Il publisher rifiuta modifiche senza aumento versione.
 - I compendi sono distribuiti dalle revisioni compilate dichiarate nel manifest; non invocare automaticamente `build-packs.mjs`, che modifica versioni e percorsi. Verificare i compendi con `tools/verify-packs.mjs`.
 - App semplice: cartella salvata, controllo, Aggiorna. Non aggiungere profili, servizi residenti, avvio Foundry o gestione backup senza richiesta.

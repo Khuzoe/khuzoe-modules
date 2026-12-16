@@ -1,0 +1,10 @@
+{
+  "name":"khuzoe-inventory",
+  "type":"module",
+  "private":true,
+  "version":"1.2.1",
+  "scripts":{
+    "test":"node --test tests/*.test.mjs",
+    "validate":"node --check scripts/main.js && node --check scripts/transfer.js && node --check scripts/inventory.js && node --check scripts/model.js && node --check scripts/images.js && node --check scripts/view.js && node --check scripts/catalog.js && node --check scripts/tint.js && node --check scripts/custom-art.js && node --check scripts/creation.js && node --check scripts/editor.js && node --test tests/*.test.mjs"
+  }
+}

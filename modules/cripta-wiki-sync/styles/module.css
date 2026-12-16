@@ -1,3 +1,23 @@
+#khuzoe-wiki-login .window-content {
+  color-scheme: dark;
+  background: linear-gradient(120deg, #121117, #201e26);
+  color: var(--khuzoe-hud-text, #fff7ec);
+  font-family: var(--font-body, sans-serif);
+}
+#khuzoe-wiki-login .kh-wiki-code { display: grid; gap: 8px; padding: 5px 0 8px; }
+#khuzoe-wiki-login .kh-wiki-code label { color: var(--khuzoe-hud-highlight, #f9d99b); font-size: 13px; }
+#khuzoe-wiki-login .kh-wiki-code input {
+  width: 100%; padding: 5px 9px; background: #ffffff0f; border: 1px solid var(--khuzoe-hud-line, #eccd9733);
+  color: inherit; border-radius: 5px;
+}
+#khuzoe-wiki-login .kh-wiki-code input:focus { outline: 1px solid var(--khuzoe-hud-gold, #d3a665); box-shadow: none; }
+#khuzoe-wiki-login .kh-wiki-code input::placeholder { color: var(--khuzoe-hud-muted, #dfd9d4); opacity: .8; }
+#khuzoe-wiki-login .kh-wiki-code [role=alert] { color: #ffb397; margin: 0; }
+#khuzoe-wiki-login button[data-action=login] {
+  background: #edbf6f18; color: var(--khuzoe-hud-highlight, #f9d99b);
+  border-color: var(--khuzoe-hud-rim, #e4c3899c);
+}
+
 .cripta-wiki-hud {
   border: 1px solid rgba(212, 175, 55, 0.6);
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45);
@@ -1351,28 +1371,3 @@
   letter-spacing: 0.035em;
   text-transform: uppercase;
 }
-
-.cripta-legendary-shortcut + .cripta-legendary-shortcut,
-.item + .cripta-legendary-shortcut {
-  border-top: 1px dotted var(--color-border-light-tertiary, currentColor);
-}
-
-.cripta-legendary-shortcut button {
-  display: flex;
-  align-items: center;
-  gap: .5rem;
-  width: 100%;
-  min-height: 2.5rem;
-  padding: .2rem .5rem;
-  text-align: start;
-  color: inherit;
-}
-
-.cripta-legendary-shortcut img {
-  width: 2rem;
-  height: 2rem;
-  object-fit: cover;
-}
-
-.cripta-legendary-shortcut .name-stacked { flex: 1; }
-.cripta-legendary-shortcut button > i { opacity: .7; }

@@ -1,5 +1,6 @@
 {
   "KHUZOE_HUD": {
+    "ShareItem": "Condividi in chat",
     "History": {
       "Card": "Card",
       "Expand": "Espandi",
@@ -30,6 +31,9 @@
     "Roll": "Danni tirati",
     "HealingRoll": "Tiro di cura",
     "MixedRoll": "Totale del tiro",
+    "Hit": "Colpito",
+    "Miss": "Mancato",
+    "Reversed": "Annullato",
     "Initial": "Calcolo iniziale",
     "Applied": "Applicato alla creazione",
     "Pending": "Anteprima iniziale",

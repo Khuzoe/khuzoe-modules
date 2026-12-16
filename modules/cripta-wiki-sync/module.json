@@ -2,7 +2,7 @@
   "id": "cripta-wiki-sync",
   "title": "Khuzoe Wiki Sync",
   "description": "Sincronizzazione bidirezionale tra wiki e Foundry per Actor gestiti, Tokenizer e catalogo oggetti di campagna.",
-  "version": "0.11.39",
+  "version": "0.11.48",
   "authors": [
     {
       "name": "Delia + Codex"
@@ -15,8 +15,7 @@
   "esmodules": [
     "scripts/main.js",
     "scripts/services/foundry-map-snapshots.mjs",
-    "scripts/services/city-maps.mjs",
-    "scripts/services/catalog-spell-focus.mjs"
+    "scripts/services/city-maps.mjs"
   ],
   "styles": [
     "styles/module.css"

@@ -1,8 +1,58 @@
 # Khuzoe Automations
 
-Versione **0.28.26** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
+Versione **0.30.0** per **Foundry VTT 14.367 / D&D5e 5.3.3**. Le copie già presenti sugli attori si aggiornano dall'icona Khuzoe nella barra della scheda oppure dal Medkit CAT. Le capacità introdotte nella 0.25.0 sono descritte nello [storico delle capacità di campagna](CAMPAIGN-FEATURES-0.25.0.md). Per Arcane Ward e le capacità Armorer di Valdor consulta la [guida Ward e Armorer](WARD-ARMORER-0.26.0.md).
 
 Automazioni D&D 5e per Foundry VTT v14 basate su Coven's Automation Toolkit, Midi-QOL e DAE.
+
+## Edizione delle automazioni
+
+Per una voce importata dal 2024 Khuzoe cerca prima la versione 2024, sia nel compendio sia tra le regole integrate. Se trova solo l’automazione 2014, usa quella e mostra un **!** giallo accanto al nome nella scheda. Passa sul simbolo o selezionalo con Tab per leggere l’avviso. L’edizione dell’oggetto resta 2024 e le due versioni delle regole possono differire.
+
+Per le automazioni da compendio usa la **bacchetta Khuzoe** sulla scheda e controlla le voci segnalate prima di confermare. Per esempio, puoi applicare Heat Metal 2014 a una copia 2024 senza reimportarla. Armor of Agathys usa direttamente la propria automazione 2024. Le regole integrate si attivano come di consueto. Le voci 2014, quelle senza automazione e le configurazioni manuali restano invariate.
+
+## Focus del catalogo e azioni leggendarie
+
+Khuzoe Wiki Sync trasferisce i dati degli oggetti e delle capacità dei PNG. Khuzoe Automations gestisce la scelta degli incantesimi tramite focus, i bonus al lancio e i tiri successivi dalla chat. Gestisce anche **Configura uso leggendario** e il comando sulla scheda del PNG. Le schede esistenti conservano attività e costi sincronizzati. Queste funzioni di gioco richiedono Automations anche quando la wiki è scollegata.
+
+Con il motore nativo, per **Misty Step** e **Far Step** scegli la destinazione sulla mappa prima di confermare il lancio. **Esc** annulla la scelta senza spendere lo slot. Se il punto è oltre la portata indicata, scegli un altro punto o conferma la distanza con **Maiusc + clic**. Il token si sposta solo dopo il lancio.
+
+## Scelta delle attività
+
+Quando usi un oggetto gestito da Khuzoe, il menu nasconde i passaggi automatici e i doppioni standard rimasti dopo l’importazione. Se rimane una sola azione, Foundry passa direttamente al suo utilizzo, salvo richiesta esplicita di aprire il menu. Restano le normali conferme per bersagli, risorse e slot.
+
+Con **Heat Metal** puoi lanciare l’incantesimo e, mentre l’effetto e la concentrazione sono attivi, scegliere anche **Riscalda di nuovo**. Il danno e il tiro salvezza sono gestiti dal lancio. Le alternative di **Lay on Hands** e le due forme di **Fire Shield** rimangono distinte.
+
+Il filtro riguarda la scelta delle attività. Le attività originali restano sulla scheda e le macro possono richiamarle direttamente. Per le copie già automatizzate basta ricaricare il client.
+
+## Aggiornamento 0.30.0 · 12 dicembre 2026
+
+**Khuzoe Engine** gestisce 15 automazioni 2014, tra cui Aid, Lay on Hands e Colpo Energico. CAT continua a registrare e invocare le macro. Le altre 162 automazioni mantengono il comportamento precedente. I compendi e gli identificatori delle sorgenti sono invariati.
+
+- Dopo l'aggiornamento riavvia Foundry e ricarica tutti i client. Gli oggetti già collegati alla sorgente Khuzoe non richiedono una nuova importazione.
+- Il GM può disattivare **Motore Khuzoe · 15 automazioni pilota** per l'intero mondo o escludere singole voci in **Gestisci automazioni**. Le modifiche valgono dal prossimo lancio. Il motore è attivo per impostazione predefinita.
+- **Lay on Hands** controlla che la condizione sia stata effettivamente rimossa. Se l'effetto rimane sulla scheda, avvia il rimborso dei 5 punti anche quando si usa la gestione precedente.
+
+La [guida al motore](ENGINE.md) elenca le 15 regole, spiega come controllare i lanci e descrive la prova comparativa disponibile con `npm run test:engine`.
+
+## Aggiornamento 0.29.0 · 12 dicembre 2026
+
+Riavvia Foundry e ricarica i client. Gli oggetti che usano già Khuzoe ricevono le correzioni al nuovo lancio. La versione delle singole sorgenti CAT resta invariata. Controlla la sorgente sulla scheda se lo stesso incantesimo esiste in più copie. Gli effetti già incoerenti richiedono un controllo del GM prima della rimozione.
+
+- **Aid** aggiorna massimo e PF attuali per ogni attore distinto. Il rilancio rinnova l'inizio e accredita solo l'eventuale differenza in aumento. Se l'aggiornamento dei PF viene rifiutato, il modulo prova a ripristinare il solo destinatario coinvolto. Alla rimozione legge i PF salvati prima del limite imposto dal sistema.
+- **PF e risorse**. Armor of Agathys 2014 conserva l'origine dei PF temporanei dopo il danno nativo. Toll the Dead e Lay on Hands leggono il massimo effettivo. Divine Smite conserva la ricevuta anche senza Boon. Il modulo controlla gli addebiti per slot, usi, Defensive Field e Dadi Vita di Wither and Bloom.
+- **Danni**. Ginevra distingue i lanci e le due fasi di Midi. Con danni manuali, Ginevra, Disintegrate, Guardian of Faith, Vampiric Touch, Colpo Purificante, Colpo Energico e Warding Bond attendono la conferma quando la carta è collegabile. Usa l'importo calcolato da Midi. Il collegamento dura cinque minuti, fino a 128 fasi nel client che ha prodotto il tiro. Un ricaricamento interrompe l'attesa. Per carte scollegate, importi modificati o annullamenti dopo l'applicazione, controlla anche le conseguenze sulla scheda. Un secondo clic sulla stessa conferma non ripete l'accredito.
+- **Effetti**. Il consenso di Enlarge/Reduce e Vortex Warp vale solo per quel lancio e quel token. Hex, Hunter's Mark e Warding Bond controllano la fonte. I trasferimenti di Warding Bond registrano gli esiti separatamente. Aura of Life ripristina solo la modifica ancora sospesa.
+- **Regole di campagna**. Rinasci richiede lo stato morto o tre fallimenti ai tiri salvezza contro la morte. Mending ripara la torretta fino al massimo effettivo.
+
+### Diagnostica del GM
+
+Nelle impostazioni di Khuzoe attiva **Diagnostica locale delle automazioni**, ripeti il lancio e scegli **Apri cronologia**. Puoi aggiornare, esportare il JSON oppure svuotare la cronologia. Il registro conserva in memoria fino a 50 esecuzioni e 100 eventi per esecuzione. Raccoglie i passaggi di tiro CAT eseguiti su questo client e i saldi strumentati, con bersagli numerati. Disattivarlo elimina i dati. Per conoscere un esito eseguito esclusivamente da un giocatore serve riprodurlo dal client del GM.
+
+### Verifiche per chi aggiunge automazioni
+
+Dalla cartella del modulo, con Node 22 e l'installazione di sviluppo disponibile, esegui `npm test` per le prove ordinarie. `npm run test:regression` ripete gli scenari di gioco e le prove isolate. `npm run test:release` include anche le suite senza browser e controlla le asserzioni collegate a ciascuna voce. Le prove usano i moduli locali, le mappe di CAT e D&D5e, Khuzoe Token Stats e copie temporanee dei compendi. Per salvare i JSON imposta `KHUZOE_REPORT_DIR` su una cartella esistente prima del comando.
+
+Per i nuovi incantesimi estesi registra in `scripts/expanded-spell-catalog.mjs` solo i passaggi necessari. Aggiorna `tools/regression/coverage.json` mantenendo l'ordine del registro. Aggiungi un comportamento osservabile, una condizione limite e, se esiste uno stato persistente, una prova di rimozione. Il controllo segnala ID disallineati, riferimenti mancanti e asserzioni non eseguite. Le prove di interfaccia in Edge restano separate.
 
 ## Torrette di Archimede nella 0.28.26
 
@@ -83,9 +133,11 @@ Dalla 0.25.1 lo **Shield del guardiano non è automatizzato**: rimosse reazione,
 
 ## Accesso diretto dalla scheda
 
-La bacchetta Khuzoe è sempre visibile nella barra superiore delle schede Actor aperte, prima del menu con i tre puntini. Il colore indica lo stato delle capacità supportate presenti sulla scheda: rosso (!) se almeno una deve essere applicata, giallo (↑) se ci sono versioni da aggiornare, verde (✓) se tutte risultano aggiornate. Il grigio indica che non sono presenti capacità supportate. Il suggerimento sull'icona mostra i conteggi; il verde riguarda le versioni applicate, non certifica le impostazioni di Midi né il funzionamento di ogni capacità nel mondo.
+La bacchetta Khuzoe si trova nella barra superiore della scheda, prima del menu con i tre puntini. Il rosso (!) indica automazioni da applicare, il giallo (↑) versioni da aggiornare e il verde (✓) versioni già aggiornate. Il grigio indica che non sono presenti capacità supportate. Il suggerimento mostra i conteggi.
 
-Il proprietario del personaggio o il GM può premere l'icona per vedere l'elenco e applicare le sole automazioni mancanti o obsolete. Aprire la scheda non modifica alcun oggetto. Il colore si aggiorna dopo l'applicazione e quando si aggiungono, modificano o rimuovono capacità. Il pulsante del Medkit resta disponibile e usa la stessa procedura.
+Il **? giallo** indica che ci sono configurazioni importate da verificare. Premi la bacchetta sulla scheda di un PG o PNG. Le importazioni compatibili compaiono con la dicitura **collegamento** insieme alle automazioni da applicare o aggiornare. Conferma una sola volta con **Applica**. Khuzoe conserva attività, effetti e macro originali e usa la propria automazione al lancio. La **i azzurra** segnala voci protette. Clicca per leggerne i motivi.
+
+Il GM o il proprietario della scheda può usare la bacchetta. Per i collegamenti serve un GM connesso e una connessione HTTPS o localhost. Il GM può annullarli dalla **Cronologia** di [Migrazione schede](MIGRAZIONE.md). Aprire la scheda non modifica alcun oggetto. Il pulsante del Medkit usa la stessa procedura.
 
 ## Bless
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {khuzoeLog} from "../scripts/diagnostics.mjs";
 import {prepareNpcRules, healFromNpcRule, validateNpcRules} from "../scripts/npc-rules.mjs";
 
 let checks = 0;
@@ -37,6 +38,7 @@ for (const invalid of [
 assert.throws(() => prepareNpcRules({rules, activities, effects, itemName: "Test", statusEffects: []})); checks++;
 
 let applied = [], warnings = [];
+khuzoeLog.warn = text => warnings.push(text);
 let mode = "yesCard";
 globalThis.MidiQOL = {configSettings: () => ({autoApplyDamage: mode}), applyTokenDamage: async (...args) => {applied.push(args);}};
 globalThis.ui = {notifications: {warn: text => warnings.push(text)}};

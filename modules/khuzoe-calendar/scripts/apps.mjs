@@ -64,7 +64,8 @@ export class CalendarWindow extends Base {
   async act({ action, day, id, amount, unit }) {
     switch (action) {
       case "refresh": return controller.refresh();
-      case "login": await controller.client?.login(); return controller.refresh();
+      // The authChanged hook loads the calendar after the new session is saved.
+      case "login": return controller.client?.login();
       case "wiki": return openWiki();
       case "previous": case "next": {
         const months = controller.definition.months;
@@ -184,6 +185,8 @@ class ClockWindow extends Base {
   }
 }
 
+export function dockClock() { clockWidget?.dock(); }
+
 export function updateViews(clockOnly = false) {
   if (calendarApp?.rendered) {
     if (!clockOnly || !controller.clock || calendarApp.clockDate !== dateKey(controller.clock.date)) calendarApp.render();
@@ -194,8 +197,8 @@ export function updateViews(clockOnly = false) {
   }
   clockWidget ||= new ClockWidget(controller, {
     open: openCalendar, report,
-    readPosition: () => game.settings.get(MODULE_ID, "clockPosition"),
-    savePosition: position => game.settings.set(MODULE_ID, "clockPosition", position)
+    collapsed: game.settings.get(MODULE_ID, "clockCollapsed"),
+    saveCollapsed: collapsed => game.settings.set(MODULE_ID, "clockCollapsed", collapsed)
   });
   clockWidget.update(game.settings.get(MODULE_ID, "showClock"));
 }

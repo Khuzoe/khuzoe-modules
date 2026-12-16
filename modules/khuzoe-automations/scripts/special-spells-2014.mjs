@@ -1,4 +1,8 @@
-import {damageDealt} from "./damage-adjustment.mjs";
+import {khuzoeLog} from "./diagnostics.mjs";
+import {activityKey, heatTurn} from "./activity-keys.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
+import {damageDealt, whenDamageApplied} from "./damage-adjustment.mjs";
 export {damageDealt} from "./damage-adjustment.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {distanceInScene, sceneCreatureChoices} from "./movement-compat.mjs";
@@ -17,14 +21,14 @@ export const SPECIAL_SPELL_AUTOMATIONS = Object.freeze(SPECIAL_SPELL_CATALOG.map
   notes: `Automazione Khuzoe v14 per ${spell.name}: gestione indipendente, attività successive e concentrazione.`
 })));
 
-const utils = () => globalThis.cat.utils;
+const utils = () => toolkit().utils;
 const values = collection => collection ? Array.from(collection.contents ?? (collection instanceof Map ? collection.values() : collection[Symbol.iterator] ? collection : Object.values(collection))) : [];
 const doc = token => token?.document ?? token;
 const clone = data => globalThis.foundry?.utils?.deepClone?.(data) ?? structuredClone(data);
 const effectState = effect => effect?.flags?.[MODULE]?.[STATE] ?? {};
 const tokenUuid = token => doc(token)?.uuid;
 const sameToken = (a, b) => Boolean(tokenUuid(a) && tokenUuid(a) === tokenUuid(b));
-const warn = message => globalThis.ui?.notifications?.warn?.(`Khuzoe Automations: ${message}`);
+const warn = message => khuzoeLog.warn(`Khuzoe Automations: ${message}`);
 const activeEffect = effect => !effect.disabled && !effect.isSuppressed && !effect.duration?.expired;
 
 function state(workflow) {
@@ -43,12 +47,6 @@ async function locked(key, callback) {
 function itemFrom(context) {
   return context.workflow?.item ?? context.item ?? context.activity?.item
     ?? (context.document?.documentName === "Item" ? context.document : null);
-}
-
-function activityKey(item, activity) {
-  return activity?.midiProperties?.identifier
-    ?? Object.entries(item?.flags?.[MODULE]?.activityIdentifiers ?? {}).find(([, id]) => id === (activity?.id ?? activity?._id))?.[0]
-    ?? "";
 }
 
 function activityFor(item, key) {
@@ -161,7 +159,7 @@ async function selectTokens(item, prompt, candidates, multiple = false) {
 
 function canSee(source, target) {
   if (!source || !target) return false;
-  return globalThis.MidiQOL?.canSee?.(source.object ?? source, target.object ?? target) ?? true;
+  return combatService()?.canSee?.(source.object ?? source, target.object ?? target) ?? true;
 }
 
 function within(source, target, range) {
@@ -258,12 +256,16 @@ export async function prepareSpecialSpell({workflow} = {}) {
   }
 }
 
+import {eachPersonal} from "./engine/selection.mjs";
 export async function castMirrorImage(workflow) {
   const item = workflow.item;
-  return locked(`mirror:${item.actor.uuid}`, async () => {
-    for (const effect of values(item.actor.effects).filter(e => effectState(e).kind === "mirror-image")) await remove(effect);
-    await createEffect(item.actor, item, {kind: "mirror-image", name: `${item.name} (3)`,
+  return eachPersonal(workflow,view=>{
+    const recipient=view.actor??item.actor;
+    return locked(`mirror:${recipient.uuid}`, async () => {
+    for (const effect of values(recipient.effects).filter(e => effectState(e).kind === "mirror-image")) await remove(effect);
+    await createEffect(recipient, item, {kind: "mirror-image", name: `${item.name} (3)`,
       data: {duplicates: 3, baseName: item.name}, groups: ["roll"]});
+    });
   });
 }
 
@@ -273,7 +275,7 @@ export async function redirectMirrorAttack({document: effect, workflow} = {}) {
   const target = tokens(workflow).find(token => token.actor?.uuid === effect.parent?.uuid);
   const attacker = casterToken(workflow);
   if (!target || !attacker || !canSee(attacker, target)) return;
-  if (globalThis.MidiQOL?.canSense?.(attacker.object ?? attacker, target.object ?? target, ["blindsight", "seeAll"])) return;
+  if (combatService()?.canSense?.(attacker.object ?? attacker, target.object ?? target, ["blindsight", "seeAll"])) return;
   // Truesight configured on the actor may not have been added as a token mode.
   const ranges = attacker.actor?.system?.attributes?.senses?.ranges ?? {};
   const specialSense = Math.max(Number(ranges.truesight) || 0, Number(ranges.blindsight) || 0);
@@ -364,7 +366,7 @@ async function heatContact(workflow, source, target) {
     changes: ["flags.midi-qol.disadvantage.attack.all", "flags.midi-qol.disadvantage.ability.check.all"]
       .map(key => ({key, value: "1", type: "override", priority: 20}))
   });
-  if (dropped) globalThis.ui?.notifications?.info?.(`${target.name} lascia l'oggetto riscaldato. Gli impulsi non lo danneggeranno finché non torna in contatto.`);
+  if (dropped) khuzoeLog.info(`${target.name} lascia l'oggetto riscaldato. Gli impulsi non lo danneggeranno finché non torna in contatto.`);
   return {uuid: target.uuid, contact: !dropped};
 }
 
@@ -379,6 +381,7 @@ export async function pulseHeatMetal(workflow, source) {
       if (!candidates.length) { warn("nessuna creatura ancora a contatto. Per un nuovo contatto, bersaglia chi sta toccando lo stesso oggetto."); return; }
       contacts = candidates;
     }
+    const turn = heatTurn();
     const damage = await runActivity(workflow.item, "heatMetalDamage", contacts, {castLevel: sourceState.castLevel});
     if (!damage || damage.aborted) return;
     const remaining = [];
@@ -387,7 +390,10 @@ export async function pulseHeatMetal(workflow, source) {
       remaining.push(damageDealt(damage, target, "fire") > 0
         ? await heatContact(workflow, source, target) : {uuid: target.uuid, contact: true});
     }
-    if (await resolve(source.uuid)) await updateDocumentSafely(source, {[`flags.${MODULE}.${STATE}.contacts`]: remaining});
+    if (await resolve(source.uuid)) await updateDocumentSafely(source, {
+      [`flags.${MODULE}.${STATE}.contacts`]: remaining,
+      [`flags.${MODULE}.${STATE}.lastPulseTurn`]: turn
+    });
   });
 }
 
@@ -488,13 +494,18 @@ export async function detonateHolyWeapon(workflow) {
 export async function healVampiricTouch(workflow) {
   const targets = tokens(workflow, "hitTargets");
   if (targets.length !== 1 || state(workflow).healed) return;
-  const amount = Math.floor(damageDealt(workflow, targets[0], "necrotic") / 2);
+  return whenDamageApplied(workflow, targets[0], "Vampiric Touch", applied => healVampiricDamage(workflow, targets[0], applied));
+}
+
+async function healVampiricDamage(workflow, target, applied) {
+  if (state(workflow).healed) return;
+  const amount = Math.floor(damageDealt(applied, target, "necrotic") / 2);
   const caster = casterToken(workflow);
   if (!amount || !caster?.object) return;
   state(workflow).healed = true;
   // Midi applies healing normally, including effects that block it. No HP
   // overwrite and no intervention in the attack's damage-application hook.
-  await globalThis.MidiQOL.applyTokenDamage([{value: amount, type: "healing", properties: new Set(["mgc"])}], amount,
+  await combatService().applyTokenDamage([{value: amount, type: "healing", properties: new Set(["mgc"])}], amount,
     new Set([caster.object]), workflow.item, new Set(), {forceApply: true, noConcentrationCheck: true});
 }
 
@@ -541,30 +552,32 @@ export async function bounceChaosBolt(workflow) {
   });
 }
 
+// A secondary activity only performs its own operation. It must not restart
+// the parent effect or pay for a second cast.
+const activities = new Map([
+  ["mirrorImage", castMirrorImage],
+  ["dragonsBreath", castDragonBreath],
+  ["heatMetal", async workflow => {
+    const source = await startEffect(workflow, {unhide: ["heatMetalPulse"], data: {contacts: tokens(workflow).map(token => ({uuid: token.uuid, contact: true}))}});
+    if (source) await pulseHeatMetal(workflow, source);
+  }],
+  ["heatMetalPulse", workflow => pulseHeatMetal(workflow, rootEffect(workflow.item))],
+  ["holyWeapon", castHolyWeapon],
+  ["holyWeaponDismiss", detonateHolyWeapon],
+  ["vampiricTouch", async workflow => {
+    await startEffect(workflow, {unhide: ["vampiricTouchAttack"]});
+    await healVampiricTouch(workflow);
+  }],
+  ["vampiricTouchAttack", healVampiricTouch],
+  ["chaosBolt", bounceChaosBolt],
+  ["chaosBoltBounce", bounceChaosBolt]
+]);
 export async function finishSpecialSpell({workflow} = {}) {
   if (!workflow || workflow.aborted) return;
-  const key = activityKey(workflow.item, workflow.activity);
   const local = state(workflow);
   if (local.finished) return;
   local.finished = true;
-  switch (key) {
-    case "mirrorImage": await castMirrorImage(workflow); break;
-    case "dragonsBreath": await castDragonBreath(workflow); break;
-    case "heatMetal": {
-      const source = await startEffect(workflow, {unhide: ["heatMetalPulse"], data: {contacts: tokens(workflow).map(token => ({uuid: token.uuid, contact: true}))}});
-      if (source) await pulseHeatMetal(workflow, source);
-      break;
-    }
-    case "heatMetalPulse": await pulseHeatMetal(workflow, rootEffect(workflow.item)); break;
-    case "holyWeapon": await castHolyWeapon(workflow); break;
-    case "holyWeaponDismiss": await detonateHolyWeapon(workflow); break;
-    case "vampiricTouch":
-      await startEffect(workflow, {unhide: ["vampiricTouchAttack"]});
-      await healVampiricTouch(workflow);
-      break;
-    case "vampiricTouchAttack": await healVampiricTouch(workflow); break;
-    case "chaosBolt": case "chaosBoltBounce": await bounceChaosBolt(workflow); break;
-  }
+  await activities.get(activityKey(workflow.item, workflow.activity))?.(workflow);
 }
 
 export function registerSpecialSpells2014(api) {

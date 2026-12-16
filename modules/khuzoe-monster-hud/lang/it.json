@@ -1,12 +1,33 @@
 {
   "KHMH": {
     "Config": {
-      "Title": "Monster HUD — {name}",
-      "Intro": "Scegli le abilità rapide e configura i gruppi Multiattack mostrati nell'overlay.",
+      "Suggest": "Automatico",
+      "Clear": "Svuota",
+      "Only": "In barra",
+      "Type_all": "Tutte",
+      "Type_weapon": "Armi",
+      "Type_feat": "Talenti",
+      "Type_spell": "Incantesimi",
+      "Type_other": "Altre",
+      "Search": "Cerca per nome…",
+      "Manual": "Personalizzata",
+      "Auto": "Suggerimenti automatici",
+      "Shortcuts": "scorciatoie",
+      "Left": "Sposta a sinistra",
+      "Right": "Sposta a destra",
+      "Unpin": "Rimuovi priorità personale",
+      "Remove": "Rimuovi dalla barra",
+      "Full": "Barra piena. Deseleziona una voce per liberare un posto.",
+      "Arrange": "Scegli le azioni qui sotto. Trascina le icone per riordinarle.",
+      "PinNote": "Le puntine sono personali e hanno priorità.",
+      "Overflow": "Le voci in più sono nel menu …",
+      "NoMatch": "Nessuna azione corrispondente.",
+      "Title": "Action Bar — {name}",
+      "Intro": "Scegli le azioni rapide e gli incantesimi da tenere a portata di mano.",
       "QuickActions": "Abilità rapide",
-      "QuickActionsHint": "Ogni abilità compare una sola volta e usa direttamente l'icona della sua scheda.",
+      "QuickActionsHint": "Seleziona le azioni da tenere sulla barra. Gli incantesimi compaiono tra le azioni rapide solo se li scegli qui.",
       "AutoQuick": "Suggerisci automaticamente se la selezione è vuota",
-      "NoActions": "Questo NPC non possiede abilità utilizzabili.",
+      "NoActions": "Nessuna azione disponibile per questo attore.",
       "Multiattack": "Gruppi Multiattack",
       "MultiattackHint": "Seleziona le abilità che lo compongono e indica chiaramente quante volte può essere usata ciascuna. La riserva condivisa resta disponibile per combinazioni libere.",
       "AddGroup": "Aggiungi gruppo",
@@ -17,7 +38,7 @@
       "TimesHint": "Numero di utilizzi di questa abilità nel Multiattack",
       "DeleteGroup": "Elimina gruppo",
       "Save": "Salva configurazione",
-      "Saved": "Configurazione Monster HUD salvata.",
+      "Saved": "Configurazione Action Bar salvata.",
       "GroupModes": {
         "fixed": "Quantità per abilità",
         "shared": "Scelta libera (riserva totale)"
@@ -26,13 +47,14 @@
     "HUD": {
       "NPC": "NPC",
       "Quick": "Azioni rapide",
-      "Configure": "Configura Monster HUD",
-      "Pin": "Fissa o libera questo mostro",
+      "Configure": "Configura Action Bar",
+      "Pin": "Fissa o libera questo token",
       "Collapse": "Comprimi o espandi",
       "ResetTurn": "Azzera il conteggio del turno",
       "Spells": "Spell",
       "LegendaryActions": "Azioni leggendarie rimanenti",
       "LegendaryResistances": "Resistenze leggendarie rimanenti",
+      "AdjustResource": "Clic per spendere un punto, Maiusc + clic per recuperarne uno.",
       "ResistSave": "Trasforma l'ultimo TS fallito in un successo",
       "Drag": "Trascina l'HUD; doppio clic sulla testata per ripristinare la posizione",
       "RevealName": "Rivela nome",
@@ -43,35 +65,82 @@
       "ActionSpent": "Questa abilità risulta esaurita. L'uso resta consentito."
     },
     "Errors": {
-      "WrongSystem": "Khuzoe Monster HUD richiede il sistema D&D 5e.",
+      "WrongSystem": "Khuzoe Action Bar richiede il sistema D&D 5e.",
       "ActorUnavailable": "L'Actor da configurare non è disponibile.",
-      "OwnerRequired": "Devi essere proprietario dell'Actor per configurare il suo Monster HUD.",
+      "OwnerRequired": "Devi essere proprietario del personaggio o del PNG per configurarne la barra.",
       "ActionFailed": "L'azione non è stata completata: {message}"
     },
     "Settings": {
       "Enabled": {
-        "Name": "Abilita Monster HUD",
+        "Name": "Abilita Action Bar",
         "Hint": "Mostra l'overlay quando controlli un token NPC o un personaggio."
       },
       "FollowCombat": {
         "Name": "Segui il combattente corrente",
-        "Hint": "Se non controlli un token, mostra automaticamente l'NPC di turno."
+        "Hint": "Se non hai selezionato token, mostra il combattente di turno se lo controlli."
       },
       "AllowOwners": {
         "Name": "Consenti l'HUD ai proprietari degli NPC",
         "Hint": "Permette ai giocatori proprietari di un NPC di usare il suo overlay. I personaggi dei player sono sempre disponibili ai rispettivi proprietari."
       },
       "Anchor": {
-        "Name": "Posizione orizzontale",
+        "Name": "Posizione dell’overlay mobile",
         "Hint": "Scegli il punto di ancoraggio dell'overlay.",
         "Left": "Sinistra",
         "Center": "Centro",
         "Right": "Destra"
       },
       "Scale": {
-        "Name": "Scala dell'overlay",
-        "Hint": "Ridimensiona Monster HUD sul tuo client."
+        "Name": "Scala della barra",
+        "Hint": "Ridimensiona Action Bar sul tuo client."
+      },
+      "Docked": {
+        "Name": "Integra nella hotbar",
+        "Hint": "Usa la barra centrale di Foundry. Disattiva per tornare all’overlay mobile."
       }
+    },
+    "Bar": {
+      "action": "Azione",
+      "bonus": "Azione bonus",
+      "reaction": "Reazione",
+      "timing": "Tempo di attivazione",
+      "allTiming": "Mostra tutte le azioni",
+      "slots": "Slot",
+      "actions": "Azioni",
+      "standard": "Standard",
+      "inventory": "Consumabili",
+      "macros": "Macro",
+      "back": "Indietro",
+      "check": "Prova",
+      "save": "Tiri salvezza",
+      "dodge": "Schivare",
+      "dash": "Scatto",
+      "disengage": "Disimpegno",
+      "help": "Aiutare",
+      "hide": "Nascondersi",
+      "search": "Cercare",
+      "ready": "Preparare",
+      "interact": "Interagire",
+      "initiative": "Iniziativa",
+      "skills": "Abilità",
+      "book": "Grimorio",
+      "more": "Altre azioni",
+      "granted": "Azioni disponibili dagli effetti",
+      "pact": "Patto",
+      "emptyActions": "Nessuna azione rapida. Puoi sceglierle dall’ingranaggio.",
+      "emptyBag": "Nessun consumabile per questo token.",
+      "types": "tipi",
+      "objects": "oggetti",
+      "consume": "Consuma 1",
+      "undo": "Annulla consumo",
+      "use": "Usa",
+      "Unavailable": "Attività non disponibile",
+      "NoSlot": "Slot esauriti",
+      "Spent": "Usi esauriti",
+      "NoActivity": "Nessuna attività. Apri la scheda con il clic destro.",
+      "Effect": "Effetto applicato",
+      "Declared": "Azione dichiarata",
+      "shortcut": "Barra azioni · tasto {number}"
     }
   }
 }

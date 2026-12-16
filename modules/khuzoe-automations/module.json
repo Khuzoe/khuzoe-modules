@@ -1,8 +1,8 @@
 {
   "id": "khuzoe-automations",
   "title": "Khuzoe Automations",
-  "description": "Automazioni D&D 5e per Foundry VTT v14 integrate con Coven's Automation Toolkit.",
-  "version": "0.28.27",
+  "description": "Automazioni, combattimento ed effetti Khuzoe per D&D5e. Midi-QOL e DAE sono opzionali.",
+  "version": "0.51.3",
   "library": false,
   "socket": true,
   "compatibility": {
@@ -37,28 +37,11 @@
     ],
     "requires": [
       {
-        "id": "cat",
-        "type": "module",
-        "compatibility": {
-          "minimum": "0.0.7"
-        }
-      },
-      {
-        "id": "midi-qol",
-        "type": "module",
-        "compatibility": {
-          "minimum": "13.0.17"
-        }
-      },
-      {
-        "id": "dae",
-        "type": "module",
-        "compatibility": {
-          "minimum": "13.0.4"
-        }
-      },
-      {
         "id": "socketlib",
+        "type": "module"
+      },
+      {
+        "id": "lib-wrapper",
         "type": "module"
       }
     ],

@@ -18,6 +18,34 @@
     "khuzoe-tiles-creator",
     "khuzoe-webp-autoconverter",
     "cripta-wiki-sync",
-    "khuzoe-token-stats"
-  ]
+    "khuzoe-token-stats",
+    "khuzoe-animations",
+    "khuzoe-dice",
+    "khuzoe-inventory",
+    "khuzoe-ui"
+  ],
+  "moduleRuntimeFiles": {
+    "khuzoe-animations": [
+      "aliases.mjs",
+      "alignment.mjs",
+      "catalog.mjs",
+      "effects.mjs",
+      "legacy-media.mjs",
+      "runtime.mjs",
+      "studio-anchors.mjs",
+      "studio-data.mjs",
+      "studio-media.mjs",
+      "studio-view.mjs",
+      "studio.mjs"
+    ],
+    "khuzoe-dice": [
+      "geometry.mjs",
+      "landing.mjs",
+      "material.mjs",
+      "rolls.mjs",
+      "stage.mjs",
+      "studio.mjs",
+      "tray.mjs"
+    ]
+  }
 }

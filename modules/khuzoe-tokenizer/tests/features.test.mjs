@@ -480,3 +480,57 @@ test("failed portrait uploads and unauthorized edits leave the catalog unchanged
   await assert.rejects(r.saveActorVariantAvatar(actor, "one", ""));
   assert.equal(actor.flags.tokenVariants[0].avatarSrc, "previous.webp");
 });
+
+test("WebM files retain bytes and MIME for base and variants, while existing paths are reused", async () => {
+  const r = runtime("khuzoe-tokenizer.js", ["KhuzoeTokenizerApp", "getImageFiles", "uploadTokenVariantSource"]);
+  const actor = actorFixture();
+  const app = new r.KhuzoeTokenizerApp(actor);
+  const local = new File(["original"], "loop.WEBM", { type: "video/webm" });
+  assert.equal(r.getImageFiles({ files: [local] }).length, 0);
+  assert.equal(r.getImageFiles({ files: [local] }, true)[0], local);
+  r.sandbox.document = { createElement(tag) {
+    assert.equal(tag, "video");
+    return { videoWidth: 256, set src(url) { this.onloadeddata(); } };
+  }};
+  r.sandbox.FileReader = class {
+    readAsDataURL() { this.result = "data:video/webm;base64,AAAA"; this.onload(); }
+  };
+  const upload = r.filePicker.upload;
+  r.filePicker.upload = async (source, dir, file) => {
+    assert.equal(file.type, "video/webm");
+    assert.equal(await file.text(), "original");
+    return upload(source, dir, file);
+  };
+  await app._loadImageFile("token", local);
+  assert.equal(app.editorState.token.image.muted, true);
+  assert.equal(app.editorState.token.image.loop, true);
+  const result = await app._exportTarget("token", "tokens");
+  assert.match(result.outputPath, /token-base-[a-f0-9]+\.webm$/);
+  assert.equal(result.outputPath, result.sourcePath);
+  const path = await r.uploadTokenVariantSource(actor, local, local.name, "form");
+  assert.match(path, /token-variant-form-[a-f0-9]+\.webm$/);
+  await app._loadImagePath("token", "tokens/loop.WEBM?v=5");
+  assert.equal((await app._exportTarget("token", "tokens")).outputPath, "tokens/loop.WEBM?v=5");
+  assert.equal(r.uploads.length, 2);
+});
+
+test("Animated variants switch back to the static base and reject unreadable video", async () => {
+  const r = runtime("khuzoe-tokenizer.js", ["KhuzoeTokenizerApp", "KhuzoeTokenVariantSelectorApp", "uploadTokenVariantSource"]);
+  const actor = actorFixture();
+  actor.flags.tokenVariants = [{ id: "form", name: "Form", src: "loop.webm" }];
+  const selector = new r.KhuzoeTokenVariantSelectorApp(tokenFixture(actor));
+  const { choices } = await selector._prepareContext();
+  assert.equal(choices[0].webm, false);
+  assert.equal(choices[1].webm, true);
+  const app = new r.KhuzoeTokenizerApp(actor);
+  const base = app.editorState.token.image = { naturalWidth: 512 };
+  r.sandbox.document = { createElement() {
+    return { videoWidth: 512, set src(url) { url === "bad.webm" ? this.onerror() : this.onloadeddata(); } };
+  }};
+  await app._editTokenVariant("form");
+  assert.equal(app._getEditableState("token"), null);
+  app._editTokenBase();
+  assert.equal(app.editorState.token.image, base);
+  await assert.rejects(r.uploadTokenVariantSource(actor, "bad.webm"), /Cannot decode/);
+  assert.equal(r.uploads.length, 0);
+});

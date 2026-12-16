@@ -19,6 +19,9 @@ import {
   isTargetEligible as checkTargetEligibility
 } from "./targeting.js";
 
+import { SceneIndex } from "./scene-index.js";
+
+const tokenScenes = new SceneIndex();
 const registry = new AuraActionRegistry();
 const engine = new AuraEngine(registry);
 const renderer = new AuraRenderer();
@@ -78,6 +81,7 @@ Hooks.once("ready", () => {
     return;
   }
 
+  tokenScenes.rebuild(game.scenes);
   engine.initialize();
   renderer.requestRefresh();
   Hooks.callAll("khuzoeAuras.ready", game.khuzoeAuras);
@@ -124,7 +128,14 @@ Hooks.on("renderTokenHUD", (hud, html) => {
   column.append(control);
 });
 
+Hooks.on("createScene", scene => tokenScenes.index(scene));
+Hooks.on("deleteScene", scene => tokenScenes.drop(scene));
+Hooks.on("updateScene", (scene, changed) => {
+  if (Object.hasOwn(changed, "tokens")) tokenScenes.index(scene);
+});
+
 Hooks.on("canvasReady", canvasInstance => {
+  tokenScenes.index(canvasInstance.scene);
   refreshSceneMembership(canvasInstance.scene, { emit: false });
   renderer.requestRefresh();
 });
@@ -132,17 +143,20 @@ Hooks.on("canvasReady", canvasInstance => {
 Hooks.on("canvasTearDown", () => renderer.clear());
 
 Hooks.on("updateToken", (token, changed) => {
+  tokenScenes.upsert(token);
   handleTokenUpdate(token, changed).catch(error => {
     console.error("Khuzoe Auras | Token arrival handling failed.", error);
   });
 });
 
 Hooks.on("createToken", token => {
+  tokenScenes.upsert(token);
   refreshSceneMembership(token.parent, { emit: false });
   if (canvas?.scene?.id === token.parent?.id) renderer.requestRefresh();
 });
 
 Hooks.on("deleteToken", token => {
+  tokenScenes.remove(token);
   refreshSceneMembership(token.parent, { emit: false });
   if (canvas?.scene?.id === token.parent?.id) renderer.requestRefresh();
 });
@@ -204,6 +218,7 @@ function registerSettings() {
 
 
 function hasRelevantTokenChange(changed) {
+  if (Object.hasOwn(changed, "actorId") || Object.hasOwn(changed, "actorLink")) return true;
   if (MOVEMENT_FIELDS.some(field => Object.hasOwn(changed, field))) return true;
   return hasChangedPath(changed, `flags.${MODULE_ID}`);
 }
@@ -216,17 +231,13 @@ function hasChangedPath(changed, path) {
 function refreshSceneMembership(scene, options = {}) {
   // Actor/effect updates during an animation must not consume the pending
   // membership transition. The final arriving token dispatches it once.
-  if (Array.from(scene?.tokens ?? []).some(token => movementRevisions.has(token.uuid ?? `${scene.id}:${token.id}`))) return;
+  if (movementRevisions.size && Array.from(scene?.tokens ?? []).some(token => movementRevisions.has(token.uuid ?? `${scene.id}:${token.id}`))) return;
   return engine.refreshMembership(scene, options);
 }
 
 function refreshActorScenes(actor) {
   if (!actor) return;
-  for (const scene of game.scenes ?? []) {
-    const containsActor = [...scene.tokens].some(token => (
-      token.actor?.uuid === actor.uuid || token.actor?.id === actor.id
-    ));
-    if (!containsActor) continue;
+  for (const scene of tokenScenes.scenesFor(actor, game.scenes)) {
     refreshSceneMembership(scene, { emit: false });
     if (canvas?.scene?.id === scene.id) renderer.requestRefresh();
   }

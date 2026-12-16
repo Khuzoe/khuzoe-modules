@@ -1,3 +1,4 @@
+import {validatePlan,describe,staged} from "./khuzoe-rules.mjs";
 import {nativeActivityTemplate, nativeValidateValue} from "./npc-native-model.mjs";
 export {nativeAbilityAutomationWarnings,nativeEffectsAmbiguous} from './npc-native-automation.mjs';
 
@@ -59,7 +60,11 @@ export function compileNativeAbilityProposal(input) {
   activity.target={affects:{count:String(source.target.count),type:source.target.type,choice:false},template:{type:source.target.area,size:source.target.area?String(source.target.size):"",units:source.range.units==="m"?"m":"ft"},prompt:true,override:true};
   if(input.uses&&source.activation.type)activity.consumption.targets=[{type:"itemUses",value:"1",target:"",scaling:{mode:""}}];
   if(source.type==="attack")activity.attack={ability:"",bonus:String(source.attack.bonus),flat:true,type:{value:source.attack.kind,classification:source.attack.classification},critical:{threshold:null}};
-  if(["attack","save","damage"].includes(source.type))activity.damage={...(activity.damage||{}),includeBase:false,parts:source.damage.map(part),onSave:source.save.onSave,critical:{allow:source.type==="attack",bonus:""}};
+  // Each activity template already has the specific damage schema for D&D5e.
+  if(["attack","save","damage"].includes(source.type)){
+   activity.damage.parts=source.damage.map(part);
+   if(source.type==="save")activity.damage.onSave=source.save.onSave;
+  }
   else if(source.damage.length)throw new Error("I danni richiedono un’attività di attacco, TS o danno.");
   if(source.type==="save")activity.save={ability:[source.save.ability],dc:{calculation:"",formula:String(source.save.dc)}};
   if(source.type==="heal")activity.healing=part({formula:source.healing.formula,type:source.healing.type});
@@ -72,7 +77,7 @@ export function compileNativeAbilityProposal(input) {
   activities[id]=activity;
  }
  for(const activity of Object.values(activities))if(activity.midiProperties?.triggeredActivityId) {
-  const next=activities[activity.midiProperties.triggeredActivityId];next.activation={type:"",value:0,override:true};next.consumption.targets=[];if(next.damage)next.damage.critical={allow:false,bonus:""};
+  const next=activities[activity.midiProperties.triggeredActivityId];next.activation={type:"",value:0,override:true};next.consumption.targets=[];if(next.type==="damage")next.damage.critical.allow=false;
  }
  const item={name:input.name,type:"feat",effects:[],system:{type:{value:"monster",subtype:""},description:{value:input.flavor?`<p>${escape(input.flavor)}</p>`:""},uses:{max:input.uses?String(input.uses):"",spent:0,recovery:input.uses?[{period:input.recovery,type:"recoverAll"}]:[]},activities},flags:{"khuzoe-automations":{npcRules:rules}}};
  const draft={version:1,item,balance:input.balance,assumptions:input.assumptions,unsupported:input.unsupported,iconPrompt:input.iconPrompt};
@@ -96,7 +101,9 @@ export function validateNativeAbilityItem(item) {
  if(/<\s*\/?(?:script|style|iframe|object|embed|link|meta)\b|\bon\w+\s*=|javascript:|data:|@(?:Macro|UUID|Embed)\[/i.test(s.description.value))throw new Error("La descrizione contiene elementi non supportati.");
  keys(s.uses,["max","spent","recovery"],"Utilizzi");if(s.uses.max!=="")range(s.uses.max,1,20,"Utilizzi");if(s.uses.spent!==0)throw new Error("Una nuova capacità parte con tutti gli utilizzi disponibili.");
  if(!Array.isArray(s.uses.recovery)||s.uses.recovery.length>1||s.uses.recovery.some(entry=>{keys(entry,["period","type"],"Recupero");return !["day","lr","sr"].includes(entry.period)||entry.type!=="recoverAll";}))throw new Error("Recupero utilizzi non valido.");
- keys(item.flags,["khuzoe-automations"],"Automazioni");keys(item.flags["khuzoe-automations"],["npcRules"],"Automazioni");
+ keys(item.flags,["khuzoe-automations"],"Automazioni");keys(item.flags["khuzoe-automations"],["npcRules","composition"],"Automazioni");
+ const plan=item.flags["khuzoe-automations"].composition;
+ if(plan!==undefined)validatePlan(plan,item.system.activities);
  const r=item.flags["khuzoe-automations"].npcRules;keys(r,["version","activities"],"Effetti");if(r.version!==1)throw new Error("Versione effetti non supportata.");
  keys(s.activities,Object.keys(s.activities||{}),"Attività");const entries=Object.entries(s.activities);if(entries.length>8||!entries.length&&!s.description.value.replace(/<[^>]*>/g,'').trim())throw new Error("Inserisci fino a 8 attività, oppure il testo completo del tratto da gestire manualmente.");
  for(const [id,a]of entries) {
@@ -122,6 +129,13 @@ export function validateNativeAbilityItem(item) {
  }
  keys(r.activities,Object.keys(s.activities),"Effetti delle attività");
  for(const [id,rule]of Object.entries(r.activities)){keys(rule,["healing","healingTypes","conditions","rounds","expiry"],"Effetto");if(!Array.isArray(rule.healingTypes??[])||(rule.healingTypes??[]).some(type=>!damageTypes.includes(type))||![0,0.5,1].includes(rule.healing)||!Array.isArray(rule.conditions)||rule.conditions.some(value=>!conditions.includes(value))||!Number.isInteger(rule.rounds)||rule.rounds<0||rule.rounds>100||!["turnStart","turnEnd"].includes(rule.expiry))throw new Error("Effetto dell’attività non valido.");if(rule.healing&&(!["attack","save","damage"].includes(s.activities[id].type)||!s.activities[id].damage?.parts.length))throw new Error("La cura dai danni richiede danni effettivi.");if(rule.conditions.length&&s.activities[id].type==="heal")throw new Error("Condizioni non supportate per una cura diretta.");}
+ for(const row of plan?.rules??[])if(staged(row)){
+  const linked=id=>id===row.activity||s.activities[id]?.midiProperties?.triggeredActivityId===row.activity;
+  const stage=status=>status===row.kind||status===row.amount;
+  if(Object.entries(r.activities).some(([id,n])=>linked(id)&&n.conditions.some(stage))||
+    plan.rules.some(b=>["condition","saveEnd"].includes(b.action)&&stage(b.kind)&&(!b.activity||linked(b.activity))))
+      throw Error("La trasformazione gestisce già entrambe le condizioni. Evita di applicarle anche separatamente.");
+ }
  for(const [id]of entries){const seen=new Set([id]);let next=s.activities[id].midiProperties?.triggeredActivityId;while(next){if(seen.has(next))throw new Error("Le attività contengono un collegamento circolare.");seen.add(next);next=s.activities[next].midiProperties?.triggeredActivityId;}}
  if(new TextEncoder().encode(JSON.stringify(item)).length>96000)throw new Error("Capacità troppo estesa.");
  return clone(item);
@@ -134,6 +148,7 @@ export function validateNativeAbilityDraft(input) {
 }
 export function nativeAbilitySummary(draft) {
  const item=draft.item,lines=[];
+ for(const row of item.flags?.["khuzoe-automations"]?.composition?.rules??[])lines.push(describe(row));
  if(!Object.keys(item.system.activities).length)lines.push('Tratto descrittivo da applicare manualmente dal GM.');
  const labels={acid:"acido",bludgeoning:"contundenti",cold:"da freddo",fire:"da fuoco",force:"da forza",lightning:"da fulmine",necrotic:"necrotici",piercing:"perforanti",poison:"da veleno",psychic:"psichici",radiant:"radiosi",slashing:"taglienti",thunder:"da tuono",str:"Forza",dex:"Destrezza",con:"Costituzione",int:"Intelligenza",wis:"Saggezza",cha:"Carisma",blinded:"Accecato",charmed:"Affascinato",deafened:"Assordato",frightened:"Spaventato",grappled:"Afferrato",incapacitated:"Incapacitato",invisible:"Invisibile",paralyzed:"Paralizzato",petrified:"Pietrificato",poisoned:"Avvelenato",prone:"Prono",restrained:"Trattenuto",stunned:"Stordito",unconscious:"Privo di sensi",action:"Azione",bonus:"Azione bonus",reaction:"Reazione",legendary:"Azione leggendaria",lair:"Azione di tana",special:"Speciale"};
  const expression=value=>value.custom?.enabled?value.custom.formula:`${value.number}d${value.denomination}${value.bonus?`${String(value.bonus).startsWith("-")?"":"+"}${value.bonus}`:""}`;

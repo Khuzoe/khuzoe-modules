@@ -98,11 +98,20 @@ export function expandedSpellId(identifier) {
   return `${hash32(identifier)}${hash32(`${identifier}:khuzoe`, 2246822519)}`;
 }
 
+const damagePasses = Object.freeze({
+  "lightning-lure": "itemDamage",
+  "chromatic-orb": "itemDamageRoll",
+  blight: "itemDamageRoll",
+  "ray-of-enfeeblement": "itemDamageRoll",
+  "destructive-wave": "itemDamageRollBonuses"
+});
+
 export const EXPANDED_SPELL_CATALOG = Object.freeze(entries.map(([source, identifier, name, difficulty]) => Object.freeze({
   source,
   identifier,
   name,
   difficulty,
+  passes: Object.freeze(["itemPreambleComplete", ...[damagePasses[identifier]].filter(Boolean), "itemRollFinished"]),
   id: expandedSpellId(identifier)
 })));
 

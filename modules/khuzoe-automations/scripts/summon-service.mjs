@@ -1,10 +1,12 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
 import {ACTIONS, CANNON_SIZE, MODULE, PROP_UUID, associations, cannonFreeMax, cannonsPerAction, cannonPool, isProp, modes, moods, spellPools, summonDefinition, summonState, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
 import {summonOptions} from "./summon-models.mjs";
 import {tokenFootprint} from "./summon-placement.mjs";
 
-export const manager = () => globalThis.cat?.lib?.constants?.summons;
+export const manager = () => toolkit()?.lib?.constants?.summons;
 export const summonsOf = (actor, key) => values(game.actors).filter(a => {
   const s = summonState(a);
   return s?.owner === actor.uuid && (!key || s.key === key) && !s.hostile;
@@ -256,7 +258,7 @@ export async function createBatch(item, def, plan, requestId, user = game.user) 
   for (const remove of replaced) {
     try { await remove(); } catch (e) {
       console.error("Khuzoe | Sostituzione evocazione", e);
-      ui.notifications.warn("Evocazione piazzata. Verifica sulla scheda la rimozione dell’evocazione o concentrazione precedente.");
+      khuzoeLog.warn("Evocazione piazzata. Verifica sulla scheda la rimozione dell’evocazione o concentrazione precedente.");
     }
   }
   if (castActivity.activation?.type === "action") {

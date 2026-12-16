@@ -1,3 +1,6 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {listen as onCombat} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 
@@ -180,23 +183,23 @@ async function validateRageUse({workflow, document, item}) {
   const feature = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!feature || workflow?.activity?.id !== RAGE_START_ACTIVITY_ID) return;
   if (effectByIdentifier(feature.actor)) {
-    ui.notifications.info(`${feature.name} è già attiva. Usa “Termina Rage” prima di attivarla nuovamente.`);
+    khuzoeLog.info(`${feature.name} è già attiva. Usa “Termina Rage” prima di attivarla nuovamente.`);
     return true;
   }
   if (remainingUses(feature) > 0) return;
-  ui.notifications.warn(`${feature.name}: nessun utilizzo disponibile.`);
+  khuzoeLog.warn(`${feature.name}: nessun utilizzo disponibile.`);
   return true;
 }
 
 async function activateRage(item) {
   const existing = effectByIdentifier(item.actor);
-  if (existing) await globalThis.cat.utils.documentUtils.deleteDocument(existing);
+  if (existing) await toolkit().utils.documentUtils.deleteDocument(existing);
   for (const effect of values(item.actor.effects)) {
     if (effect.statuses?.has?.("concentrating") || values(effect.statuses).includes("concentrating")) {
-      await globalThis.cat.utils.documentUtils.deleteDocument(effect);
+      await toolkit().utils.documentUtils.deleteDocument(effect);
     }
   }
-  await globalThis.cat.utils.effectUtils.createEffects(item.actor, [rageEffectData(item)], {rules: RULES});
+  await toolkit().utils.effectUtils.createEffects(item.actor, [rageEffectData(item)], {rules: RULES});
 }
 
 async function finishRageUse({workflow, document, item}) {
@@ -205,7 +208,7 @@ async function finishRageUse({workflow, document, item}) {
   if (workflow?.activity?.id === RAGE_START_ACTIVITY_ID) return activateRage(feature);
   if (workflow?.activity?.id !== RAGE_END_ACTIVITY_ID) return;
   const effect = effectByIdentifier(feature.actor);
-  if (effect) await globalThis.cat.utils.documentUtils.deleteDocument(effect);
+  if (effect) await toolkit().utils.documentUtils.deleteDocument(effect);
 }
 
 function strengthAdvantage({checkId, saveId, options}) {
@@ -239,7 +242,7 @@ export async function reconcileRageStatus(actor) {
   if (!effect) return;
   const startedUnconscious = effect.flags?.[MODULE_ID]?.rage?.startedUnconscious;
   if (isUnconscious(actor) && !startedUnconscious) {
-    await cat.utils.documentUtils.deleteDocument(effect);
+    await toolkit().utils.documentUtils.deleteDocument(effect);
     return;
   }
   if (startedUnconscious && !isUnconscious(actor)) await updateDocumentSafely(effect, {[`flags.${MODULE_ID}.rage.startedUnconscious`]: false});
@@ -252,7 +255,7 @@ export async function reconcileRageStatus(actor) {
 async function addRageDamage({workflow, document}) {
   if (!workflow || !qualifiesForRageDamage(workflow)) return;
   const actor = document?.parent ?? workflow.actor;
-  await globalThis.cat.utils.workflowUtils.bonusDamage(workflow, String(rageDamageBonus(actor)), {
+  await toolkit().utils.workflowUtils.bonusDamage(workflow, String(rageDamageBonus(actor)), {
     damageType: workflow.defaultDamageType
   });
 }
@@ -271,8 +274,8 @@ async function markRageAttack({workflow, document}) {
   const targets = values(workflow.hitTargets?.size ? workflow.hitTargets : workflow.targets)
     .map(tokenDocument)
     .filter(target => target?.actor);
-  if (source && targets.length && globalThis.cat.utils.tokenUtils?.isEnemy
-    && !targets.some(target => globalThis.cat.utils.tokenUtils.isEnemy(source, target))) return;
+  if (source && targets.length && toolkit().utils.tokenUtils?.isEnemy
+    && !targets.some(target => toolkit().utils.tokenUtils.isEnemy(source, target))) return;
   const effect = document?.documentName === "ActiveEffect"
     ? document
     : effectByIdentifier(workflow?.actor);
@@ -315,9 +318,9 @@ async function checkRageAtTurnEnd({token, document}) {
   const persistent = hasPersistentRage(actor);
   const maintained = Boolean(effect.flags?.[MODULE_ID]?.rage?.maintained);
   if (!rageContinuesAtTurnEnd({maintained, persistent})) {
-    await globalThis.cat.utils.documentUtils.deleteDocument(effect);
+    await toolkit().utils.documentUtils.deleteDocument(effect);
     if (game.user?.isGM || actor.isOwner) {
-      ui.notifications.info(`${actor.name}: Rage terminata perché non ha attaccato né subito danni.`);
+      khuzoeLog.info(`${actor.name}: Rage terminata perché non ha attaccato né subito danni.`);
     }
     return;
   }
@@ -376,9 +379,9 @@ export function registerRage(api) {
   return {macros, automations: [api.registerAutomation(RAGE_AUTOMATION)]};
 }
 
-Hooks.on("midi-qol.preTargetDamageApplication", markRageDamage);
+onCombat("midi-qol.preTargetDamageApplication", markRageDamage);
 
-Hooks.on("midi-qol.RollComplete", workflow => {
+onCombat("midi-qol.RollComplete", workflow => {
   if (!workflow?.aborted && workflow.activity?.type === "attack") void markRageAttack({workflow});
 });
 Hooks.on("combatTurnChange", (combat, prior) => {

@@ -1,3 +1,4 @@
+import { animatedToken, speakerVideo } from "./target-media.mjs";
 import { attachWikiBanner } from "./wiki-banner.mjs";
 import { cssImageUrl } from "./artwork.mjs";
 import { isActorAction } from "./roll-groups.mjs";
@@ -17,12 +18,12 @@ function isPublished(media) {
 const pendingThumbnails = new Map();
 const portraitRolls = new Set(["ability", "check", "skill", "tool", "save", "death", "concentration"]);
 
-// Both the token and the portrait use stills, including when the actor uses video art.
+// Large decorative backgrounds use stills. Only the small token plays.
 function stillArtwork(src, media) {
   if (!src) return;
   const publishedVideo = media.tagName === "VIDEO" && sameImage(src, media.currentSrc || media.src);
   if (!publishedVideo && !foundry.helpers.media.VideoHelper.hasVideoExtension(src)) return src;
-  const still = (publishedVideo && media.poster) || game.video?.thumbs.get(src);
+  const still = (publishedVideo && media.poster) || game.video?.thumbs?.get?.(src);
   if (still || !game.video) return still;
   if (!pendingThumbnails.has(src)) {
     const request = game.video.createThumbnail(src, { width: 240, height: 180 });
@@ -55,7 +56,7 @@ function tokenArtwork(token, published) {
   const texture = token?.texture?.src;
   const subject = token?.ring?.enabled && token.ring.subject?.texture;
   // Only substitute a prototype's subject when it belongs to the published token.
-  if (subject && !subject.includes("*") && !sameImage(subject, texture)
+  if (!animatedToken(texture) && subject && !subject.includes("*") && !sameImage(subject, texture)
     && (!published || (!token.randomImg && sameImage(published, texture)))) {
     return { src: subject, separateSubject: true };
   }
@@ -95,6 +96,7 @@ export function themeFromSpeaker(message, original, destination = original) {
       media.pause();
     }
     if (!message.isContentVisible || avatar.dataset.uuid !== actor.uuid || !isPublished(media)) {
+      speakerVideo(destination);
       destination.style.removeProperty("--khhud-speaker-art");
       destination.style.removeProperty("--khhud-family-art");
       destination.classList.remove("khhud-has-portrait", "khhud-token-subject");
@@ -138,18 +140,20 @@ export function themeFromSpeaker(message, original, destination = original) {
     const publishedToken = () => avatar.classList.contains("token") ? media.currentSrc || media.src : undefined;
     const tokenImage = () => speakerTokenImage(message, actor, publishedToken(), canSeeActor());
     const { src, separateSubject } = tokenImage() ?? {};
+    const animated = animatedToken(src);
+    speakerVideo(destination,src);
     const setTokenImage = (url, useSubject) => {
       // Token textures are relative to the Foundry page, even when used by an external stylesheet.
       const href = url && URL.parse(url, document.baseURI)?.href;
       const art = cssImageUrl(href);
       if (destination.style.getPropertyValue("--khhud-speaker-art") !== art) destination.style.setProperty("--khhud-speaker-art", art);
-      destination.classList.toggle("khhud-has-portrait", !!href);
+      destination.classList.toggle("khhud-has-portrait", animated || !!href);
       destination.classList.toggle("khhud-token-subject", !!href && !!useSubject);
       if (href && !destination.querySelector(".khhud-banner")) {
         addTokenLayer(destination, "khhud-token-backdrop");
       }
     };
-    const image = stillArtwork(src, media);
+    const image = animated ? game.video?.thumbs?.get?.(src) : stillArtwork(src, media);
     if (image instanceof Promise) {
       setTokenImage(undefined, false);
       image.then(thumb => {

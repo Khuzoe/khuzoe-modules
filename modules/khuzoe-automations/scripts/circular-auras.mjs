@@ -1,3 +1,4 @@
+import {toolkit} from "./runtime/provider.mjs";
 import {circularAuraTokenDistance, sceneUnitsPerFoot} from "./geometry.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {isAuraCreature} from "./aura-targeting.mjs";
@@ -13,13 +14,22 @@ const owned = document => refs(document).some(ref => ref.source === MODULE_ID)
     || document?.flags?.[MODULE_ID]?.auraLifeTarget || document?.flags?.[MODULE_ID]?.protectorItemUuid);
 const writer = () => game.users?.activeGM ? game.users.activeGM.id === game.user?.id : Boolean(game.user?.isGM);
 const isOurs = trigger => trigger?.macroClass?.source === MODULE_ID;
-const actorEffects = actor => actor ? globalThis.cat?.utils?.actorUtils?.getEffects?.(actor) ?? values(actor.effects) : [];
+const actorEffects = actor => actor ? toolkit()?.utils?.actorUtils?.getEffects?.(actor) ?? values(actor.effects) : [];
 const documents = token => [...values(token?.actor?.items), ...actorEffects(token?.actor).filter(effect => effect.active !== false && !effect.disabled)];
 
+const ourAura = d => d.flags?.cat?.macros?.aura?.some(ref => ref.source === MODULE_ID);
 function sceneHasAuras(scene) {
-  return values(scene?.tokens).some(token => documents(token).some(document =>
-    document.flags?.cat?.macros?.aura?.some(ref => ref.source === MODULE_ID)
-  ) || actorEffects(token.actor).some(effect => effect.flags?.cat?.auraEffect && owned(effect)));
+  for (const token of values(scene?.tokens)) {
+    const actor = token.actor;
+    if (!actor) continue;
+    for (const item of actor.items?.values?.() ?? []) if (ourAura(item)) return true;
+    for (const effect of actorEffects(actor)) {
+      if (effect.active !== false && !effect.disabled && ourAura(effect)) return true;
+      // An inactive recipient can still require cleanup after its source disappears.
+      if (effect.flags?.cat?.auraEffect && owned(effect)) return true;
+    }
+  }
+  return false;
 }
 
 function spiritAuraId(document) {
@@ -65,7 +75,7 @@ async function reconcileEvent(event) {
     if (ours && !canWrite) continue;
     const sceneId = effect.flags?.[MODULE_ID]?.circularAura?.sceneId;
     if (ours && sceneId && sceneId !== event.scene?.id) continue;
-    const identifier = origin ? globalThis.cat.utils.documentUtils.getIdentifier(origin) : null;
+    const identifier = origin ? toolkit().utils.documentUtils.getIdentifier(origin) : null;
     const trigger = ours
       ? triggers.find(entry => isOurs(entry) && entry.document.uuid === effect.origin)
       : triggers.find(entry => entry.identifier === identifier);
@@ -73,7 +83,7 @@ async function reconcileEvent(event) {
     if (!origin || !trigger || trigger.document.uuid !== effect.origin || duplicate) remove.push(effect.id);
     else if (ours) seen.add(effect.origin);
   }
-  if (remove.length) await cat.utils.documentUtils.deleteEmbeddedDocuments(event.actor, "ActiveEffect", remove);
+  if (remove.length) await toolkit().utils.documentUtils.deleteEmbeddedDocuments(event.actor, "ActiveEffect", remove);
 
   const results = [], create = [];
   for (const trigger of triggers) {
@@ -84,7 +94,7 @@ async function reconcileEvent(event) {
       result = typeof trigger.macro === "string"
         ? await event.executeScript(trigger.macro, trigger) : await trigger.macro(trigger);
     } catch (error) {
-      cat.lib.Logging?.addMacroError?.(trigger, error);
+      toolkit().lib.Logging?.addMacroError?.(trigger, error);
       console.error("Khuzoe Automations | Aura macro failed", error);
       continue;
     }
@@ -115,13 +125,13 @@ async function reconcileEvent(event) {
     }
     results.push(result);
   }
-  if (create.length) await cat.utils.effectUtils.createEffects(event.actor, create);
+  if (create.length) await toolkit().utils.effectUtils.createEffects(event.actor, create);
   return results;
 }
 
 export function installCircularAuras() {
-  const Trigger = globalThis.cat?.lib?.Triggers?.AuraTrigger;
-  const Event = globalThis.cat?.lib?.Events?.AuraEvent;
+  const Trigger = toolkit()?.lib?.Triggers?.AuraTrigger;
+  const Event = toolkit()?.lib?.Events?.AuraEvent;
   if (!Trigger?.prototype?.filterDistance || !Event?.prototype?.run) return false;
   if (Event.prototype.run[INSTALLED]) return true;
   const filter = Trigger.prototype.filterDistance;
@@ -152,9 +162,9 @@ export function circularSpellAuraVisuals(token) {
     if (spiritAuraId(document)) continue; // The actual configurable spirit aura is already drawn.
     for (const ref of document.flags?.cat?.macros?.aura ?? []) {
       if (ref.source !== MODULE_ID) continue;
-      const group = cat.lib.constants.macros.getFnMacros(ref.source, ref.rules, ref.identifier, "aura", "update");
+      const group = toolkit().lib.constants.macros.getFnMacros(ref.source, ref.rules, ref.identifier, "aura", "update");
       for (const macro of group?.macros ?? []) {
-        const distance = Number(macro.configDistance ? cat.utils.automationUtils.getConfigValue(document, macro.configDistance) : macro.distance);
+        const distance = Number(macro.configDistance ? toolkit().utils.automationUtils.getConfigValue(document, macro.configDistance) : macro.distance);
         if (!Number.isFinite(distance) || distance < 0) continue;
         const key = `${document.uuid}:${distance}`;
         if (seen.has(key)) continue;
@@ -181,7 +191,7 @@ function circleVisual(id, name, distance) {
 
 export async function refreshCircularAuras(scene = globalThis.canvas?.scene) {
   if (!writer() || !sceneHasAuras(scene) || !installCircularAuras()) return;
-  const Event = cat.lib.Events.AuraEvent;
+  const Event = toolkit().lib.Events.AuraEvent;
   for (const token of values(scene?.tokens)) {
     if (token.actor) await new Event(token, "update", {eventSource: "khuzoeCircularAura"}).run();
   }
@@ -208,9 +218,20 @@ export function registerCircularAuraHooks(hooks = globalThis.Hooks) {
     scheduleCircularAuras(token.parent);
   });
   const actorChanged = document => {
+    if (!writer()) return;
     const actor = document?.actor ?? (document?.parent?.documentName === "Actor" ? document.parent : document);
-    for (const scene of values(game.scenes)) {
-      if (values(scene.tokens).some(token => token.actor?.uuid === actor?.uuid)) scheduleCircularAuras(scene);
+    const uuid = actor?.uuid;
+    if (!uuid) return;
+    // A synthetic actor belongs to just one token. Avoid materializing unrelated
+    // actors in other scenes on every hit point, equipment or effect update.
+    const scenes = actor.isToken && actor.token?.parent ? [actor.token.parent] : values(game.scenes);
+    for (const scene of scenes) {
+      for (const token of scene.tokens?.values?.() ?? []) {
+        if (actor.id && token.actorId && token.actorId !== actor.id) continue;
+        if (token.actor?.uuid !== uuid) continue;
+        scheduleCircularAuras(scene);
+        break;
+      }
     }
   };
   for (const hook of ["createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) hooks.on(hook, effect => {

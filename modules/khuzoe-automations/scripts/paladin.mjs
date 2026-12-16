@@ -1,6 +1,10 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {toolkit} from "./runtime/provider.mjs";
+import {passive} from "./engine/programs.mjs";
+import {effectiveMaximum} from "./automation-runtime.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {circularAuraTokenDistance, sceneUnitsPerFoot} from "./geometry.mjs";
-import {reserveResources, refundResources} from "./resource-transactions.mjs";
+import {commitResources, reserveResources, refundResources} from "./resource-transactions.mjs";
 import {runSyntheticActivityData} from "./activity-compat.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {isAuraCreature} from "./aura-targeting.mjs";
@@ -142,7 +146,7 @@ function macroReference(identifier) {
 }
 
 function ownerUserId(document) {
-  return globalThis.cat.utils.queryUtils.firstOwner(document, true) ?? game.user.id;
+  return toolkit().utils.queryUtils.firstOwner(document, true) ?? game.user.id;
 }
 
 function escapeHtml(value) {
@@ -153,7 +157,7 @@ function escapeHtml(value) {
 }
 
 function notify(message) {
-  ui.notifications.warn(message);
+  khuzoeLog.warn(message);
 }
 
 function clamp(value, minimum, maximum) {
@@ -211,7 +215,7 @@ async function chooseConditionEffect(item, target, mode) {
     return null;
   }
   if (effects.length === 1) return effects[0];
-  return globalThis.cat.utils.dialogUtils.selectDocumentDialog(
+  return toolkit().utils.dialogUtils.selectDocumentDialog(
     item.name,
     `<p>Scegli ${mode === "poison" ? "il veleno da neutralizzare" : "la malattia da curare"} su <strong>${escapeHtml(target.name)}</strong>.</p>`,
     effects,
@@ -219,27 +223,39 @@ async function chooseConditionEffect(item, target, mode) {
   );
 }
 
-async function prepareLayOnHands({workflow, document, item}) {
+export async function prepareLayOnHands({workflow, document, item}) {
   const feature = document?.documentName === "Item" ? document : item ?? workflow?.item;
   const activityId = workflow?.activity?.id;
   const mode = layOnHandsMode(activityId);
   if (!feature || !mode || activityId === PALADIN_ACTIVITY_IDS.layTechnicalHeal) return;
 
-  const targets = targetDocuments(workflow);
-  if (targets.length !== 1) {
-    notify(`${feature.name}: seleziona esattamente una creatura.`);
+  const targets = new Map(targetDocuments(workflow).map(t=>[t.actor.uuid??t.actor,t]));
+  if (!targets.size) {
+    notify("Seleziona chi riceve Imposizione delle Mani.");
     return true;
   }
-  const target = targets[0];
-  const remaining = layOnHandsRemaining(feature);
+  const pending=[];
+  let left=layOnHandsRemaining(feature);
+  for(const target of targets.values()){
+    if(workflow.aborted)return true;
+    const choice=await chooseLayTarget(feature,mode,target,left);
+    if(!choice||choice===true)continue;
+    pending.push(choice);
+    left-=choice.amount;
+  }
+  if(!pending.length)return true;
+  workflow.khuzoeLayOnHands=pending.length===1?pending[0]:{batch:pending};
+}
+
+async function chooseLayTarget(feature,mode,target,remaining){
   if (mode === "heal") {
     const hp = target.actor.system?.attributes?.hp ?? {};
-    const missing = Math.max(0, Number(hp.max ?? 0) - Number(hp.value ?? 0));
+    const missing = Math.max(0, effectiveMaximum(hp) - Number(hp.value ?? 0));
     if (remaining <= 0) {
       notify(`${feature.name}: la riserva è esaurita.`);
       return true;
     }
-    const selected = await globalThis.cat.utils.dialogUtils.numberDialog(
+    const selected = await toolkit().utils.dialogUtils.numberDialog(
       feature.name,
       `<p>Scegli quanti punti della riserva usare per curare <strong>${escapeHtml(target.name)}</strong>. Riserva disponibile: <strong>${remaining}</strong>. PF mancanti: <strong>${missing}</strong>.</p>`,
       {
@@ -251,8 +267,7 @@ async function prepareLayOnHands({workflow, document, item}) {
     );
     if (selected === undefined || selected === null || selected === false || selected === "") return true;
     const amount = clamp(Math.floor(Number(selected) || 0), 1, remaining);
-    workflow.khuzoeLayOnHands = {mode, amount, target};
-    return;
+    return {mode, amount, target};
   }
 
   if (remaining < 5) {
@@ -261,56 +276,70 @@ async function prepareLayOnHands({workflow, document, item}) {
   }
   const effect = await chooseConditionEffect(feature, target, mode);
   if (!effect) return true;
-  workflow.khuzoeLayOnHands = {mode, amount: 5, target, effect};
+  return {mode, amount: 5, target, effect};
 }
 
-async function finishLayOnHands({workflow, document, item}) {
+// The dialog and native activity are shared by both dispatchers. Taking the
+// choice consumes it before the first await, including the condition branch.
+export function takeLayOnHandsChoice(workflow, feature) {
   const pending = workflow?.khuzoeLayOnHands;
-  const feature = document?.documentName === "Item" ? document : item ?? workflow?.item;
-  if (!pending || !feature) return;
+  if (!pending || !feature || workflow.aborted) return;
+  delete workflow.khuzoeLayOnHands;
+  if(pending.batch)return pending.batch.map(p=>takeLayOnHandsChoice({khuzoeLayOnHands:p},feature)).filter(Boolean);
   if (layOnHandsRemaining(feature) < pending.amount) {
     notify(`${feature.name}: la riserva non contiene più punti sufficienti.`);
     return;
   }
-
   if (pending.mode === "heal") {
-    const amount = pending.amount;
     const activity = itemActivity(feature, PALADIN_ACTIVITY_IDS.layTechnicalHeal);
     if (!activity?.toObject) throw new Error("Attività tecnica di guarigione Lay on Hands non disponibile.");
-    const activityData = activity.toObject();
-    activityData.healing ??= {};
-    activityData.healing.custom = {enabled: true, formula: String(amount)};
-    const receipt = await reserveResources(feature.actor, {item: feature, amount});
-    if (!receipt) return;
-    try {
-    const result = await runSyntheticActivityData(
-      activityData,
-      feature,
-      [pending.target],
-      {
-        consumeUsage: false,
-        consumeResources: false,
-        spellSlot: false,
-        userId: ownerUserId(feature.actor),
-        options: {workflowOptions: {khuzoeManualTarget: true}}
-      }
-    );
-    if (!result || result.aborted) await refundResources(receipt);
-    } catch (error) { await refundResources(receipt); throw error; }
-    return;
+    const data = activity.toObject();
+    data.healing ??= {};
+    data.healing.custom = {enabled: true, formula: String(pending.amount)};
+    return {...pending, data};
   }
-
-  const currentEffect = pending.target.actor.effects?.get?.(pending.effect.id)
-    ?? effectsWithStatus(pending.target.actor, pending.mode === "poison" ? "poisoned" : "diseased")
-      .find(effect => effect.id === pending.effect.id);
-  if (!currentEffect) {
+  const effect = effectsWithStatus(pending.target.actor, pending.mode === "poison" ? "poisoned" : "diseased")
+    .find(effect => effect.id === pending.effect.id);
+  if (!effect) {
     notify(`${feature.name}: l'effetto scelto non è più presente.`);
     return;
   }
-  const receipt = await reserveResources(feature.actor, {item: feature, amount: 5});
+  return {...pending, amount: 5, effect};
+}
+
+export async function resolveLayOnHandsChoice(feature, choice) {
+  if (choice.mode !== "heal") {
+    await toolkit().utils.documentUtils.deleteDocument(choice.effect);
+    // CAT returns the original document even if the delete hook vetoes it.
+    if (values(choice.target.actor.effects).some(effect => effect.id === choice.effect.id)) {
+      notify(`${feature.name} · L'effetto è ancora presente. Verifica il rimborso della riserva.`);
+      return false;
+    }
+    return true;
+  }
+  const result = await runSyntheticActivityData(choice.data, feature, [choice.target], {
+    consumeUsage: false, consumeResources: false, spellSlot: false,
+    userId: ownerUserId(feature.actor),
+    options: {workflowOptions: {khuzoeManualTarget: true}}
+  });
+  return Boolean(result && !result.aborted);
+}
+
+async function finishLayOnHands({workflow, document, item}) {
+  const feature = document?.documentName === "Item" ? document : item ?? workflow?.item;
+  const choices = takeLayOnHandsChoice(workflow, feature);
+  for(const choice of [choices].flat().filter(Boolean)){
+    if(workflow.aborted)break;
+    await applyLayTarget(workflow,feature,choice);
+  }
+}
+async function applyLayTarget(workflow,feature,choice){
+  const receipt = await reserveResources(feature.actor, {item: feature, amount: choice.amount, workflow});
   if (!receipt) return;
-  try { await globalThis.cat.utils.documentUtils.deleteDocument(currentEffect); }
-  catch (error) { await refundResources(receipt); throw error; }
+  try {
+    if (!await resolveLayOnHandsChoice(feature, choice)) return refundResources(receipt);
+  } catch (error) { await refundResources(receipt); throw error; }
+  await commitResources(receipt);
 }
 
 const UNARMED_IDENTIFIERS = new Set(["unarmed-strike", "unarmed-strike-2014", "colpo-senz-armi"]);
@@ -328,11 +357,11 @@ export async function useDivineSmite({workflow, document}) {
   const targets = targetDocuments(workflow, "hitTargets");
   if (targets.length !== 1 || offeredSmites.has(workflow)) return;
   const actor = document.actor;
-  if (!globalThis.cat.utils.actorUtils.hasSpellSlots(actor, 1)) return;
+  if (!toolkit().utils.actorUtils.hasSpellSlots(actor, 1)) return;
   // Both the Boon and Divine Smite can provide this prompt on the same actor.
   offeredSmites.add(workflow);
 
-  const selection = await globalThis.cat.utils.dialogUtils.selectSpellSlot(
+  const selection = await toolkit().utils.dialogUtils.selectSpellSlot(
     actor,
     "Divine Smite",
     `<p>Usare <strong>Divine Smite</strong> contro <strong>${escapeHtml(targets[0].name)}</strong>?</p>`,
@@ -355,7 +384,7 @@ async function replaceHolyNimbusEffect(item) {
   const actor = item?.actor;
   if (!actor) return null;
   for (const effect of holyNimbusEffects(actor)) {
-    await globalThis.cat.utils.documentUtils.deleteDocument(effect);
+    await toolkit().utils.documentUtils.deleteDocument(effect);
   }
 
   const reference = macroReference(PALADIN_EFFECT_IDS.holyNimbus);
@@ -386,7 +415,7 @@ async function replaceHolyNimbusEffect(item) {
       [MODULE_ID]: {holyNimbus: true}
     }
   };
-  return globalThis.cat.utils.documentUtils.createEmbeddedDocuments(
+  return toolkit().utils.documentUtils.createEmbeddedDocuments(
     actor,
     "ActiveEffect",
     [effectData]
@@ -416,7 +445,7 @@ function holyNimbusSaveSource(config) {
 export function holyNimbusSaveAdvantage({config} = {}) {
   const spell = holyNimbusSaveSource(config);
   if (spell?.type !== "spell") return;
-  const casterType = String(globalThis.cat.utils.actorUtils.typeOrRace(spell.actor) ?? "").toLowerCase();
+  const casterType = String(toolkit().utils.actorUtils.typeOrRace(spell.actor) ?? "").toLowerCase();
   if (!["fiend", "undead"].includes(casterType)) return;
   return {label: "Holy Nimbus: magia di immondo o non morto", type: "advantage"};
 }
@@ -483,7 +512,7 @@ async function performHolyNimbusTurnStart(combat, current) {
     if (source.id === target.id) continue;
     const effect = holyNimbusEffects(source.actor)[0];
     if (!effect) continue;
-    const isEnemy = globalThis.cat?.utils?.tokenUtils?.isEnemy;
+    const isEnemy = toolkit()?.utils?.tokenUtils?.isEnemy;
     const hostile = typeof isEnemy === "function"
       ? isEnemy(source, target)
       : Number(source.disposition ?? 0) !== Number(target.disposition ?? 0);
@@ -623,11 +652,12 @@ function managedAuraIdentifier(effect) {
   const flagged = slug(managedAuraFlag(effect)?.identifier);
   if (MANAGED_PALADIN_AURAS.has(flagged)) return flagged;
 
-  const origin = auraOriginDocument(effect);
   const legacyAura = Boolean(
     effect?.flags?.cat?.auraEffect
     || effect?.flags?.["chris-premades"]?.aura
   );
+  if (!legacyAura && !effect?.flags?.[MODULE_ID]?.paladinAura) return null;
+  const origin = auraOriginDocument(effect);
   const legacyManaged = Boolean(effect?.flags?.[MODULE_ID]?.paladinAura) || Boolean(
     legacyAura && (!origin || auraItemIsManaged(origin))
   );
@@ -647,8 +677,8 @@ function managedAuraEffects(actor, auraIdentifier = null) {
 }
 
 function auraItemIsManaged(item) {
-  return MANAGED_PALADIN_AURAS.has(identifier(item))
-    && item?.flags?.cat?.automation?.source === MODULE_ID;
+  return item?.flags?.cat?.automation?.source === MODULE_ID
+    && MANAGED_PALADIN_AURAS.has(identifier(item));
 }
 
 function auraRange(item) {
@@ -691,7 +721,7 @@ export function paladinAuraVisuals(token) {
 
 function auraTokensAreAllies(source, target) {
   if (source?.id && source.id === target?.id) return true;
-  const isEnemy = globalThis.cat?.utils?.tokenUtils?.isEnemy;
+  const isEnemy = toolkit()?.utils?.tokenUtils?.isEnemy;
   if (typeof isEnemy === "function") return !isEnemy(source, target);
   return Number(source?.disposition ?? 0) === Number(target?.disposition ?? 0);
 }
@@ -721,12 +751,12 @@ function expectedPaladinAuras(scene) {
     const sourceActor = sourceToken.actor;
     if (!auraSourceOperational(sourceActor)) continue;
 
-    for (const item of values(sourceActor.items).filter(auraItemIsManaged)) {
+    for (const item of sourceActor.items?.values?.() ?? values(sourceActor.items)) {
+      if (!auraItemIsManaged(item)) continue;
       const auraIdentifier = identifier(item);
-      const range = auraRange(item);
-      const bonus = auraIdentifier === PALADIN_IDS.auraProtection
-        ? Math.max(1, Number(sourceActor.system?.abilities?.cha?.mod ?? 0))
-        : 0;
+      const stats = () => ({range:auraRange(item), bonus:auraIdentifier === PALADIN_IDS.auraProtection
+        ? Math.max(1, Number(sourceActor.system?.abilities?.cha?.mod ?? 0)) : 0});
+      const {range, bonus} = passive(auraIdentifier, {range:auraRange(item), charisma:sourceActor.system?.abilities?.cha?.mod}, stats);
 
       for (const targetToken of tokens) {
         if (!auraTokensAreAllies(sourceToken, targetToken)) continue;
@@ -832,7 +862,7 @@ async function deleteAuraEffects(actor, effects) {
   if (!ids.length) return;
 
   try {
-    await globalThis.cat.utils.documentUtils.deleteEmbeddedDocuments(
+    await toolkit().utils.documentUtils.deleteEmbeddedDocuments(
       actor,
       "ActiveEffect",
       ids,
@@ -847,7 +877,7 @@ async function deleteAuraEffects(actor, effects) {
 }
 
 async function createAuraEffect(actor, effectData) {
-  return globalThis.cat.utils.documentUtils.createEmbeddedDocuments(
+  return toolkit().utils.documentUtils.createEmbeddedDocuments(
     actor,
     "ActiveEffect",
     [effectData],
@@ -902,17 +932,24 @@ async function performPaladinAuraReconciliation(scene, extraActors = []) {
 
   // Include object proxies here so previously misapplied managed buffs are
   // removed; only the expected-source/target pass excludes them.
-  for (const token of values(scene.tokens)) addActor(token?.actor);
-  const sceneActors = new Set(values(scene.tokens).map(token => actorKey(token.actor)));
+  const sceneActors = new Set();
+  for (const token of values(scene.tokens)) {
+    const actor = token?.actor;
+    addActor(actor);
+    sceneActors.add(actorKey(actor));
+  }
   for (const actor of extraActors) {
     if (sceneActors.has(actorKey(actor)) || values(actor?.effects).some(effect => managedAuraFlag(effect)?.sceneId === scene.id)) addActor(actor);
   }
 
 
   for (const [key, actor] of actors) {
-    const actorExpected = expected.get(key) ?? new Map();
+    const actorExpected = expected.get(key);
+    // Keep stale-effect cleanup for actors leaving the aura. When neither a
+    // recipient nor a previous buff exists, there is nothing to reconcile.
+    if (!actorExpected && (actor.effects?.size ?? actor.effects?.length) === 0) continue;
     for (const auraIdentifier of MANAGED_PALADIN_AURAS) {
-      await reconcileAuraOnActor(actor, auraIdentifier, actorExpected.get(auraIdentifier));
+      await reconcileAuraOnActor(actor, auraIdentifier, actorExpected?.get(auraIdentifier));
     }
   }
 }

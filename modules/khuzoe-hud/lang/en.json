@@ -1,5 +1,6 @@
 {
   "KHUZOE_HUD": {
+    "ShareItem": "Share in Chat",
     "History": {
       "Card": "Chat card",
       "Expand": "Expand",
@@ -30,6 +31,9 @@
     "Roll": "Damage rolled",
     "HealingRoll": "Healing roll",
     "MixedRoll": "Roll total",
+    "Hit": "Hit",
+    "Miss": "Miss",
+    "Reversed": "Undone",
     "Initial": "Initial calculation",
     "Applied": "Applied at creation",
     "Pending": "Initial preview",

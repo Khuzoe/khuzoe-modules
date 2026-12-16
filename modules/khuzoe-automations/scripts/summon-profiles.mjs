@@ -1,6 +1,11 @@
 import {updateDocumentSafely} from "./cat-compat.mjs";
+import {appliedRules} from "./editions.mjs";
 import {artificerLevel} from "./armorer.mjs";
 export {spellPools} from "./resource-transactions.mjs";
+
+export function canReturnWithNythera(owner) {
+  return Boolean(owner?.statuses?.has?.("dead") || Number(owner?.system?.attributes?.death?.failure ?? 0) >= 3);
+}
 
 export const MODULE = "khuzoe-automations";
 export const VERSION = "0.28.20";
@@ -40,7 +45,7 @@ export function summonDefinition(item) {
   const keys = [slug(item?.system?.identifier), slug(item?.name)];
   if (keys.includes("eldritch-cannon") || keys.includes("cannone-mistico")) keys.push("create-eldritch-cannon");
   return SUMMONS.find(d => d.type === item?.type && keys.includes(d.identifier)
-    && (d.type !== "spell" || item.system?.source?.rules === "2014"
+    && (d.type !== "spell" || appliedRules(item) === "2014"
       || (d.key === "woodland" && /eight fey|otto creature fatate/i.test(item.system?.description?.value ?? ""))
       || (d.key === "fey" && /becomes hostile|diventa ostile/i.test(item.system?.description?.value ?? ""))
       || (d.key === "spirit" && /fuming|mirthful|tricksy/i.test(item.system?.description?.value ?? ""))));

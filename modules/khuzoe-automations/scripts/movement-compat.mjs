@@ -1,5 +1,17 @@
+import {toolkit} from "./runtime/provider.mjs";
 import {sceneUnitsPerFoot} from "./geometry.mjs";
 const doc = token => token?.document ?? token;
+
+// Foundry reports one movement per token, even in a batch update. Its
+// operation-wide teleport getter is deprecated and loses that distinction.
+export function isTeleportAction(action) {
+  return globalThis.CONFIG?.Token?.movement?.actions?.[action]?.teleport
+    ?? ["blink", "displace", "teleport"].includes(action);
+}
+
+export function positionChanged(changes) {
+  return ["x", "y", "elevation"].some(key => Object.hasOwn(changes, key));
+}
 
 // CAT distances returned by getDistance are feet. Its movement/selection inputs
 // are scene units, so a metric scene requires conversion in the other direction.
@@ -8,7 +20,7 @@ export function distanceInScene(feet, token) {
 }
 
 export function nearbyTokens(token, feet, options = {}) {
-  return globalThis.cat.utils.tokenUtils.findNearby(doc(token), distanceInScene(feet, token), options);
+  return toolkit().utils.tokenUtils.findNearby(doc(token), distanceInScene(feet, token), options);
 }
 
 /** Player-facing choices on this scene. Hidden tokens are visible only to the GM. */
@@ -19,13 +31,13 @@ export function sceneCreatureChoices(source) {
 }
 
 export function slideTokenFeet(token, options = {}) {
-  return globalThis.cat.utils.tokenUtils.slideToken(doc(token), {
+  return toolkit().utils.tokenUtils.slideToken(doc(token), {
     ...options, distance: distanceInScene(options.distance ?? 5, token)
   });
 }
 
 export function teleportTokenFeet(token, options = {}) {
-  return globalThis.cat.utils.tokenUtils.teleportToken(doc(token), {
+  return toolkit().utils.tokenUtils.teleportToken(doc(token), {
     ...options, range: distanceInScene(options.range ?? 30, token)
   });
 }

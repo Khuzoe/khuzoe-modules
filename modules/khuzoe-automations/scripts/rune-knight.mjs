@@ -1,3 +1,7 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService,listen as onCombat} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
+import {passive} from "./engine/programs.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {sceneCreatureChoices} from "./movement-compat.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
@@ -224,7 +228,7 @@ function giantsMightConfig(item) {
 }
 
 function actorItem(actor, id) {
-  return values(actor?.items).find(item => identifier(item) === id);
+  return passive(id, {items:actor?.items}, () => values(actor?.items).find(item => identifier(item) === id));
 }
 
 function effectByIdentifier(actor, id) {
@@ -238,17 +242,17 @@ function escapeHtml(value) {
 }
 
 function ownerUserId(document) {
-  return globalThis.cat.utils.queryUtils.firstOwner(document, true) ?? game.user.id;
+  return toolkit().utils.queryUtils.firstOwner(document, true) ?? game.user.id;
 }
 
 function canReact(actor) {
-  if (!actor || globalThis.cat.utils.actorUtils.hasUsedReaction(actor)) return false;
+  if (!actor || toolkit().utils.actorUtils.hasUsedReaction(actor)) return false;
   return !["dead", "incapacitated", "paralyzed", "stunned", "unconscious"].some(status => actor.statuses?.has(status));
 }
 
 function canSee(source, target) {
   try {
-    return globalThis.MidiQOL?.canSee?.(source?.object, target?.object) ?? true;
+    return combatService()?.canSee?.(source?.object, target?.object) ?? true;
   } catch (_error) {
     return true;
   }
@@ -256,7 +260,7 @@ function canSee(source, target) {
 
 function within(source, target, distance) {
   if (!source || !target || source.parent?.id !== target.parent?.id) return false;
-  return globalThis.cat.utils.tokenUtils.getDistance(source, target, {wallsBlock: true}) <= distance;
+  return toolkit().utils.tokenUtils.getDistance(source, target, {wallsBlock: true}) <= distance;
 }
 
 function actorTokensInScene(actor, scene) {
@@ -277,8 +281,8 @@ function ownerTokenForTarget(actor, target, distance, {requiresSight = true} = {
     .filter(token => within(token, target, distance))
     .filter(token => !requiresSight || canSee(token, target));
   candidates.sort((left, right) => (
-    globalThis.cat.utils.tokenUtils.getDistance(left, target, {wallsBlock: true})
-    - globalThis.cat.utils.tokenUtils.getDistance(right, target, {wallsBlock: true})
+    toolkit().utils.tokenUtils.getDistance(left, target, {wallsBlock: true})
+    - toolkit().utils.tokenUtils.getDistance(right, target, {wallsBlock: true})
   ));
   return candidates[0] ?? null;
 }
@@ -395,7 +399,7 @@ async function useReaction(actor) {
 
 async function removeEffect(actor, effectIdentifier, options = {}) {
   const effect = effectByIdentifier(actor, effectIdentifier);
-  if (effect) await globalThis.cat.utils.documentUtils.deleteDocument(effect, {options});
+  if (effect) await toolkit().utils.documentUtils.deleteDocument(effect, {options});
 }
 
 function effectData(item, effectIdentifier, {name = item.name, duration = {}, changes = [], statuses = [], description = "", macros = {}, moduleFlags = {}, stackable = "noneNameOnly"} = {}) {
@@ -438,7 +442,7 @@ async function createUniqueEffect(item, effectIdentifier, data, {replacementOpti
   const existing = effectByIdentifier(item.actor, effectIdentifier);
   if (existing) await removeEffect(item.actor, effectIdentifier, replacementOptions);
   try {
-    const created = await globalThis.cat.utils.effectUtils.createEffects(
+    const created = await toolkit().utils.effectUtils.createEffects(
       item.actor,
       [effectData(item, effectIdentifier, data)],
       {rules: RULES}
@@ -453,7 +457,7 @@ async function createUniqueEffect(item, effectIdentifier, data, {replacementOpti
 }
 
 function notifyNoUses(item) {
-  if (game.user.isGM || item?.actor?.isOwner) ui.notifications.warn(`${item.name}: nessun uso disponibile.`);
+  if (game.user.isGM || item?.actor?.isOwner) khuzoeLog.warn(`${item.name}: nessun uso disponibile.`);
 }
 
 function validateRuneUse({workflow, document, item}) {
@@ -562,7 +566,7 @@ function hillPoisonAdvantage({config, options}) {
 async function fireToolExpertise({actor, toolId, roll}) {
   const proficiency = Number(actor?.system?.tools?.[toolId]?.value ?? actor?.system?.tools?.[toolId]?.proficient ?? 0);
   if (proficiency !== 1 || !roll) return;
-  return globalThis.cat.utils.rollUtils.addToRoll(roll, "@prof", {rollData: actor.getRollData()});
+  return toolkit().utils.rollUtils.addToRoll(roll, "@prof", {rollData: actor.getRollData()});
 }
 
 function runeSaveDC(item, activityId) {
@@ -591,13 +595,13 @@ async function applyFireShackles(item, target) {
   if (!saveWorkflow || saveWorkflow.aborted) return;
   const failed = targetDocuments(saveWorkflow, "failedSaves").some(token => token.id === target.id);
   if (!failed) return;
-  if (globalThis.cat.utils.actorUtils.checkTrait(target.actor, "ci", "restrained")) return;
+  if (toolkit().utils.actorUtils.checkTrait(target.actor, "ci", "restrained")) return;
 
   const effectIdentifier = scopedTargetEffectIdentifier("fire-rune-shackles", item);
   // Pulisce anche l'identificatore non-scoped delle versioni precedenti.
   await removeEffect(target.actor, "fire-rune-shackles");
   await removeEffect(target.actor, effectIdentifier);
-  await globalThis.cat.utils.effectUtils.createEffects(target.actor, [effectData(item, effectIdentifier, {
+  await toolkit().utils.effectUtils.createEffects(target.actor, [effectData(item, effectIdentifier, {
     name: `${item.name}: Ceppi infuocati (${item.actor?.name ?? item.actor?.id ?? "Rune Knight"})`,
     duration: timedDuration(60),
     statuses: ["restrained"],
@@ -619,7 +623,7 @@ async function chooseHitTarget(title, item, workflow) {
   const targets = targetDocuments(workflow, "hitTargets");
   if (!targets.length) return null;
   if (targets.length === 1) return targets[0];
-  const selection = await globalThis.cat.utils.dialogUtils.selectTargetDialog(
+  const selection = await toolkit().utils.dialogUtils.selectTargetDialog(
     title,
     `<p>Scegli il bersaglio di <strong>${escapeHtml(item.name)}</strong>.</p>`,
     targets,
@@ -630,11 +634,11 @@ async function chooseHitTarget(title, item, workflow) {
 
 async function invokeFireRune({workflow, document}) {
   if (!workflow || !document) return;
-  if (!globalThis.cat.utils.workflowUtils.isAttackType(workflow, "weaponAttack")) return;
+  if (!toolkit().utils.workflowUtils.isAttackType(workflow, "weaponAttack")) return;
   if (isUnarmedAttack(workflow)) return;
   if (!targetDocuments(workflow, "hitTargets").length || runeUsesRemaining(document) <= 0) return;
 
-  const confirmed = await globalThis.cat.utils.dialogUtils.confirm(
+  const confirmed = await toolkit().utils.dialogUtils.confirm(
     document.name,
     "<p>Invocare la runa per aggiungere <strong>2d6 danni da fuoco</strong> e tentare di immobilizzare il bersaglio?</p>",
     {userId: ownerUserId(document)}
@@ -645,7 +649,7 @@ async function invokeFireRune({workflow, document}) {
 
   const useReceipt = await consumeRuneUse(document);
   if (!useReceipt) return notifyNoUses(document);
-  try { await globalThis.cat.utils.workflowUtils.bonusDamage(workflow, "2d6", {damageType: "fire"}); }
+  try { await toolkit().utils.workflowUtils.bonusDamage(workflow, "2d6", {damageType: "fire"}); }
   catch (error) { await refundResources(useReceipt); throw error; }
   await applyFireShackles(document, target);
 }
@@ -653,13 +657,13 @@ async function invokeFireRune({workflow, document}) {
 async function applyStoneRuneEffect(item, workflow) {
   const target = targetDocuments(workflow, "failedSaves")[0];
   if (!target) return;
-  if (globalThis.cat.utils.actorUtils.checkTrait(target.actor, "ci", "charmed")) return;
+  if (toolkit().utils.actorUtils.checkTrait(target.actor, "ci", "charmed")) return;
   const dc = runeSaveDC(item, ACTIVITY.stone);
   const effectIdentifier = scopedTargetEffectIdentifier(IDS.stoneActive, item);
   // Pulisce anche l'identificatore non-scoped delle versioni precedenti.
   await removeEffect(target.actor, IDS.stoneActive);
   await removeEffect(target.actor, effectIdentifier);
-  await globalThis.cat.utils.effectUtils.createEffects(target.actor, [effectData(item, effectIdentifier, {
+  await toolkit().utils.effectUtils.createEffects(target.actor, [effectData(item, effectIdentifier, {
     name: `${item.name}: Sguardo onirico (${item.actor?.name ?? item.actor?.id ?? "Rune Knight"})`,
     duration: timedDuration(60),
     statuses: ["charmed", "incapacitated"],
@@ -681,12 +685,12 @@ async function triggerStoneRune({token, document, combat, round, turn}) {
   const ownerActor = document?.actor;
   const ownerToken = ownerTokenForTarget(ownerActor, target, 30);
   if (!ownerToken || target.actor.id === ownerActor.id) return;
-  if (!globalThis.cat.utils.tokenUtils.isEnemy(ownerToken, target)) return;
+  if (!toolkit().utils.tokenUtils.isEnemy(ownerToken, target)) return;
   if (!canReact(ownerActor) || runeUsesRemaining(document) <= 0) return;
-  if (globalThis.cat.utils.actorUtils.checkTrait(target.actor, "ci", "charmed")) return;
+  if (toolkit().utils.actorUtils.checkTrait(target.actor, "ci", "charmed")) return;
   if (!markStoneTurn({combat, round, turn, token: target, document})) return;
 
-  const confirmed = await globalThis.cat.utils.dialogUtils.confirm(
+  const confirmed = await toolkit().utils.dialogUtils.confirm(
     document.name,
     `<p><strong>${escapeHtml(target.name)}</strong> ha terminato il turno entro 30 ft. Invocare Stone Rune?</p>`,
     {userId: ownerUserId(ownerActor)}
@@ -713,7 +717,7 @@ async function triggerStoneRune({token, document, combat, round, turn}) {
     await refundUse(document, typeof useReceipt === "undefined" ? undefined : useReceipt);
     await refundResources(reactionReceipt);
     console.error("Khuzoe Automations | Stone Rune non riuscita; uso e reazione ripristinati.", error);
-    if (game.user.isGM || ownerActor.isOwner) ui.notifications.error("Stone Rune non riuscita: uso e reazione sono stati ripristinati.");
+    if (game.user.isGM || ownerActor.isOwner) khuzoeLog.error("Stone Rune non riuscita: uso e reazione sono stati ripristinati.");
     markStoneTurn({combat, round, turn, token: target, document}, true);
     return false;
   }
@@ -730,34 +734,34 @@ function combatContext(token) {
   return {
     token: document,
     tokenId: document?.id ?? "actor",
-    data: document ? globalThis.cat.utils.tokenUtils.getCombatData(document) : {inCombat: false}
+    data: document ? toolkit().utils.tokenUtils.getCombatData(document) : {inCombat: false}
   };
 }
 
 async function giantBonusDamage({workflow, document, token}) {
   return withDocumentLock(document, "giantBonusDamage", async () => {
   if (!workflow || !document) return;
-  if (!globalThis.cat.utils.workflowUtils.isAttackType(workflow, "weaponAttack")) return;
+  if (!toolkit().utils.workflowUtils.isAttackType(workflow, "weaponAttack")) return;
   if (!targetDocuments(workflow, "hitTargets").length) return;
   const context = combatContext(token ?? workflow.token);
-  if (context.data.inCombat && !globalThis.cat.utils.combatUtils.isOwnTurn(context.token)) return;
+  if (context.data.inCombat && !toolkit().utils.combatUtils.isOwnTurn(context.token)) return;
   const ownerActor = document.parent ?? document.actor ?? workflow.actor;
   const stampId = ownerActor?.uuid ?? ownerActor?.id ?? context.tokenId;
   const stamps = document.flags?.[MODULE_ID]?.damageStamps ?? [];
-  if (globalThis.cat.utils.combatUtils.isStampedThisTurn(stamps, stampId, context.data)) return;
+  if (toolkit().utils.combatUtils.isStampedThisTurn(stamps, stampId, context.data)) return;
 
-  const confirmed = await globalThis.cat.utils.dialogUtils.confirm(
+  const confirmed = await toolkit().utils.dialogUtils.confirm(
     document.name ?? "Giant's Might",
     `<p>Applicare <strong>${giantDamageDie(ownerActor)}</strong> danni extra di Giant's Might a questo attacco?</p>`,
     {userId: ownerUserId(ownerActor)}
   );
   if (!confirmed) return;
 
-  await globalThis.cat.utils.workflowUtils.bonusDamage(workflow, giantDamageDie(ownerActor), {
+  await toolkit().utils.workflowUtils.bonusDamage(workflow, giantDamageDie(ownerActor), {
     damageType: workflow.defaultDamageType
   });
   if (context.data.inCombat) {
-    const updated = globalThis.cat.utils.combatUtils.addTurnStamp(stamps, stampId, context.data);
+    const updated = toolkit().utils.combatUtils.addTurnStamp(stamps, stampId, context.data);
     await updateDocumentSafely(document, {[`flags.${MODULE_ID}.damageStamps`]: updated});
   }
   });
@@ -778,7 +782,7 @@ async function resizeActorTokens(actor, size) {
 async function activateGiantsMight({workflow, document}) {
   if (workflow?.activity?.id !== ACTIVITY.giant) return;
   const actor = document.actor;
-  const currentSize = globalThis.cat.utils.actorUtils.getSize(actor);
+  const currentSize = toolkit().utils.actorUtils.getSize(actor);
   const config = giantsMightConfig(document);
   const targetSize = actorItem(actor, IDS.juggernaut) ? config.juggernautSize : config.baseSize;
   const targetIndex = SIZE_INDEX[targetSize];
@@ -880,7 +884,7 @@ export class GiantsMightConfig extends HandlebarsApplicationV2 {
       juggernautSize: String(data.get("juggernautSize") ?? "")
     });
     await this.#item.setFlag(MODULE_ID, GIANTS_MIGHT_CONFIG_FLAG, config);
-    ui.notifications.info(`Progressione di taglia salvata per ${this.#item.name}; sarà usata dalla prossima attivazione.`);
+    khuzoeLog.info(`Progressione di taglia salvata per ${this.#item.name}; sarà usata dalla prossima attivazione.`);
   }
 }
 
@@ -931,7 +935,7 @@ export function enhanceGiantsMightMedkit(app, section) {
     event.preventDefault();
     event.stopPropagation();
     const item = select ? actor.items.get(select.value) : items[0];
-    if (!item) return ui.notifications.warn("Capacità Giant's Might non disponibile.");
+    if (!item) return khuzoeLog.warn("Capacità Giant's Might non disponibile.");
     new GiantsMightConfig(item).render({force: true});
   });
   row.append(button);
@@ -976,7 +980,7 @@ async function redirectCloudRune({workflow, document}) {
   if (!candidates.length) return;
   if (!markObjectFeature(workflow, document, "cloud-rune")) return;
 
-  const selection = await globalThis.cat.utils.dialogUtils.selectTargetDialog(
+  const selection = await toolkit().utils.dialogUtils.selectTargetDialog(
     document.name,
     `<p><strong>${escapeHtml(original.name)}</strong> è stato colpito. Scegli una creatura diversa a cui trasferire l'attacco, oppure annulla.</p>`,
     candidates,
@@ -1005,7 +1009,7 @@ async function redirectCloudRune({workflow, document}) {
   workflow.workflowOptions ??= {};
   workflow.workflowOptions.noProvokeReaction = true;
   try {
-    await globalThis.cat.utils.workflowUtils.updateTargets(workflow, [redirected]);
+    await toolkit().utils.workflowUtils.updateTargets(workflow, [redirected]);
     workflow.recordTargetACModifiers?.();
     await workflow.checkHits?.({noProvokeReaction: true});
   } finally {
@@ -1049,10 +1053,10 @@ async function useRunicShield({workflow, document}) {
   const ownerToken = ownerTokenForTarget(ownerActor, protectedTarget, 60);
   if (!ownerToken || protectedTarget.actor.id === ownerActor.id) return;
   if (!canReact(ownerActor) || usesRemaining(document) <= 0) return;
-  if (globalThis.cat.utils.tokenUtils.isEnemy(ownerToken, protectedTarget)) return;
+  if (toolkit().utils.tokenUtils.isEnemy(ownerToken, protectedTarget)) return;
   if (!markObjectFeature(workflow, document, "runic-shield")) return;
 
-  const confirmed = await globalThis.cat.utils.dialogUtils.confirm(
+  const confirmed = await toolkit().utils.dialogUtils.confirm(
     document.name,
     `<p><strong>${escapeHtml(protectedTarget.name)}</strong> è stato colpito. Costringere l'attaccante a ripetere il d20?</p>`,
     {userId: ownerUserId(ownerActor)}
@@ -1073,7 +1077,7 @@ async function useRunicShield({workflow, document}) {
   if (!await rerollAttack(workflow)) {
     await refundUse(document, typeof useReceipt === "undefined" ? undefined : useReceipt);
     await refundResources(reactionReceipt);
-    if (game.user.isGM || ownerActor.isOwner) ui.notifications.error("Runic Shield non ha potuto ripetere il tiro: uso e reazione sono stati ripristinati.");
+    if (game.user.isGM || ownerActor.isOwner) khuzoeLog.error("Runic Shield non ha potuto ripetere il tiro: uso e reazione sono stati ripristinati.");
   }
 }
 
@@ -1091,7 +1095,7 @@ async function chooseStormInfluence(document, rollingToken, label, eventObject) 
   const context = stormOwnerContext(document, rollingToken);
   if (!context) return false;
   if (!markEventFeature(eventObject, document, "storm-rune")) return false;
-  const result = await globalThis.cat.utils.dialogUtils.buttonDialog(
+  const result = await toolkit().utils.dialogUtils.buttonDialog(
     "Storm Rune",
     `<p>Usare la reazione per influenzare ${escapeHtml(label)} di <strong>${escapeHtml(context.rolledToken.name)}</strong>?</p>`,
     [
@@ -1230,4 +1234,4 @@ export function registerRuneKnight(api) {
 }
 
 Hooks.on("getHeaderControlsApplicationV2", addGiantsMightHeaderControl);
-Hooks.on("midi-qol.ReactionFilter", filterTechnicalReactions);
+onCombat("midi-qol.ReactionFilter", filterTechnicalReactions);

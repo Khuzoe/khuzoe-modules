@@ -1,25 +1,49 @@
+import {preserveItem} from "./runtime/compatibility.mjs";
+import {actionChoices, playerActivities, registerActivityChoices} from "./activity-choices.mjs";
+import {prepareCatalogAttack, registerCatalogFocus} from "./catalog-spell-focus.mjs";
+import {registerLegendaryUses} from "./legendary-use.mjs";
+import {fallbackMessage, importedRules, indexedEdition, isFallback, pendingMessage} from "./editions.mjs";
+import {sheetEdition} from "./engine/sheet.mjs";
+import {standardRule} from "./engine/standard.mjs";
+import {automationService} from "./runtime/documents.mjs";
+import {khuzoeLog} from "./diagnostics.mjs";
+import {installEditor} from "./effect-editor.mjs";
+import {registerMigration} from "./runtime/migration-menu.mjs";
+import {applyWandProfiles, planWandProfiles, registerWandProfiles} from "./runtime/wand-profiles.mjs";
+import {oldModules} from "./runtime/compat-cast.mjs";
+import {listen as onCombat,combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit,nativeActive} from "./runtime/provider.mjs";
+import {effectStatus} from "./runtime/effects.mjs";
+import {installRuntime,runtimeInfo} from "./runtime/index.mjs";
 import {registerMidiRollConfig} from "./midi-roll-config.mjs";
 import {applySummonAlias, prepareSummonUpdate, summonDefinition} from "./summon-profiles.mjs";
 import {registerSummonAutomations, registerSummonHooks} from "./campaign-summons.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
+import {installComposition} from "./composer/runtime.mjs";
 import {exposeNpcRulesApi, healFromNpcRule} from "./npc-rules.mjs";
-import {createAutomationToolbar} from "./automation-toolbar.mjs";
+import {automationPlan, countLabel, createAutomationToolbar, reportAutomationResult} from "./automation-toolbar.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {getCampaignAutomation, prepareCampaignItemUpdate, applyCampaignAlias, registerCampaignFeatures, registerCampaignHooks} from "./campaign-features.mjs";
-import {abortVerdictSmite, prepareVerdictCritical} from "./radiant-verdict.mjs";
+import {confirmManualDamage, rememberDamagePhase} from "./damage-adjustment.mjs";
+import {checkNative, passive} from "./engine/programs.mjs";
+import {dispatchFinished, eligible, useBasicAction} from "./engine/extension.mjs";
+import {engineApi, registerEngineSettings, routeEngineMacro} from "./engine/index.mjs";
+import {diagnostics, registerDiagnostics} from "./automation-runtime.mjs";
+import {abortVerdictSmite, finishVerdictSmite, prepareVerdictCritical} from "./radiant-verdict.mjs";
 import {GINEVRA_AUTOMATION, getGinevraAutomation, prepareGinevraItemUpdate, applyGinevraAlias, registerGinevra} from "./ginevra.mjs";
 import {registerGinevraChargesApi, registerGinevraChargesSocket} from "./ginevra-charges.mjs";
 import {ARCANE_WARD_AUTOMATION, prepareArcaneWardUpdate, registerArcaneWard, registerArcaneWardHooks} from "./arcane-ward.mjs";
-import {getArmorerAutomation, applyArmorerAlias, prepareArmorerUpdate, registerArmorer, registerArmorerHooks} from "./armorer.mjs";
+import {getArmorerAutomation, applyArmorerAlias, prepareArmorerActivity, prepareArmorerUpdate, registerArmorer, registerArmorerHooks} from "./armorer.mjs";
 import {registerCombatFallbackHooks} from "./combat-events.mjs";
 import {sceneCreatureChoices, slideTokenFeet} from "./movement-compat.mjs";
 import {installCircularAuras, registerCircularAuraHooks, circularSpellAuraVisuals, scheduleCircularAuras} from "./circular-auras.mjs";
 import {prepareShieldEffectExpiry, preventProtectedConditions} from "./spells-2014.mjs";
 import {applySpellSightRules, checkShadowBladeQuantity, breakCharmOnHarm, enhanceSpellActions, finishShadowBladeThrow} from "./spell-state-rules.mjs";
-import {expandedFlameMotion, resolveWardingBondTransfers} from "./expanded-spells-2014.mjs";
+import {clearSpellConsent, expandedFlameMotion, resolveWardingBondTransfers} from "./expanded-spells-2014.mjs";
+import {triggerZone} from "./engine/zones.mjs";
 import {registerSpellTerrainType, registerPersistentSpellAreas, moveSpellAreas} from "./persistent-spell-areas.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
-import {runSyntheticActivityData, runSyntheticActivity, khuzoeRegistrationApi, markSnapshotActivityAborted, prepareManualActivity} from "./activity-compat.mjs";
+import {runSyntheticActivityData, runSyntheticActivity, khuzoeRegistrationApi, markSnapshotActivityAborted, prepareManualActivity, preferOwnEffect} from "./activity-compat.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {prepareTemporaryHPUpdate, preserveTemporaryDamageSource, rememberTemporaryDamage} from "./temporary-hp.mjs";
 import {
@@ -230,7 +254,7 @@ const SUPPORTED_AUTOMATIONS = new Map([
   ]),
   ...HOME_BREW_NPC_AUTOMATIONS.map(automation => [
     `${automation.rules}:${automation.identifier}`,
-    {version: automation.version, uuid: automation.uuid}
+    {version: automation.version, uuid: automation.uuid, type: automation.type}
   ]),
   [`${GINEVRA_AUTOMATION.rules}:${GINEVRA_AUTOMATION.identifier}`, {
     version: GINEVRA_AUTOMATION.version, uuid: GINEVRA_AUTOMATION.uuid
@@ -240,16 +264,39 @@ const SUPPORTED_AUTOMATIONS = new Map([
 let registrationComplete = false;
 
 Hooks.once("init", () => {
+  installRuntime(getSupportedAutomation);
+  installEditor();
+  registerMigration(getSupportedAutomation);
+  registerEngineSettings();
+  registerDiagnostics();
   game.settings.register(MODULE_ID, "summonActorAssignments", {scope: "world", config: false, type: Array, default: []});
   registerGinevraChargesApi();
   registerSpellTerrainType();
   registerSpells2014Settings();
   registerRuneKnightSettings();
 });
-Hooks.once("setup", registerSpellTerrainType);
+// Activity classes are available here, before world actors are prepared.
+Hooks.once("i18nInit", () => {
+  if (game.system?.id !== "dnd5e") return;
+  registerCatalogFocus((item, activities) => playerActivities(item, activities, getSupportedAutomation));
+  registerLegendaryUses();
+  libWrapper.register(MODULE_ID, "CONFIG.DND5E.activityTypes.attack.documentClass.prototype.prepareFinalData", function(wrapped, ...args) {
+    prepareCatalogAttack(this);
+    const result = wrapped(...args);
+    prepareArmorerActivity(this);
+    return result;
+  }, "WRAPPER");
+});
+Hooks.once("setup", () => {
+  registerSpellTerrainType();
+  registerActivityChoices(getSupportedAutomation);
+});
 Hooks.on("dnd5e.preRollAttackV2", prepareVerdictCritical);
-Hooks.on("midi-qol.preAbort", abortVerdictSmite);
+onCombat("midi-qol.preAbort", abortVerdictSmite);
+onCombat("midi-qol.preAbort", clearSpellConsent);
 Hooks.once("socketlib.ready", registerGinevraChargesSocket);
+Hooks.once("socketlib.ready", () => registerWandProfiles(getSupportedAutomation));
+Hooks.once("ready", () => registerWandProfiles(getSupportedAutomation));
 
 function timedEffectDuration(seconds, expiry = "turnStart") {
   return {
@@ -270,16 +317,43 @@ function getCastLevel(workflow) {
   return Number.isFinite(level) ? Math.max(1, level) : 1;
 }
 
-async function prepareArmorOfAgathys({workflow, activity, actor, item}) {
+import {redirected} from "./engine/selection.mjs";
+const agathysChoice=new WeakMap();
+async function prepareArmorOfAgathys(ctx) {
+  const {workflow}=ctx;
+  const rows=redirected(workflow);
+  if(!rows)return prepareArmorFor(ctx);
+  const choices=new Map();
+  agathysChoice.set(workflow,choices);
+  for (const {actor} of rows){
+    if(workflow.aborted)break;
+    const temp={actor,item:workflow.item,activity:workflow.activity,castData:workflow.castData,workflowOptions:workflow.workflowOptions};
+    await prepareArmorFor({...ctx,actor,workflow:temp});
+    choices.set(actor.uuid,temp.khuzoeAgathysReplace);
+  }
+}
+async function prepareArmorFor({workflow, activity, actor, item}) {
   if ((activity ?? workflow?.activity)?.id !== ARMOR_CAST_ACTIVITY_ID) return;
   actor ??= workflow.actor; item ??= workflow.item;
   if (item?.system?.source?.rules === "2024") return;
   const previous = Number(actor.system.attributes.hp.temp ?? 0), expected = getCastLevel(workflow) * 5;
-  if (previous >= expected) workflow.khuzoeAgathysReplace = await cat.utils.dialogUtils.confirm(item.name,
-    `Sostituire i ${previous} PF temporanei attuali con i ${expected} di Armor of Agathys?`, {userId: cat.utils.queryUtils.firstOwner(actor, true)});
+  if (previous >= expected) workflow.khuzoeAgathysReplace = await toolkit().utils.dialogUtils.confirm(item.name,
+    `Sostituire i ${previous} PF temporanei attuali con i ${expected} di Armor of Agathys?`, {userId: toolkit().utils.queryUtils.firstOwner(actor, true)});
 }
 
-async function applyArmorOfAgathys({workflow, activity, actor, item}) {
+async function applyArmorOfAgathys(ctx) {
+  const {workflow}=ctx;
+  if(workflow?.aborted)return;
+  const rows=redirected(workflow);
+  if(!rows)return applyArmorFor(ctx);
+  for(const {actor} of rows){
+    if(workflow.aborted)break;
+    try{await applyArmorFor({...ctx,actor,workflow:{actor,item:workflow.item,activity:workflow.activity,
+      castData:workflow.castData,workflowOptions:workflow.workflowOptions,khuzoeAgathysReplace:agathysChoice.get(workflow)?.get(actor.uuid)}});}
+    catch(error){console.warn("Khuzoe | Armor of Agathys",error);khuzoeLog.warn("Verifica Armor of Agathys su "+actor.name);}
+  }
+}
+async function applyArmorFor({workflow, activity, actor, item}) {
   if (!workflow || activity?.id !== ARMOR_CAST_ACTIVITY_ID) return;
 
   actor ??= workflow.actor;
@@ -295,12 +369,12 @@ async function applyArmorOfAgathys({workflow, activity, actor, item}) {
   // Armor of Agathys non diventa attiva.
   if (rules === "2014" && (workflow.khuzoeAgathysReplace === false || (workflow.khuzoeAgathysReplace === undefined && currentTempHp > expectedTempHp))) {
     if (game.user?.isGM || actor.isOwner) {
-      ui.notifications.info(`${item.name}: mantenuti i PF temporanei già presenti; l'armatura non è stata attivata.`);
+      khuzoeLog.info(`${item.name}: mantenuti i PF temporanei già presenti; l'armatura non è stata attivata.`);
     }
     return;
   }
 
-  const {documentUtils, effectUtils} = globalThis.cat.utils;
+  const {documentUtils, effectUtils} = toolkit().utils;
   const existing = actor.effects.filter(effect => effect.flags.cat?.identifier === ARMOR_EFFECT_IDENTIFIER);
   if (existing.length) {
     await documentUtils.deleteEmbeddedDocuments(actor, "ActiveEffect", existing.map(effect => effect.id));
@@ -391,10 +465,10 @@ function getWorkflowTargetDocuments(workflow, key = "targets") {
 function validateBardicInspirationTarget({workflow, actor}) {
   actor ??= workflow?.actor;
   const targets = getWorkflowTargetDocuments(workflow);
-  if (targets.length === 1 && targets[0]?.actor) return;
+  if (targets.some(t=>t?.actor)) return;
 
   if (game.user?.isGM || actor?.isOwner) {
-    ui.notifications.warn("Bardic Inspiration richiede come bersaglio una singola creatura.");
+    khuzoeLog.warn("Seleziona chi riceve l’ispirazione.");
   }
   return true;
 }
@@ -405,13 +479,20 @@ async function applyBardicInspiration({workflow, actor, item}) {
   if (!actor || !item) return;
 
   const targets = getWorkflowTargetDocuments(workflow);
-  if (targets.length !== 1 || !targets[0]?.actor) return;
+  const distinct=new Map(targets.filter(t=>t?.actor).map(t=>[t.actor.uuid??t.actor,t.actor]));
+  const errors=[];
+  for(const recipient of distinct.values()){
+    if(workflow.aborted)break;
+    try{await inspireOne(recipient,actor,item);}catch(error){errors.push(error);}
+  }
+  if(errors.length)throw new AggregateError(errors,"Verifica i destinatari di Ispirazione Bardica");
+}
 
-  const targetActor = targets[0].actor;
+async function inspireOne(targetActor,actor,item) {
   const formula = getBardicInspirationFormula(actor);
-  const {documentUtils, effectUtils} = globalThis.cat.utils;
+  const {documentUtils, effectUtils} = toolkit().utils;
   const existing = collectionValues(targetActor.effects)
-    .filter(effect => effect.flags.cat?.identifier === BARDIC_EFFECT_IDENTIFIER);
+    .filter(effect => effect.flags?.cat?.identifier === BARDIC_EFFECT_IDENTIFIER);
   if (existing.length) {
     await documentUtils.deleteEmbeddedDocuments(targetActor, "ActiveEffect", existing.map(effect => effect.id));
   }
@@ -427,7 +508,7 @@ async function applyBardicInspiration({workflow, actor, item}) {
     origin: item.uuid,
     type: "base",
     duration: timedEffectDuration(600),
-    description: `<p>Puoi aggiungere <strong>${formula}</strong> a un tiro per colpire, una prova di caratteristica, una prova di abilità o un tiro salvezza. Il dado viene consumato quando lo selezioni nel pannello dei bonus di CAT.</p>`,
+    description: `<p>Puoi aggiungere <strong>${formula}</strong> a un tiro per colpire, una prova di caratteristica, una prova di abilità o un tiro salvezza. Il dado viene consumato quando confermi il bonus.</p>`,
     showIcon: 1,
     flags: {
       cat: {
@@ -440,6 +521,7 @@ async function applyBardicInspiration({workflow, actor, item}) {
         }
       },
       [MODULE_ID]: {
+        expandedSpell:{identifier:"bardic-inspiration",classKind:"inspiration",die:Number(formula.split("d")[1])},
         bardicInspiration: {
           formula,
           sourceActorUuid: actor.uuid
@@ -460,25 +542,25 @@ function provideBardicInspirationBonus({document, actor, D20Bonus}) {
   const formula = document.flags[MODULE_ID]?.bardicInspiration?.formula ?? "1d6";
   const bonus = new D20Bonus(document, {formula, actor});
   return bonus
-    .withOnUse(async () => globalThis.cat.utils.documentUtils.deleteDocument(document))
+    .withOnUse(async () => toolkit().utils.documentUtils.deleteDocument(document))
     .initialize();
 }
 
 function isEligibleBladeAttack(workflow) {
   if (!workflow || workflow.workflowOptions?.khuzoeWeaponCantrip || workflow.item?.flags?.[MODULE_ID]?.weaponCantrip || BLADE_EXCLUDED_ATTACKS.has(workflow.item?.system?.identifier)) return false;
   if (workflow.aborted || /^(bonus|reaction)/.test(workflow.activity?.activation?.type ?? "") || /offhand/i.test(workflow.attackMode ?? "")) return false;
-  return Boolean(globalThis.cat.utils.workflowUtils.isAttackType(workflow, "weaponAttack"));
+  return Boolean(toolkit().utils.workflowUtils.isAttackType(workflow, "weaponAttack"));
 }
 
 function getCombatContext(token) {
   token = tokenDocument(token);
   if (!token) return {token: null, tokenId: null, combatData: {inCombat: false}};
-  const combatData = globalThis.cat.utils.tokenUtils.getCombatData(token);
+  const combatData = toolkit().utils.tokenUtils.getCombatData(token);
   return {token, tokenId: token.id, combatData};
 }
 
 function canUseBladeFlourishNow(token, combatData) {
-  return !combatData.inCombat || globalThis.cat.utils.combatUtils.isOwnTurn(token);
+  return !combatData.inCombat || toolkit().utils.combatUtils.isOwnTurn(token);
 }
 
 function bladeTurnStamps(item, key) {
@@ -488,7 +570,7 @@ function bladeTurnStamps(item, key) {
 
 function bladeUsedThisTurn(item, key, tokenId, combatData) {
   if (!combatData.inCombat || !tokenId) return false;
-  return globalThis.cat.utils.combatUtils.isStampedThisTurn(
+  return toolkit().utils.combatUtils.isStampedThisTurn(
     bladeTurnStamps(item, key),
     tokenId,
     combatData
@@ -497,7 +579,7 @@ function bladeUsedThisTurn(item, key, tokenId, combatData) {
 
 async function stampBladeUse(item, key, tokenId, combatData) {
   if (!combatData.inCombat || !tokenId) return;
-  const stamps = globalThis.cat.utils.combatUtils.addTurnStamp(
+  const stamps = toolkit().utils.combatUtils.addTurnStamp(
     bladeTurnStamps(item, key),
     tokenId,
     combatData
@@ -544,7 +626,7 @@ async function consumeItemUse(item) {
 }
 
 async function chooseBladeFlourish() {
-  return globalThis.cat.utils.dialogUtils.buttonDialog(
+  return toolkit().utils.dialogUtils.buttonDialog(
     "Blade Flourish",
     "<p>Scegli il tipo di flourish da applicare a questo attacco.</p>",
     [
@@ -559,7 +641,7 @@ async function chooseBladeFlourish() {
 
 async function chooseMastersFlourish(item, usesRemaining) {
   if (usesRemaining <= 0) return true;
-  return globalThis.cat.utils.dialogUtils.confirm(
+  return toolkit().utils.dialogUtils.confirm(
     "Master's Flourish",
     `<p>Usare <strong>Master's Flourish</strong> con 1d6 senza consumare Bardic Inspiration?</p><p>Scegli <strong>No</strong> per usare il dado completo di Bardic Inspiration (${getBardicInspirationFormula(item.actor)}).</p>`
   );
@@ -607,7 +689,7 @@ async function applyMobileFlourish(item, sourceToken, targetToken, result) {
   );
 
   const distance = 5 + result;
-  const confirmed = await globalThis.cat.utils.dialogUtils.confirm(
+  const confirmed = await toolkit().utils.dialogUtils.confirm(
     "Mobile Flourish",
     `<p>Spingere <strong>${escapeHtml(targetToken.name)}</strong> fino a <strong>${distance} ft</strong> lontano dal bardo?</p>`
   );
@@ -620,11 +702,11 @@ async function applyMobileFlourish(item, sourceToken, targetToken, result) {
 }
 
 async function selectSlashingFlourishTarget(sourceToken, primaryTarget) {
-  const {dialogUtils} = globalThis.cat.utils;
+  const {dialogUtils} = toolkit().utils;
   const nearby = sceneCreatureChoices(sourceToken)
     .filter(target => target.id !== primaryTarget?.id && target.id !== sourceToken?.id);
   if (!nearby.length) {
-    ui.notifications.info("Slashing Flourish: nessun'altra creatura sulla scena.");
+    khuzoeLog.info("Slashing Flourish: nessun'altra creatura sulla scena.");
     return null;
   }
 
@@ -648,7 +730,7 @@ async function applySlashingFlourish(item, sourceToken, primaryTarget, result, d
   const secondaryTarget = await selectSlashingFlourishTarget(sourceToken, primaryTarget);
   if (!secondaryTarget) return;
 
-  const activityData = globalThis.cat.utils.activityUtils.getDamageModifiedActivityData(
+  const activityData = toolkit().utils.activityUtils.getDamageModifiedActivityData(
     activity,
     String(result),
     {types: [damageType]}
@@ -673,7 +755,7 @@ async function applyBladeFlourish({workflow, document, actor, token}) {
   if (bladeUsedThisTurn(document, "flourishStamps", context.tokenId, context.combatData)) return;
 
   const bardicInspiration = findActorItem(actor, ["bardic-inspiration"]);
-  const mastersFlourish = findActorItem(actor, ["masters-flourish"]);
+  const mastersFlourish = passive("masters-flourish", {items:actor?.items}, () => findActorItem(actor, ["masters-flourish"]));
   const usesRemaining = itemUsesRemaining(bardicInspiration);
   if (!bardicInspiration && !mastersFlourish) return;
   if (usesRemaining <= 0 && !mastersFlourish) return;
@@ -688,7 +770,7 @@ async function applyBladeFlourish({workflow, document, actor, token}) {
 
   const receipt = useMastersFlourish ? null : await reserveResources(actor, {item: bardicInspiration});
   if (!useMastersFlourish && !receipt) return;
-  try { await globalThis.cat.utils.workflowUtils.bonusDamage(workflow, formula, {damageType}); }
+  try { await toolkit().utils.workflowUtils.bonusDamage(workflow, formula, {damageType}); }
   catch (error) { await refundResources(receipt); throw error; }
   const result = flourishDamageResult(workflow);
   await stampBladeUse(document, "flourishStamps", context.tokenId, context.combatData);
@@ -717,7 +799,7 @@ async function reflectArmorOfAgathys({workflow, sourceToken, document, actor}) {
   const remainingTempHp = Number(protectedActor?.system?.attributes?.hp?.temp ?? 0);
   if (remainingTempHp <= 0 || (document.flags?.[MODULE_ID]?.armorOfAgathys?.trackTempSource
     && protectedActor.flags?.[MODULE_ID]?.temporaryHPSource !== document.uuid)) {
-    await cat.utils.documentUtils.deleteDocument(document); return;
+    await toolkit().utils.documentUtils.deleteDocument(document); return;
   }
   const actionType = workflow.activity?.getActionType?.(workflow.attackMode) ?? workflow.activity?.actionType ?? workflow.item?.system?.actionType;
   const isMeleeAttack = actionType === "mwak" || actionType === "msak";
@@ -750,12 +832,12 @@ async function reflectArmorOfAgathys({workflow, sourceToken, document, actor}) {
   // Il colpo è avvenuto mentre l'armatura era attiva: il danno riflesso viene
   // risolto prima di terminare l'effetto che ha appena esaurito i PF temporanei.
   if (remainingTempHp <= 0) {
-    await globalThis.cat.utils.documentUtils.deleteDocument(document);
+    await toolkit().utils.documentUtils.deleteDocument(document);
   }
 
 }
 
-export function getSupportedAutomation(item) {
+function packAutomation(item) {
   const summon = summonDefinition(item);
   if (summon) return summon;
   if (item?.type === "feat" && item.system?.identifier === "arcane-ward" && item.system?.source?.rules === "2014") return ARCANE_WARD_AUTOMATION;
@@ -766,10 +848,40 @@ export function getSupportedAutomation(item) {
   const ginevra = getGinevraAutomation(item);
   if (ginevra) return ginevra;
   const identifier = item?.system?.identifier;
-  const rules = item?.system?.source?.rules;
+  const rules = importedRules(item);
   const automation = SUPPORTED_AUTOMATIONS.get(`${rules}:${identifier}`);
-  if (automation?.uuid?.includes(".KhuzoeSpells") && item.type !== "spell") return null;
+  const type = automation?.type ?? (automation?.uuid?.includes(".KhuzoeSpells") ? "spell" : "feat");
+  if (automation && item.type !== type) return null;
   return automation ? {identifier, rules, ...automation} : null;
+}
+
+export function getSupportedAutomation(item) {
+  const match = packAutomation(item);
+  if (importedRules(item) !== "2024" || match?.rules === "2024") return match;
+  // An integrated 2024 handler takes priority over a 2014 compendium entry.
+  if (indexedEdition(item.type, item.system.identifier) === "2024" || item.flags?.[MODULE_ID]?.manualOnly) return null;
+  if (match?.rules === "2014") return match;
+  if (!item.system.identifier) return null;
+  const legacy = packAutomation({
+    type: item.type, name: item.name, flags: item.flags,
+    system: {identifier: item.system.identifier, description: item.system.description, source: {rules: "2014"}}
+  });
+  return legacy?.rules === "2014" ? legacy : null;
+}
+
+export function fallbackNotice(item) {
+  if (importedRules(item) !== "2024") return "";
+  const profile = item.flags?.[MODULE_ID]?.compatibility;
+  if (profile?.modelRules === "2014" && !item.flags[MODULE_ID].manualOnly && !oldModules().length
+      && isFallback(item, getSupportedAutomation(item))) return fallbackMessage;
+  if (preserveItem(item)) return "";
+  const match = getSupportedAutomation(item);
+  if (match) {
+    if (!isFallback(item, match)) return "";
+    return item.flags?.[MODULE_ID]?.editionFallback === "2014" ? fallbackMessage : pendingMessage;
+  }
+  if (isFallback(item, standardRule(item))) return fallbackMessage;
+  return item.flags?.[MODULE_ID]?.sheet && sheetEdition(item) === "2014" ? fallbackMessage : "";
 }
 
 function getCompendiumCollection(uuid) {
@@ -818,6 +930,7 @@ function normalizeBladeFlourishUpdate(item, changes) {
 }
 
 function prepareKhuzoeAutomationItemUpdate(item, changes) {
+  const editionFallback = changes.flags?.[MODULE_ID]?.editionFallback;
   // CAT replaces flags wholesale; keep Wiki Sync's tree identity and archive links.
   if (changes.flags?.cat?.automation?.source === MODULE_ID && item.flags?.["cripta-wiki-sync"]) {
     changes.flags["cripta-wiki-sync"] = structuredClone(item.flags["cripta-wiki-sync"]);
@@ -842,10 +955,17 @@ function prepareKhuzoeAutomationItemUpdate(item, changes) {
   prepareArcaneWardUpdate(item, changes);
   prepareArmorerUpdate(item, changes);
   prepareSummonUpdate(item, changes);
+  // Some NPC, summon and class handlers restore the old flags wholesale.
+  // Keep the edition chosen by the transfer, including when upgrading to 2024.
+  if (editionFallback !== undefined && changes.flags?.cat?.automation?.source === MODULE_ID) {
+    (changes.flags[MODULE_ID] ??= {}).editionFallback = editionFallback;
+  }
 }
 
 function isKhuzoeAutomationCurrent(item, automation) {
+  if (item?.flags?.[MODULE_ID]?.compatibility) return true;
   if (item?.flags?.cat?.automation?.source !== MODULE_ID) return false;
+  if (isFallback(item, automation) !== (item.flags?.[MODULE_ID]?.editionFallback === "2014")) return false;
   const currentVersion = item.flags.cat.automation.version;
   if (!currentVersion) return false;
 
@@ -879,12 +999,12 @@ export function canManageAutomations(actor) {
 const automationApplications = new Map();
 const automationToolbar = createAutomationToolbar({
   getSupportedAutomation, isCurrent: isKhuzoeAutomationCurrent,
-  canManage: canManageAutomations, applyAll: applyAllKhuzoeAutomations
+  canManage: canManageAutomations, applyAll: applyAllKhuzoeAutomations, fallbackNotice
 });
 
 export async function applyAllKhuzoeAutomations(actor, app, button) {
   if (!canManageAutomations(actor)) {
-    ui.notifications.warn(`${MODULE_TITLE}: serve il proprietario del personaggio o il GM.`);
+    reportAutomationResult("warn", `${MODULE_TITLE} · Serve il proprietario del personaggio o il GM.`);
     return;
   }
   const key = actor.uuid ?? actor;
@@ -892,25 +1012,61 @@ export async function applyAllKhuzoeAutomations(actor, app, button) {
   const task = performApplyAllKhuzoeAutomations(actor, app, button);
   automationApplications.set(key, task);
   try { return await task; }
+  catch (error) {
+    console.error(MODULE_TITLE, error);
+    reportAutomationResult("error", `${MODULE_TITLE} · Operazione interrotta. Controlla la console.`);
+  }
   finally {
     automationApplications.delete(key);
     automationToolbar.refresh(actor);
   }
 }
 
-async function performApplyAllKhuzoeAutomations(actor, app, button) {
-  const supported = Array.from(actor?.items ?? [])
-    .map(item => ({item, automation: getSupportedAutomation(item)}))
-    .filter(entry => entry.automation);
+function protectedItemsHtml(entries) {
+  const rows = entries.map(({item, automation, reason: check}) => {
+    const flags = item.flags ?? {};
+    const providers = [flags["chris-premades"] && "Chris’s Premades",
+      (flags["midi-qol"] || flags.midiProperties) && "Midi-QOL", flags.dae && "DAE",
+      flags.itemacro && "Item Macro", flags.cat && "CAT"].filter(Boolean);
+    const reason = check || (flags[MODULE_ID]?.manualOnly ? "Gestione manuale" : providers.join(", ") || "Configurazione personalizzata");
+    const edition = isFallback(item, automation) ? " · Importata 2024, disponibile 2014" : "";
+    return `<li><strong>${escapeHtml(item.name)}</strong><br><small>${escapeHtml(reason)}${edition}</small></li>`;
+  });
+  return `<p>La bacchetta conserva le configurazioni esistenti di queste voci.</p>
+    <ul style="max-height:35vh;overflow:auto;overflow-wrap:anywhere">${rows.join("")}</ul>`;
+}
 
-  if (!supported.length) {
-    ui.notifications.info(`${MODULE_TITLE}: nessuna automazione Khuzoe supportata rilevata su ${actor.name}.`);
+async function showProtectedItems(actor, counts, preserved) {
+  const summary = [countLabel(counts.current, "aggiornata", "aggiornate"),
+    countLabel(counts.preserved, "protetta", "protette")].join(" · ");
+  const Dialog = globalThis.foundry?.applications?.api?.DialogV2;
+  if (!Dialog?.wait) {
+    reportAutomationResult("info", `${MODULE_TITLE} · ${summary}. Nessuna modifica.`);
+    return;
+  }
+  await Dialog.wait({
+    window: {title: MODULE_TITLE}, position: {width: 490},
+    content: `<p><strong>${escapeHtml(actor.name)}</strong> · ${summary}</p>
+      <p>Nessuna modifica eseguita.</p>${protectedItemsHtml(preserved)}`,
+    buttons: [{action: "dismiss", label: "Chiudi", default: true}], rejectClose: false
+  });
+}
+
+async function performApplyAllKhuzoeAutomations(actor, app, button) {
+  const {counts, pending, candidates, preserved} = automationPlan(actor, {getSupportedAutomation, isCurrent: isKhuzoeAutomationCurrent});
+
+  if (!counts.total) {
+    reportAutomationResult("info", `${MODULE_TITLE} · Nessuna automazione da compendio per questa scheda.`);
     return;
   }
 
-  const pending = supported.filter(({item, automation}) => !isKhuzoeAutomationCurrent(item, automation));
-  if (!pending.length) {
-    ui.notifications.info(`${MODULE_TITLE}: tutte le ${supported.length} automazioni rilevate sono già aggiornate.`);
+  const {ready, skipped} = await planWandProfiles(candidates, getSupportedAutomation);
+  preserved.push(...skipped);
+  counts.preserved = preserved.length;
+  const proposed = [...pending, ...ready];
+  if (!proposed.length) {
+    if (preserved.length) return showProtectedItems(actor, counts, preserved);
+    reportAutomationResult("info", `${MODULE_TITLE} · Automazioni già aggiornate (${counts.current}).`);
     return;
   }
 
@@ -924,7 +1080,7 @@ async function performApplyAllKhuzoeAutomations(actor, app, button) {
       `${MODULE_TITLE} | Compendi sorgente non caricati: ${missingCollections.join(", ")}. `
       + "È necessario riavviare completamente l'applicazione Foundry dopo l'installazione o l'aggiornamento del modulo."
     );
-    ui.notifications.error(
+    reportAutomationResult("error",
       `${MODULE_TITLE}: il nuovo compendio delle automazioni non è ancora caricato. `
       + "Chiudi completamente Foundry e riaprilo, poi riprova."
     );
@@ -942,18 +1098,20 @@ async function performApplyAllKhuzoeAutomations(actor, app, button) {
   }
   if (unavailableSources.length) {
     console.error(`${MODULE_TITLE} | Sorgenti assenti nel compendio caricato: ${unavailableSources.join(", ")}.`);
-    ui.notifications.error(`${MODULE_TITLE}: ${unavailableSources.join(", ")} non è ancora disponibile nel compendio caricato. Chiudi completamente Foundry, riaprilo e riprova.`);
+    reportAutomationResult("error", `${MODULE_TITLE} · Sorgenti mancanti per ${escapeHtml(unavailableSources.join(", "))}. Chiudi completamente Foundry, riaprilo e riprova.`);
     return;
   }
 
-  const itemList = pending.map(({item}) => `<li>${escapeHtml(item.name)}</li>`).join("");
+  const itemList = proposed.map(({item, automation, beforeHash}) => `<li>${escapeHtml(item.name)}${isFallback(item, automation)
+    ? ' <strong>! Importata 2024 · automazione 2014</strong>' : ""}${beforeHash ? " · collegamento" : ""}</li>`).join("");
   const confirmed = await foundry.applications.api.DialogV2.confirm({
     window: {title: `${MODULE_TITLE} — applicazione multipla`},
     content: `
-      <p>Saranno applicate o aggiornate <strong>${pending.length}</strong> automazioni Khuzoe su <strong>${escapeHtml(actor.name)}</strong>.</p>
-      <ul>${itemList}</ul>
-      <p>Verranno aggiornate solo le capacità elencate, usando Khuzoe come sorgente.</p>
-    `
+      <p>Automazioni Khuzoe da applicare o aggiornare su <strong>${escapeHtml(actor.name)}</strong> (${proposed.length})</p>
+      <ul style="max-height:35vh;overflow:auto;overflow-wrap:anywhere">${itemList}</ul>
+      ${ready.length ? "<p>Per le voci con collegamento, Khuzoe mantiene attività, effetti e macro originali e usa la propria automazione al lancio. Il GM può annullare il collegamento dalla Cronologia.</p>" : ""}
+      ${preserved.length ? `<details><summary>${countLabel(preserved.length, "voce protetta esclusa", "voci protette escluse")}</summary>${protectedItemsHtml(preserved)}</details>` : ""}
+    `, yes: {label: "Applica"}, no: {label: "Annulla"}, rejectClose: false
   });
   if (!confirmed || !canManageAutomations(actor)) return;
 
@@ -965,18 +1123,40 @@ async function performApplyAllKhuzoeAutomations(actor, app, button) {
   let applied = 0;
   const failures = [];
   try {
-    for (const {item} of pending) {
+    if (ready.length) {
+      try {
+        const linked = new Set(await applyWandProfiles(actor, ready, getSupportedAutomation));
+        for (const {item} of ready) {
+          if (linked.has(item.uuid)) applied++;
+          else failures.push(item.name);
+        }
+      } catch (error) {
+        console.error(MODULE_TITLE, "Collegamento non riuscito", error);
+        failures.push(...ready.map(({item}) => item.name));
+      }
+    }
+    for (const {item, automation: expected} of pending) {
       try {
         const automation = getSupportedAutomation(item);
+        if (!canManageAutomations(actor) || preserveItem(item) || automation?.uuid !== expected.uuid) {
+          failures.push(item.name);
+          continue;
+        }
         const sourceDocument = automation?.uuid ? await fromUuid(automation.uuid) : null;
         if (!sourceDocument) {
           throw new Error(`Documento sorgente non disponibile: ${automation?.uuid ?? item.name}`);
         }
 
-        await applySummonAlias(item, automation, () => applyArmorerAlias(item, automation, () => applyCampaignAlias(item, automation, () => applyGinevraAlias(item, automation, () => globalThis.cat.utils.automationUtils.updateItem(item, {
-          source: MODULE_ID,
-          skipEvent: true
-        })))));
+        if (isFallback(item, automation) || item.flags?.[MODULE_ID]?.editionFallback) {
+          // CAT resolves by the imported edition. Transfer the selected handler
+          // directly so neither CAT nor an alias needs to retag the original.
+          await automationService(getSupportedAutomation).updateItem(item, {source: MODULE_ID});
+        } else {
+          await applySummonAlias(item, automation, () => applyArmorerAlias(item, automation, () => applyCampaignAlias(item, automation, () => applyGinevraAlias(item, automation, () => toolkit().utils.automationUtils.updateItem(item, {
+            source: MODULE_ID,
+            skipEvent: true
+          })))));
+        }
 
         const updated = actor.items.get?.(item.id) ?? item;
         if (isKhuzoeAutomationCurrent(updated, automation)) applied += 1;
@@ -992,11 +1172,13 @@ async function performApplyAllKhuzoeAutomations(actor, app, button) {
   }
 
   if (failures.length) {
-    ui.notifications.warn(`${MODULE_TITLE}: applicate ${applied} automazioni; ${failures.length} non riuscite. Controlla la console.`);
+    const failed = countLabel(failures.length, "non riuscita", "non riuscite");
+    reportAutomationResult("warn", `${MODULE_TITLE} · ${countLabel(applied, "applicata", "applicate")} · ${failed} (${escapeHtml(failures.join(", "))}).`);
   } else {
-    const alreadyCurrent = supported.length - pending.length;
-    const suffix = alreadyCurrent ? `; ${alreadyCurrent} erano già aggiornate` : "";
-    ui.notifications.info(`${MODULE_TITLE}: ${applied} automazioni applicate${suffix}.`);
+    const details = [countLabel(applied, "applicata", "applicate"),
+      counts.current && countLabel(counts.current, "già aggiornata", "già aggiornate"),
+      counts.preserved && countLabel(counts.preserved, "protetta", "protette")].filter(Boolean).join(" · ");
+    reportAutomationResult("info", `${MODULE_TITLE} · ${details}.`);
   }
 
   app.render();
@@ -1037,7 +1219,7 @@ function registerAutomations() {
   if (registrationComplete) return true;
 
   const module = game.modules.get(MODULE_ID);
-  const api = khuzoeRegistrationApi(globalThis.cat?.api);
+  const api = khuzoeRegistrationApi(toolkit()?.api, routeEngineMacro);
 
   if (!module?.active || !api) return false;
 
@@ -1150,7 +1332,7 @@ function registerAutomations() {
         version: BLESS_VERSION,
         uuid: BLESS_UUID,
         type: "spell",
-        notes: "Applica automaticamente +1d4 ai tiri per colpire e ai tiri salvezza dei bersagli, con durata e concentrazione gestite da Foundry, Midi-QOL e DAE."
+        notes: "Applica automaticamente +1d4 ai tiri per colpire e ai tiri salvezza dei bersagli, con durata e concentrazione gestite dal sistema e dal motore attivo."
       }),
       api.registerAutomation({
         source: MODULE_ID,
@@ -1177,7 +1359,7 @@ function registerAutomations() {
         version: BARDIC_INSPIRATION_VERSION,
         uuid: BARDIC_INSPIRATION_UUID,
         type: "feat",
-        notes: "Conferisce a un'altra creatura il dado di Bardic Inspiration del bardo. CAT lo propone nei bonus facoltativi di attacchi, prove di caratteristica, prove di abilità e tiri salvezza, consumandolo solo quando viene scelto."
+        notes: "Conferisce a un'altra creatura il dado di Bardic Inspiration del bardo. Il motore lo propone nei bonus facoltativi di attacchi, prove di caratteristica, prove di abilità e tiri salvezza, consumandolo solo quando viene scelto."
       }),
       api.registerAutomation({
         source: MODULE_ID,
@@ -1253,7 +1435,7 @@ function registerAutomations() {
     macroResults.push(...spells2014.macros);
     automationResults.push(...spells2014.automations);
 
-    macroResults.push(registerPersistentSpellAreas(api));
+    macroResults.push(registerPersistentSpellAreas(api,triggerZone));
     const expandedSpells2014 = registerExpandedSpells2014(api);
     macroResults.push(...expandedSpells2014.macros);
     automationResults.push(...expandedSpells2014.automations);
@@ -1285,16 +1467,16 @@ function registerAutomations() {
     automationResults.push(...registerSummonAutomations(api));
 
     if (macroResults.includes(false) || automationResults.includes(false)) {
-      throw new Error("CAT ha rifiutato una o più registrazioni Khuzoe.");
+      throw new Error("Il gestore ha rifiutato una o più registrazioni Khuzoe.");
     }
 
     registrationComplete = true;
-    console.info(`${MODULE_TITLE} | Automazioni di classi, incantesimi e capacità NPC 2014/2024 registrate in CAT.`);
+    console.info(`${MODULE_TITLE} | Automazioni di classi, incantesimi e capacità NPC 2014/2024 registrate in ${nativeActive()?"Khuzoe":"CAT"}.`);
     return true;
   } catch (error) {
-    console.error(`${MODULE_TITLE} | Impossibile registrare le automazioni in CAT.`, error);
+    console.error(`${MODULE_TITLE} | Impossibile registrare le automazioni.`, error);
     if (game.user?.isGM) {
-      ui.notifications.error(`${MODULE_TITLE}: registrazione CAT non riuscita. Controlla la console.`);
+      khuzoeLog.error(`${MODULE_TITLE}: registrazione non riuscita. Controlla la console.`);
     }
     return false;
   }
@@ -1325,6 +1507,7 @@ Hooks.once("ready", () => {
   registerGinevraChargesSocket();
   registerSpellTerrainType();
   exposeNpcRulesApi();
+  installComposition();
   registerMidiRollConfig();
   registerAutomations();
   registerCampaignHooks();
@@ -1333,11 +1516,14 @@ Hooks.once("ready", () => {
   installCircularAuras();
   registerCircularAuraHooks();
   scheduleCircularAuras();
-  scheduleCatDamageWorkflowGuards();
+  if(!nativeActive())scheduleCatDamageWorkflowGuards();
   registerPaladinAuraVisuals();
   void reconcileAllRuneUses();
   void reconcileAllPaladins().then(() => schedulePaladinAuraReconciliation());
   exposeWildShapeApi();
+  const module = game.modules.get(MODULE_ID);
+  if (module) module.api = {...module.api, actionChoices: item => actionChoices(item, getSupportedAutomation), useBasicAction};
+  if (module && game.user?.isGM) module.api = {...module.api, diagnostics, engine:engineApi, runtime:runtimeInfo, effects:effectStatus, combat:()=>combatService()?.source==="khuzoe"?{source:"khuzoe",...combatService().status()}:{source:"midi-qol"}, recipes:nativeActive()?toolkit().recipes:undefined};
   void ensureHomebrewNpcAuras();
   void ensureHomebrewNpcHelpers();
 });
@@ -1382,16 +1568,26 @@ Hooks.on("deleteToken", token => {
 // Midi dopo WorkflowState_RollFinished: la prima quota è quindi già conclusa e
 // non dipende dal fatto che il Legame si trovi sul bersaglio anziché
 // sull'attaccante.
-Hooks.on("midi-qol.RollComplete", async workflow => {
+onCombat("midi-qol.RollComplete", async workflow => {
+  // Target choices in supplemental rules never hold Midi's completion hook.
+  try { const task=dispatchFinished(workflow); if(combatService()?.source==="khuzoe")await task; }
+  catch (error) { console.warn("Khuzoe | Estensioni",error); }
   try { await healFromNpcRule(workflow); }
   catch (error) {
     console.error("Khuzoe Automations | Cura del preset NPC fallita", error);
-    ui.notifications.error("Cura dai danni non applicata. Controlla la console di Foundry.");
+    khuzoeLog.error("Cura dai danni non applicata. Controlla la console di Foundry.");
   }
-  await finishShadowBladeThrow(workflow);
-  await resolveQueuedDamageBonds({workflow});
-  await resolveQueuedNpcDamageTransfers({workflow});
-  await resolveWardingBondTransfers(workflow);
+  for (const resolve of [
+    () => finishVerdictSmite({workflow}), () => finishShadowBladeThrow(workflow),
+    () => resolveQueuedDamageBonds({workflow}), () => resolveQueuedNpcDamageTransfers({workflow}),
+    () => resolveWardingBondTransfers(workflow)
+  ]) {
+    try { await resolve(); }
+    catch (error) {
+      console.error("Khuzoe Automations | Operazione di fine tiro fallita", error);
+      khuzoeLog.error("Operazione di fine tiro fallita. Controlla la console di Foundry.");
+    }
+  }
 });
 
 registerCombatFallbackHooks();
@@ -1424,10 +1620,12 @@ Hooks.on("closeActorSheet", app => automationToolbar.close(app));
 // Inspiration conserviamo usi spesi, formula del massimo e recupero già
 // configurato dall'attore (incluso Font of Inspiration).
 Hooks.on("preUpdateItem", prepareKhuzoeAutomationItemUpdate);
-Hooks.on("midi-qol.preAbort", markSnapshotActivityAborted);
+onCombat("midi-qol.preAbort", markSnapshotActivityAborted);
 Hooks.on("preUpdateActor", prepareTemporaryHPUpdate);
 Hooks.on("dnd5e.preApplyDamage", preserveTemporaryDamageSource);
-Hooks.on("midi-qol.preTargetDamageApplication", rememberTemporaryDamage);
+Hooks.on("updateActor", confirmManualDamage);
+onCombat("midi-qol.preTargetDamageApplication", rememberDamagePhase);
+onCombat("midi-qol.preTargetDamageApplication", rememberTemporaryDamage);
 
 Hooks.on("preCreateActiveEffect", effect => {
   if (preventProtectedConditions(effect) === false) return false;
@@ -1436,6 +1634,7 @@ Hooks.on("preCreateActiveEffect", effect => {
 });
 
 Hooks.on("createItem", item => {
+  checkNative(item);
   automationToolbar.refresh(item.actor);
   if (item?.type === "equipment") void reconcileImpenetrableEgo(item.actor);
   scheduleBladesongStatusCheck(item?.actor);
@@ -1509,18 +1708,19 @@ Hooks.on("updateActiveEffect", (effect, _changes, options, userId) => {
 
 Hooks.on("updateActor", (actor, changes, options, userId) => {
   if (changes?.ownership || Object.keys(changes ?? {}).some(key => key.startsWith("ownership."))) automationToolbar.refresh(actor);
-  void reconcileImpenetrableEgo(actor);
+  // The initiating client also checks this in handleHomebrewNpcActorUpdate.
+  if (userId !== game.user.id) void reconcileImpenetrableEgo(actor);
   if (userId === game.user.id) {
     const hp = actor.system?.attributes?.hp;
     if (Number(hp?.temp ?? 0) <= 0) {
       for (const effect of collectionValues(actor.effects)) {
-        if (effect.flags?.cat?.identifier === ARMOR_EFFECT_IDENTIFIER) void cat.utils.documentUtils.deleteDocument(effect);
+        if (effect.flags?.cat?.identifier === ARMOR_EFFECT_IDENTIFIER) void toolkit().utils.documentUtils.deleteDocument(effect);
       }
     }
     if (Number(hp?.value ?? 0) <= 0) {
       for (const effect of collectionValues(actor.effects)) {
         const state = effect.flags?.[MODULE_ID]?.expandedSpell;
-        if (state?.identifier === "warding-bond" && state.kind === "bond-source") void cat.utils.documentUtils.deleteDocument(effect);
+        if (state?.identifier === "warding-bond" && state.kind === "bond-source") void toolkit().utils.documentUtils.deleteDocument(effect);
       }
     }
     scheduleBladesongStatusCheck(actor);
@@ -1539,9 +1739,17 @@ Hooks.on("updateActor", (actor, changes, options, userId) => {
   }
 });
 
-Hooks.on("midi-qol.preAttackRollConfig", applySpellSightRules);
-Hooks.on("midi-qol.preTargetDamageApplication", breakCharmOnHarm);
-Hooks.on("midi-qol.preTargetingV2", ({workflow, usage}) => prepareManualActivity(workflow?.activity, usage));
-Hooks.on("dnd5e.preUseActivity", prepareManualActivity);
-Hooks.on("dnd5e.activityConsumption", prepareManualActivity);
+onCombat("midi-qol.preAttackRollConfig", applySpellSightRules);
+onCombat("midi-qol.preTargetDamageApplication", breakCharmOnHarm);
+function allowManualTargets(activity, usage) {
+  prepareManualActivity(activity,usage,!!eligible(activity?.item,activity));
+}
+onCombat("midi-qol.premades.preApplyDynamicEffects", workflow=>{
+  try { preferOwnEffect(workflow,eligible); }
+  catch(error) { console.warn("Khuzoe | Gestione effetti del lancio",error); }
+});
+onCombat("midi-qol.preTargetingV2", ({workflow, usage}) => allowManualTargets(workflow?.activity, usage));
+Hooks.on("dnd5e.preUseActivity", activity => checkNative(activity?.item));
+Hooks.on("dnd5e.preUseActivity", allowManualTargets);
+Hooks.on("dnd5e.activityConsumption", allowManualTargets);
 Hooks.on("dnd5e.preUseActivity", checkShadowBladeQuantity);

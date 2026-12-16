@@ -29,11 +29,11 @@ export class CalendarController {
     return owner?.active && owner.isGM ? owner.id : game.users.activeGM?.id;
   }
   get leader() { return game.user.isGM && this.coordinatorId === game.user.id; }
-  get writable() { return Boolean(this.context.remoteWrites && this.data?.permissions?.canEdit); }
+  get writable() { return Boolean(this.context.authenticated && this.context.remoteWrites && this.data?.permissions?.canEdit); }
   get isGM() { return Boolean(game.user.isGM); }
   get widgetVisible() { return Boolean(game.settings.get(MODULE_ID, "showClock")); }
   get readingVisible() { return Boolean(this.isOpen?.() || (!this.linked && this.widgetVisible)); }
-  get canNote() { return Boolean(this.context.remoteWrites && this.data?.permissions?.canCreateNote); }
+  get canNote() { return Boolean(this.context.authenticated && this.context.remoteWrites && this.data?.permissions?.canCreateNote); }
   get canControlClock() {
     return Boolean(this.isGM && this.linked && this.context.localPullWrites && this.context.remoteWrites
       && !this.accessDenied && (this.data ? this.writable : true)
@@ -43,11 +43,17 @@ export class CalendarController {
   assertContext(origin) {
     if (origin !== this.captureContext()) throw new Error("La campagna o l'account wiki sono cambiati. Il testo è ancora qui: riapri il calendario corretto prima di salvare.");
   }
+  // Show the saved world clock even while the player's Wiki Sync client is
+  // unavailable. A missing campaign ID must never enable writes or syncing.
+  get hasWorldClock() {
+    const binding = this.binding;
+    return this.linked || (!this.isGM && !this.context.campaignId && binding.enabled && binding.definition && Number.isFinite(binding.offset));
+  }
   get clock() {
-    if (this.linked) return secondsClock(this.binding.definition, Math.floor(game.time.worldTime + this.binding.offset));
+    if (this.hasWorldClock) return secondsClock(this.binding.definition, Math.floor(game.time.worldTime + this.binding.offset));
     return this.data?.calendar.clock;
   }
-  get definition() { return this.linked ? this.binding.definition : this.data?.calendar.definition; }
+  get definition() { return this.hasWorldClock ? this.binding.definition : this.data?.calendar.definition; }
   emit(clockOnly = false) { Hooks.callAll(`${MODULE_ID}.${clockOnly ? "tick" : "change"}`, this); }
   serial(action, { quiet = false } = {}) {
     const run = this.queue.then(async () => { if (!quiet) { this.busy = true; this.emit(); } try { return await action(); } finally { if (!quiet) { this.busy = false; this.emit(); } } });
@@ -57,6 +63,10 @@ export class CalendarController {
   consume(payload) {
     validateDefinition(payload.calendar.definition);
     clockSeconds(payload.calendar.definition, payload.calendar.clock);
+    if (!this.context.authenticated) {
+      const events = (payload.calendar.events ?? []).filter(e => e.visibility === "public").map(e => ({...e, canEdit:false}));
+      payload = {...payload, permissions:{canCreateNote:false, canEdit:false}, calendar:{...payload.calendar, events}};
+    }
     this.data = payload; this.error = ""; this.accessDenied = false;
     // Count from request start so network latency cannot skip the next interval.
     this.lastReadAt = this.responseStartedAt ?? this.now();
@@ -82,7 +92,7 @@ export class CalendarController {
   }
   async saveBinding(value) { await game.settings.set(MODULE_ID, "binding", value); this.applyBinding(); }
   async syncWorldTime() {
-    if (this.linked && game.socket.connected) await game.time.sync();
+    if (this.hasWorldClock && game.socket.connected) await game.time.sync();
   }
   async onReconnect() {
     // Short reconnects in v14 keep the local collection, even if a setting update was missed.
@@ -198,6 +208,7 @@ export class CalendarController {
     }, Math.max(0, this.lastReadAt + 5000 - this.now(), this.retryAfter - this.now()));
   }
   refresh({ flushClock = true, background = false } = {}) {
+    if (!this.isGM && this.hasWorldClock && (!this.client || !this.context.campaignId)) return Promise.resolve();
     if (background && this.now() < this.retryAfter) return Promise.resolve();
     if (this.refreshing) return this.refreshing.then(() => {
       if (flushClock && !this.error && !this.conflict && this.leader && this.localTimeChanged) return this.refresh();

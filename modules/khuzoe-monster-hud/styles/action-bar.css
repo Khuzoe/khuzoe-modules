@@ -1,0 +1,531 @@
+/* Dress the original Foundry hotbar only while a token owns the dock.
+   Both content rows share the same center, independent of the side controls. */
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) {
+  --khmh-max: calc(100vw / var(--ui-scale, 1) - 700px);
+  --khmh-line: var(--khuzoe-hud-line, rgb(236 205 151 / 20%));
+  --khmh-text: var(--khuzoe-hud-text, #fff7ec);
+  --khmh-muted: var(--khuzoe-hud-muted, #dfd9d4);
+  --khmh-gold: var(--khuzoe-hud-gold, #d3a665);
+  --khmh-gold-bright: var(--khuzoe-hud-highlight, #f9d99b);
+  --khmh-gap: clamp(4px, calc(6px * var(--khmh-scale)), 8px);
+  --khmh-label: clamp(9px, calc(10px * var(--khmh-scale)), 12px);
+  --khmh-caption: calc(var(--khmh-label) * 2.2);
+  --khmh-shadow: var(--khuzoe-hud-shadow, 0 1px 2px #09070b, 0 0 5px #09070be0, 0 0 2px #09070b91);
+  position: relative;
+  isolation: isolate;
+  left: var(--khmh-shift, 0px);
+  transform: none;
+  transition: none;
+  opacity: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 0;
+  container: khmh / inline-size;
+  width: min(calc(612px * var(--khmh-scale)), max(304px, var(--khmh-max)));
+  max-width: calc(100vw / var(--ui-scale, 1) - 128px);
+  height: auto;
+  padding: 7px 10px 3px;
+  pointer-events: auto;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  text-shadow: var(--khmh-shadow);
+  font-size: clamp(11px, calc(12.5px * var(--khmh-scale)), 15px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+/* Fade the backdrop into the scene. The artwork and text stay opaque. */
+#hotbar:has(> #khuzoe-monster-hud:not([hidden]))::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -14px -45px -14px;
+  pointer-events: none;
+  background: linear-gradient(to top, transparent, #0b0a108a 22px, #0b0a1086 63px, #0b0a1036 117px, #0b0a1055);
+  backdrop-filter: blur(2px);
+  mask-image: linear-gradient(90deg, transparent, black 68px, black calc(100% - 68px), transparent),
+    linear-gradient(transparent, black 56px, black calc(100% - 24px), transparent);
+  mask-composite: intersect;
+}
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) button {text-shadow: var(--khmh-shadow)}
+#hotbar:has(> #khuzoe-monster-hud:not([hidden], [data-view="macros"])) > :not(#hotbar-controls-left, #khuzoe-monster-hud) {
+  display: none;
+}
+
+/* Foundry keeps all its own listeners and slot metadata, including drag/drop. */
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) > .hotbar-controls {
+  position: absolute;
+  bottom: 0;
+  width: max-content;
+  height: 66px;
+  padding: 4px 3px;
+  gap: 2px;
+  align-content: center;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--khmh-muted);
+  pointer-events: auto;
+}
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) > #hotbar-controls-left {right: calc(100% + 6px)}
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) > #hotbar-controls-right {left: calc(100% + 6px)}
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) .hotbar-controls button {
+  --button-text-color: var(--khmh-muted);
+  --button-hover-text-color: var(--khmh-gold-bright);
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--khmh-muted);
+  font-size: 13px;
+}
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) .hotbar-controls button:hover {color: var(--khmh-gold-bright)}
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) #hotbar-page-controls .hotbar-page-number {color: var(--khmh-gold-bright); line-height: 20px}
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) #hotbar-page-controls .hotbar-page-control {height: 19px; font-size: 10px}
+#hotbar > #khuzoe-monster-hud {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+  overflow: visible;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: inherit;
+  color: var(--khmh-text);
+}
+#hotbar > #khuzoe-monster-hud button {
+  --button-text-color: var(--khmh-text);
+  --button-hover-text-color: var(--khmh-gold-bright);
+  --button-size: 24px;
+  font-family: var(--khuzoe-hud-font,var(--font-body,sans-serif));
+  line-height: 1.15;
+  min-width: 0;
+  margin: 0;
+  cursor: pointer;
+}
+#hotbar:has(> #khuzoe-monster-hud:not([hidden])) button:focus-visible {outline: 2px solid var(--khmh-gold-bright); outline-offset: -2px}
+#hotbar > #khuzoe-monster-hud button:disabled {opacity: .5; cursor: default; pointer-events: auto}
+#hotbar > #khuzoe-monster-hud button i {margin: 0}
+#khuzoe-monster-hud .khmh-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(36vh, 300px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #b09b785c transparent;
+}
+#khuzoe-monster-hud .khmh-panel > * {flex: none; min-width: 0}
+
+#khuzoe-monster-hud .khmh-stage {
+  display:grid;grid-template-columns:23px minmax(0,1fr);align-items:center;gap:7px;
+}
+#khuzoe-monster-hud .khmh-timing {display:grid;align-content:center;gap:1px}
+#hotbar > #khuzoe-monster-hud .khmh-timing button {
+  width:23px;height:clamp(19px,3.55cqi,24px);min-height:0;display:grid;place-items:center;
+  border-radius:6px;font-size:12px;padding:0;color:var(--khmh-muted);background:transparent;
+}
+#hotbar > #khuzoe-monster-hud .khmh-timing button:hover {color:var(--khmh-gold-bright);background:#fff1}
+#hotbar > #khuzoe-monster-hud .khmh-timing button[aria-pressed=true] {
+  color:var(--khmh-gold-bright);background:#edbf6f26;box-shadow:inset 2px 0 var(--khmh-gold);
+}
+
+
+/* Share the space used by the native page controls on the Macros tab.
+   Even a pending legendary save must leave the hotbar bounds unchanged. */
+#hotbar > #khuzoe-monster-hud .khmh-counters {
+  position: absolute;
+  left: calc(100% + 12px);
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  /* Stack the label over its value when space beside the sidebar is tight. */
+  width: clamp(24px, calc((100vw / var(--ui-scale, 1) - 100cqi) / 2 - var(--sidebar-width, 300px) - 15px), 49px);
+  pointer-events: auto;
+}
+#hotbar > #khuzoe-monster-hud .khmh-counters button {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: center;
+  justify-content: center;
+  gap: 0 4px;
+  width: 100%;
+  padding: 0;
+  height: 26px;
+  min-height: 0;
+  font-size: clamp(11px, .94em, 12px);
+  font-weight: 600;
+  color: var(--khmh-text);
+  background: none;
+  border: 0;
+  box-shadow: none;
+  white-space: nowrap;
+}
+#hotbar > #khuzoe-monster-hud .khmh-counters span {font-size: .88em; color: var(--khmh-gold-bright)}
+#hotbar > #khuzoe-monster-hud .khmh-counters [data-resource="legact"] span {color: #9cddfb}
+#hotbar > #khuzoe-monster-hud .khmh-counters [data-action="resistSave"] {order: -1; color: var(--khmh-gold-bright); font-size: 14px}
+#hotbar > #khuzoe-monster-hud .khmh-counters button:hover {color: white; text-shadow: var(--khmh-shadow), 0 0 8px #f4bf61ab}
+
+/* Identity, navigation and tools. Keep the four tabs centered as tools change. */
+#khuzoe-monster-hud .khmh-dock {
+  display: grid;
+  position: relative;
+  grid-template-columns: minmax(0,1fr) max-content minmax(0,1fr);
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+  padding-top: 4px;
+}
+#khuzoe-monster-hud .khmh-dock::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: var(--khuzoe-hud-divider, linear-gradient(90deg, transparent, var(--khmh-line) 8%, #d5b17b57 50%, var(--khmh-line) 92%, transparent));
+}
+#khuzoe-monster-hud .khmh-dock button {
+  height: max(25px, 2.15em);
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--khmh-muted);
+  font-size: 1em;
+  padding: 0 6px;
+  transition: color .14s ease;
+}
+#khuzoe-monster-hud .khmh-dock button:hover {color: var(--khmh-gold-bright)}
+#khuzoe-monster-hud .khmh-dock .khmh-portrait {
+  width: 1.8em;
+  height: 1.8em;
+  border: 1px solid var(--khuzoe-hud-rim, #e4c3899c);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #18141a;
+}
+#khuzoe-monster-hud .khmh-dock .khmh-who {
+  justify-content: flex-start;
+  padding-inline: 1px;
+  text-align: left;
+  height: auto;
+  min-height: max(25px, 2.15em);
+}
+#khuzoe-monster-hud .khmh-who strong {
+  min-width: 0;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  font-size: .92em;
+  line-height: 1.08;
+  font-weight: 500;
+  color: #f1d4a4;
+}
+#khuzoe-monster-hud .khmh-tabs {display: flex; gap: 1px}
+#khuzoe-monster-hud .khmh-tabs button {
+  position: relative;
+  padding-inline: .62em;
+  font-size: .88em;
+  font-weight: 500;
+  letter-spacing: .045em;
+  text-transform: uppercase;
+}
+#khuzoe-monster-hud .khmh-tabs button i {display: none}
+#khuzoe-monster-hud .khmh-tabs [aria-pressed="true"] {color: var(--khmh-gold-bright); text-shadow: var(--khmh-shadow), 0 0 9px #f4bf615c}
+#khuzoe-monster-hud .khmh-tabs [aria-pressed="true"]::before,
+#khuzoe-monster-hud .khmh-tabs [aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+#khuzoe-monster-hud .khmh-tabs [aria-pressed="true"]::before {
+  inset: -5px 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg,transparent, var(--khmh-gold),transparent);
+}
+#khuzoe-monster-hud .khmh-tabs [aria-pressed="true"]::after {
+  width: 5px;
+  height: 5px;
+  left: calc(50% - 2.5px);
+  top: -7px;
+  transform: rotate(45deg);
+  background: var(--khmh-gold-bright);
+  box-shadow: var(--khuzoe-hud-glow, 0 0 7px #f6be5fad);
+}
+#khuzoe-monster-hud .khmh-header-actions {
+  --khmh-tool: max(22px, calc(24px * var(--khmh-scale)));
+  gap: 1px;
+  justify-content: flex-end;
+  margin: 0;
+}
+#khuzoe-monster-hud .khmh-dock .icon {flex: none; padding: 0; width: var(--khmh-tool); height: var(--khmh-tool); font-size: .93em}
+#khuzoe-monster-hud .khmh-dock .icon[data-action="more"] {color: var(--khmh-gold-bright); font-size: 1.1em}
+
+/* Native macros, actions and inventory use the same picture and caption rows. */
+#khuzoe-monster-hud .khmh-grid,
+#hotbar:has(> #khuzoe-monster-hud[data-view="macros"]:not([hidden])) > #action-bar {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0,1fr));
+  gap: var(--khmh-gap);
+  width: 100%;
+  height: auto;
+  margin: 0;
+  padding: 0;
+}
+#khuzoe-monster-hud .khmh-grid .khmh-action,
+#hotbar:has(> #khuzoe-monster-hud[data-view="macros"]:not([hidden])) > #action-bar .slot {
+  display: grid;
+  grid-template: auto var(--khmh-caption) / minmax(0,1fr);
+  place-items: center;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  padding: 0;
+  gap: 3px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  font-size: 1em;
+  color: var(--khmh-text);
+}
+#khuzoe-monster-hud .khmh-grid:not(.khmh-list) .khmh-action > :is(img,i),
+#hotbar:has(> #khuzoe-monster-hud[data-view="macros"]:not([hidden])) > #action-bar .slot-icon {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  border: 0;
+  border-radius: 6px;
+  object-fit: cover;
+  pointer-events: none;
+}
+#khuzoe-monster-hud .khmh-grid:not(.khmh-list) .khmh-action-label,
+#hotbar:has(> #khuzoe-monster-hud[data-view="macros"]:not([hidden])) > #action-bar .slot.full::after {
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  text-align: center;
+  font-family: var(--khuzoe-hud-font,var(--font-body,sans-serif));
+  font-size: var(--khmh-label);
+  letter-spacing: -.015em;
+  font-weight: 400;
+  line-height: 1.08;
+  color: #f7f1e7;
+  pointer-events: none;
+}
+#khuzoe-monster-hud .khmh-number, #khuzoe-monster-hud .khmh-qty,
+#khuzoe-monster-hud .khmh-panel .khmh-badge,
+#hotbar:has(> #khuzoe-monster-hud[data-view="macros"]:not([hidden])) #action-bar .slot .key {
+  position: absolute;
+  z-index: 1;
+  inset: 2px auto auto 3px;
+  padding: 0;
+  min-width: 0;
+  width: auto;
+  border: 0;
+  font-size: var(--khmh-label);
+  font-weight: 600;
+  line-height: 1;
+  color: #fffaf0;
+  background: none;
+  box-shadow: none;
+  text-shadow: 0 1px 3px #000, 0 0 3px #000, 0 0 2px #000;
+  pointer-events: none;
+}
+#khuzoe-monster-hud .khmh-grid .khmh-action.is-legendary .khmh-action-label {color: #9cddfb}
+#khuzoe-monster-hud .khmh-qty, #khuzoe-monster-hud .khmh-grid .khmh-badge-uses {
+  inset: auto 3px calc(var(--khmh-caption) + 6px) auto;
+  color: var(--khmh-gold-bright);
+}
+#khuzoe-monster-hud .khmh-panel .khmh-badge-cost {inset: auto auto calc(var(--khmh-caption) + 6px) 3px; color: #a9e2fc}
+#khuzoe-monster-hud .khmh-command {--tone: #91caff}
+#khuzoe-monster-hud .khmh-command:is([data-command="dodge"],[data-command="help"]) {--tone: #88debe}
+#khuzoe-monster-hud .khmh-command:is([data-command="search"],[data-command="ready"],[data-command="book"]) {--tone: #efca81}
+#khuzoe-monster-hud .khmh-command:is([data-command="hide"],[data-command="skills"]) {--tone: #ceb0f9}
+#khuzoe-monster-hud .khmh-command:is([data-command="initiative"],[data-command="interact"]) {--tone: #ff9d92}
+/* Keep short action lists together without stretching the icons. */
+#khuzoe-monster-hud .khmh-grid.khmh-quick {
+  --khmh-columns: 10;
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+#khuzoe-monster-hud .khmh-quick .khmh-action {
+  flex: 0 0 calc((100% + var(--khmh-gap)) / var(--khmh-columns) - var(--khmh-gap));
+}
+#khuzoe-monster-hud .khmh-grid .khmh-command i {
+  display: grid;
+  place-items: center;
+  color: var(--tone);
+  font-size: 5.1cqi;
+  text-shadow: var(--khmh-shadow), 0 0 12px color-mix(in srgb, var(--tone) 24%, transparent);
+}
+#khuzoe-monster-hud .khmh-command .khmh-number {inset: 0 auto auto 1px; color: #aaa4a1}
+@container khmh (min-width: 550px) {
+  #khuzoe-monster-hud[data-view="standard"] .khmh-grid {--khmh-caption: calc(var(--khmh-label) * 1.24)}
+  #khuzoe-monster-hud[data-view="standard"] .khmh-grid .khmh-action-label {display: block; white-space: nowrap; text-overflow: ellipsis}
+}
+#khuzoe-monster-hud .khmh-panel .khmh-action:is(:hover, [aria-pressed="true"]):enabled,
+#hotbar:has(> #khuzoe-monster-hud[data-view="macros"]:not([hidden])) > #action-bar .slot:hover {
+  filter: brightness(1.16);
+  border-color: var(--khmh-gold);
+}
+#khuzoe-monster-hud .khmh-panel .khmh-action[aria-pressed="true"] > :is(img,i) {
+  outline: 1px solid var(--khmh-gold-bright);
+  outline-offset: -1px;
+}
+#khuzoe-monster-hud .khmh-panel .khmh-action:is(:hover,[aria-pressed="true"]) .khmh-action-label {color: var(--khmh-gold-bright)}
+#hotbar:has(> #khuzoe-monster-hud[data-view="macros"]:not([hidden])) > #action-bar {
+  & .slot.full::after {content: attr(aria-label)}
+  & .slot.open::before {
+    content: "+";
+    display: grid;
+    place-items: center;
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 6px;
+    border: 1px dashed #e2c99a38;
+    font: 300 1.4em var(--khuzoe-hud-font,var(--font-body,sans-serif));
+    color: #edd4aa78;
+    pointer-events: none;
+  }
+  & .slot.open .key {color: #afa596; text-shadow: none}
+  & .slot.open:hover::before {color: var(--khmh-gold-bright); border-color: var(--khmh-gold)}
+  & .slot.drop-target {outline: 2px solid var(--khmh-gold-bright); outline-offset: -2px; background: #e4ad551f}
+}
+
+/* Expanded panels stay within the same footprint and scroll independently. */
+#khuzoe-monster-hud .khmh-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+  padding-inline: 2px;
+  color: var(--khmh-muted);
+}
+#khuzoe-monster-hud:is([data-menu="spells"], [data-menu="more"], [data-menu="skills"], [data-view="inventory"]) .khmh-meta {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: linear-gradient(90deg, #0b0a1066, #0b0a10a6, #0b0a1066);
+  backdrop-filter: blur(6px);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--khmh-line);
+}
+#khuzoe-monster-hud .khmh-meta > strong {color: var(--khmh-gold-bright); font-weight: 500; margin-right: auto; overflow-wrap: anywhere}
+#khuzoe-monster-hud .khmh-slots {font-size: .95em; flex: 0 1 auto; max-width: 62%}
+#khuzoe-monster-hud .khmh-panel .khmh-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--khmh-line);
+  border-radius: 5px;
+  color: var(--khmh-text);
+  background: #ffffff06;
+  padding: 2px 7px;
+  font-size: 1em;
+  min-height: 23px;
+  height: auto;
+}
+#khuzoe-monster-hud .khmh-panel .khmh-use {border-color: #dfb87673; color: var(--khmh-gold-bright); background: #d6b76b16}
+#khuzoe-monster-hud .khmh-panel .khmh-chip:hover {border-color: var(--khmh-gold)}
+#khuzoe-monster-hud .khmh-empty {text-align: center; margin: 6px; color: var(--khmh-muted)}
+#khuzoe-monster-hud .khmh-level {color: var(--khmh-gold); font-size: .93em; margin: 2px 0 0 2px}
+#khuzoe-monster-hud .khmh-grid.khmh-list {grid-template-columns: repeat(3,minmax(0,1fr)); gap: 3px}
+#khuzoe-monster-hud .khmh-granted {display: flex; flex-wrap: wrap; gap: 4px; min-width: 0}
+#khuzoe-monster-hud .khmh-list .khmh-action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  aspect-ratio: auto;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  gap: 5px;
+  padding: 2px 5px 2px 2px;
+  background: #ffffff07;
+  border: 1px solid #ffffff0f;
+  font-size: 1em;
+}
+#khuzoe-monster-hud .khmh-granted .khmh-action {border-color: #e8c6806b; background: #e8c68012}
+#khuzoe-monster-hud .khmh-list .khmh-action img {width: 1.94em; height: 1.94em; flex: none}
+#khuzoe-monster-hud .khmh-list .khmh-action-label {font-size: 1em; padding: 0; text-align: left; flex: 1}
+#khuzoe-monster-hud .khmh-list .khmh-action .khmh-badge {position: static}
+
+/* Ability and skill rolls */
+#khuzoe-monster-hud .khmh-checks {
+  display: grid;
+  grid-template-columns: 7em repeat(6,minmax(0,1fr));
+  align-items: center;
+  gap: 3px;
+  margin-bottom: 2px;
+}
+#khuzoe-monster-hud .khmh-checks > span {color: var(--khmh-muted); font-size: .86em; text-align: center; letter-spacing: .04em}
+#khuzoe-monster-hud .khmh-checks .khmh-rowname {display: flex; align-items:center; gap: 6px; font-size: 1em; letter-spacing: 0}
+#khuzoe-monster-hud .khmh-rowname i {color: var(--khmh-gold)}
+#khuzoe-monster-hud .khmh-rowname:last-of-type i {color: #9cceff}
+#khuzoe-monster-hud .khmh-checks .khmh-mod, #khuzoe-monster-hud .khmh-skills button {
+  background: #d6b76b12;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--khmh-gold-bright);
+  font-size: 1em;
+  height: max(23px, 2em);
+  padding: 0 3px;
+}
+#khuzoe-monster-hud .khmh-checks .khmh-mod[data-action="save"] {background: #72acff14; color: #b6d6ff}
+#khuzoe-monster-hud .khmh-skills {display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 3px}
+#khuzoe-monster-hud .khmh-skills button {display:flex; justify-content:space-between; padding-inline: 7px; color: var(--khmh-text); background: #ffffff08}
+#khuzoe-monster-hud .khmh-skills button span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#khuzoe-monster-hud .khmh-skills button b {color: var(--khmh-gold-bright)}
+#khuzoe-monster-hud .khmh-checks .khmh-mod:hover, #khuzoe-monster-hud .khmh-skills button:hover {border-color: var(--khmh-gold)}
+
+@container khmh (max-width: 630px) {
+  #khuzoe-monster-hud .khmh-tabs {font-size: min(1em, 12.5px)}
+  #khuzoe-monster-hud .khmh-header-actions {--khmh-tool: clamp(22px, calc(24px * var(--khmh-scale)), 25px)}
+}
+@container khmh (max-width: 550px) {
+  #khuzoe-monster-hud .khmh-tabs {font-size: min(1em,12px)}
+  #khuzoe-monster-hud .khmh-tabs button {padding-inline: .5em; letter-spacing: .025em}
+  #khuzoe-monster-hud .khmh-header-actions {--khmh-tool: 21px}
+  #khuzoe-monster-hud .khmh-dock .khmh-who {gap: 4px; font-size: min(1em, 11.5px)}
+}
+@container khmh (max-width: 470px) {
+  #khuzoe-monster-hud .khmh-grid.khmh-quick {--khmh-gap: 3px}
+  #khuzoe-monster-hud .khmh-dock {gap: 2px; grid-template-columns: minmax(0,1fr) min(37%,165px) minmax(0,1fr)}
+  #khuzoe-monster-hud .khmh-tabs button {flex: 1; padding-inline: 3px}
+  #khuzoe-monster-hud .khmh-tabs button span {display:none}
+  #khuzoe-monster-hud .khmh-tabs button i {display:inline-block; font-size: 1.04em}
+  #khuzoe-monster-hud .khmh-grid,
+  #hotbar:has(> #khuzoe-monster-hud[data-view="macros"]:not([hidden])) > #action-bar {gap: 3px}
+  #khuzoe-monster-hud .khmh-grid.khmh-list, #khuzoe-monster-hud .khmh-skills {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #khuzoe-monster-hud .khmh-checks {grid-template-columns: 5.5em repeat(6,minmax(0,1fr)); gap: 2px}
+  #khuzoe-monster-hud .khmh-rowname i {display:none}
+}
+@container khmh (max-width: 380px) {
+  #khuzoe-monster-hud .khmh-grid.khmh-quick {--khmh-columns: 5}
+  #khuzoe-monster-hud .khmh-dock .khmh-who {font-size: 10px}
+  #khuzoe-monster-hud .khmh-dock .khmh-portrait {display:none}
+  #khuzoe-monster-hud .khmh-grid:not(.khmh-list),
+  #hotbar:has(> #khuzoe-monster-hud[data-view="macros"]:not([hidden])) > #action-bar {grid-template-columns: repeat(5,minmax(0,1fr))}
+  #khuzoe-monster-hud .khmh-grid .khmh-command i {font-size: 9cqi}
+}

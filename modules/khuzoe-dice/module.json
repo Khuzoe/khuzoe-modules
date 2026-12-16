@@ -1,0 +1,23 @@
+{
+  "id": "khuzoe-dice",
+  "title": "Khuzoe Dice",
+  "description": "Barra dei dadi, formule rapide e dadi 3D personalizzabili. Compatibile con la chat di Foundry e le carte di Khuzoe HUD.",
+  "version": "0.1.6",
+  "authors": [
+    {
+      "name": "Khuzoe"
+    }
+  ],
+  "compatibility": {
+    "minimum": "14",
+    "verified": "14.367",
+    "maximum": "14"
+  },
+  "esmodules": [
+    "main.mjs"
+  ],
+  "styles": [
+    "dice.css"
+  ],
+  "persistentStorage": true
+}

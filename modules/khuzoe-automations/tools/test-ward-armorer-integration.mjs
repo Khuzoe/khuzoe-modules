@@ -67,7 +67,7 @@ for (const type of ["feat", "weapon"]) {
   assert.equal(item.system.source.rules, "2014");
   assert.equal(item.system.uses.spent, 2);
   const canceled = itemFixture({type: "feat", name: "Defensive Field", system: {identifier: "", source: {rules: "2024"}}, flags: {}});
-  await assert.rejects(applyArmorerAlias(canceled, automation, async () => {}), /CAT/);
+  await assert.rejects(applyArmorerAlias(canceled, automation, async () => {}), /Automazione non applicata/);
   assert.equal(canceled.system.identifier, ""); assert.equal(canceled.system.source.rules, "2024"); tests += 2;
 }
 // Use CAT's real critical-damage helper boundary, not a separate custom roll.

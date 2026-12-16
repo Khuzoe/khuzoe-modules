@@ -1,3 +1,6 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 
@@ -64,7 +67,7 @@ async function setConcentrationDependency(region, effect) {
   if (!region || !effect?.uuid) return false;
   if (region.flags?.dnd5e?.dependentOn === effect.uuid) return true;
 
-  if (globalThis.cat?.utils?.documentUtils?.update || typeof region.update === "function") {
+  if (toolkit()?.utils?.documentUtils?.update || typeof region.update === "function") {
     await updateDocumentSafely(region, {"flags.dnd5e.dependentOn": effect.uuid});
     return true;
   }
@@ -93,14 +96,14 @@ export async function linkCreateBonfireConcentration({workflow, activity, actor,
   const effect = concentrationEffect(actor, item);
   if (!effect) {
     if (globalThis.game?.user?.isGM || actor.isOwner) {
-      globalThis.ui?.notifications?.warn?.(
+      khuzoeLog.warn(
         `${item.name}: il falò è stato creato, ma non è stato trovato l'effetto di concentrazione da collegare.`
       );
     }
     return false;
   }
 
-  const addConcentrationDependent = globalThis.MidiQOL?.addConcentrationDependent;
+  const addConcentrationDependent = combatService()?.addConcentrationDependent;
   if (typeof addConcentrationDependent === "function") {
     await addConcentrationDependent(actor, region, item);
     return true;

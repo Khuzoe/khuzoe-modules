@@ -1,3 +1,4 @@
+import {toolkit} from "./runtime/provider.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {continueModifiers} from "./activity-compat.mjs";
@@ -39,7 +40,7 @@ function escapeHtml(value) {
 }
 
 function ownerUserId(document) {
-  return globalThis.cat?.utils?.queryUtils?.firstOwner?.(document, true)
+  return toolkit()?.utils?.queryUtils?.firstOwner?.(document, true)
     ?? globalThis.game?.user?.id;
 }
 
@@ -62,7 +63,7 @@ export function qualifiesKeeperAttack(workflow) {
 }
 
 function sizeIndex(actor) {
-  const fromCat = globalThis.cat?.utils?.actorUtils?.getSize?.(actor);
+  const fromCat = toolkit()?.utils?.actorUtils?.getSize?.(actor);
   if (Number.isFinite(fromCat)) return Number(fromCat);
   return {tiny: 0, sm: 1, med: 2, lg: 3, huge: 4, grg: 5}[actor?.system?.traits?.size];
 }
@@ -142,7 +143,7 @@ export async function configureKeeperPowerAttack({workflow, document} = {}) {
   if (workflow[WORKFLOW_STATE]?.powerAttack) return true;
 
   const [target] = targetDocuments(workflow);
-  const confirmed = await globalThis.cat.utils.dialogUtils.confirm(
+  const confirmed = await toolkit().utils.dialogUtils.confirm(
     document.name,
     `<p>Usare l'attacco poderoso contro <strong>${escapeHtml(target.name)}</strong>?</p>`
       + "<p>Il tiro per colpire riceve <strong>−5</strong>; se colpisce, l'attacco infligge <strong>+10 danni</strong>.</p>",
@@ -162,7 +163,7 @@ export async function configureKeeperPowerAttack({workflow, document} = {}) {
 export async function applyKeeperAttackPenalty({workflow} = {}) {
   const state = workflow?.[WORKFLOW_STATE];
   if (!state?.powerAttack || state.attackPenaltyApplied) return false;
-  await globalThis.cat.utils.workflowUtils.bonusAttack(
+  await toolkit().utils.workflowUtils.bonusAttack(
     workflow,
     "-5[Keeper of Giant's Strength]"
   );
@@ -188,7 +189,7 @@ function combatContext(token) {
     tokenId: document?.id ?? "actor",
     combat,
     data: document
-      ? globalThis.cat.utils.tokenUtils.getCombatData(document)
+      ? toolkit().utils.tokenUtils.getCombatData(document)
       : {inCombat: false}
   };
 }
@@ -209,7 +210,7 @@ async function addPowerAttackDamage(workflow) {
   );
   if (!chosenTarget || !hits.some(target => sameToken(target, chosenTarget))) return false;
 
-  await globalThis.cat.utils.workflowUtils.bonusDamage(workflow, "10", {
+  await toolkit().utils.workflowUtils.bonusDamage(workflow, "10", {
     damageType: workflow.defaultDamageType,
     ignoreCrit: true
   });
@@ -231,15 +232,15 @@ async function addCriticalSizeDamage(workflow, document, token) {
   const context = combatContext(token ?? workflow.token);
   if (!isSourceTurn(context, actor)) return false;
   const stamps = document.flags?.[MODULE_ID]?.keeperGiantsStrength?.criticalStamps ?? [];
-  if (globalThis.cat.utils.combatUtils.isStampedThisTurn(stamps, context.tokenId, context.data)) return false;
+  if (toolkit().utils.combatUtils.isStampedThisTurn(stamps, context.tokenId, context.data)) return false;
 
-  await globalThis.cat.utils.workflowUtils.bonusDamage(workflow, String(amount), {
+  await toolkit().utils.workflowUtils.bonusDamage(workflow, String(amount), {
     damageType: workflow.defaultDamageType,
     ignoreCrit: true
   });
 
   if (context.data.inCombat) {
-    const updated = globalThis.cat.utils.combatUtils.addTurnStamp(stamps, context.tokenId, context.data);
+    const updated = toolkit().utils.combatUtils.addTurnStamp(stamps, context.tokenId, context.data);
     await updateDocumentSafely(document, {[CRITICAL_STAMPS_FLAG]: updated});
   }
   return true;

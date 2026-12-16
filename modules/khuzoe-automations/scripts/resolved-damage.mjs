@@ -1,9 +1,10 @@
+import {toolkit} from "./runtime/provider.mjs";
 import {runSyntheticActivityData} from "./activity-compat.mjs";
 
 /** Apply an already resolved share through Midi so target reactions still run. */
 export async function applyResolvedDamage(actor, amount, {sourceItem, token, origin, damageType = "force"} = {}) {
   if (!(amount > 0)) return true;
-  token ??= cat.utils.actorUtils.getFirstToken(actor);
+  token ??= toolkit().utils.actorUtils.getFirstToken(actor);
   token = token?.document ?? token;
   if (!token) throw new Error("Il destinatario del danno deve avere un token nella scena.");
   const activity = {
@@ -17,7 +18,7 @@ export async function applyResolvedDamage(actor, amount, {sourceItem, token, ori
       custom: {enabled: true, formula: String(amount)}, scaling: {mode: "", number: null}}]},
     midiProperties: {automationOnly: true, confirmTargets: "never", ignoreTraits: ["idi", "idr", "idv", "ida", "idm"]}
   };
-  const item = cat.utils.itemUtils.syntheticItem({name: activity.name, type: "feat", img: sourceItem?.img,
+  const item = toolkit().utils.itemUtils.syntheticItem({name: activity.name, type: "feat", img: sourceItem?.img,
     system: {identifier: "khuzoe-resolved-damage", activities: {[activity._id]: activity}},
     flags: {"khuzoe-automations": {damageOrigin: origin ?? sourceItem?.uuid}}}, sourceItem?.actor ?? actor);
   const result = await runSyntheticActivityData(activity, item, [token], {

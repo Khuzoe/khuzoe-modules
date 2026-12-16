@@ -1,7 +1,8 @@
+import {toolkit} from "./runtime/provider.mjs";
 import {runSyntheticActivityData} from "./activity-compat.mjs";
 
 /** An independent healing workflow avoids re-running the source attack's macros. */
-export async function healActor(actor, formula, {sourceItem, token, name = sourceItem?.name ?? "Guarigione", maximizeFormula} = {}) {
+export async function healActor(actor, formula, {sourceItem, token, name = sourceItem?.name ?? "Guarigione", fast = false, maximizeFormula} = {}) {
   if (!actor) return 0;
   const before = Number(actor.system?.attributes?.hp?.value ?? 0);
   const maxFlag = actor.flags?.["midi-qol"]?.grants?.max?.damage?.heal;
@@ -9,9 +10,9 @@ export async function healActor(actor, formula, {sourceItem, token, name = sourc
   if (maximizeFormula && (maxFlag === true || maxFlag === 1 || maxFlag === "1" || beacon)) {
     formula = Number((await new Roll(maximizeFormula).evaluate({maximize: true})).total);
   }
-  token ??= cat.utils.actorUtils.getFirstToken(actor);
+  token ??= toolkit().utils.actorUtils.getFirstToken(actor);
   token = token?.document ?? token;
-  const create = cat.utils.itemUtils?.syntheticItem;
+  const create = toolkit().utils.itemUtils?.syntheticItem;
   if (!token || !create) {
     // Off-canvas fallback still uses D&D5e's healing immunity and modifiers.
     const roll = await new Roll(String(formula), sourceItem?.actor?.getRollData?.() ?? {}).evaluate();
@@ -31,7 +32,7 @@ export async function healActor(actor, formula, {sourceItem, token, name = sourc
     const item = create({name, type: "feat", img: sourceItem?.img,
       system: {identifier: "khuzoe-healing", activities: {[data._id]: data}},
       flags: {"khuzoe-automations": {healingSource: sourceItem?.uuid}}}, sourceItem?.actor ?? actor);
-    const workflow = await runSyntheticActivityData(data, item, [token]);
+    const workflow = await runSyntheticActivityData(data, item, [token], fast ? {fast:true,dialog:{configure:false}} : {});
     if (!workflow || workflow.aborted) throw new Error(`${name}: guarigione annullata.`);
   }
   return Math.max(0, Number(actor.system.attributes.hp.value) - before);

@@ -1,3 +1,7 @@
+import {listen as onCombat,nativeCombat} from "./runtime/combat-provider.mjs";
+import {toolkit, owner as playerOwner} from "./runtime/provider.mjs";
+import {passive} from "./engine/programs.mjs";
+import {executionId} from "./automation-runtime.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {reserveResources, refundResources, recoverResourceUse} from "./resource-transactions.mjs";
@@ -36,10 +40,15 @@ const owner = item => item?.actor ?? (item?.parent?.documentName === "Actor" ? i
 const active = item => item && !item.disabled && !item.isSuppressed && item.system?.equipped !== false;
 const slug = name => String(name ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const hasAutomation = item => active(item) && item.flags?.cat?.automation?.source === MODULE;
-const feature = (actor, id) => values(actor?.items).find(item => item.type === "feat" && item.system?.identifier === id && hasAutomation(item));
+function feature(actor, id) {
+  const match = item => item.type === "feat" && item.system?.identifier === id && hasAutomation(item);
+  const lookup = () => values(actor?.items).find(match);
+  if (id !== CAMPAIGN_IDS.lucky) return lookup();
+  return passive(id, {items:values(actor?.items).filter(match)}, lookup);
+}
 const effect = (actor, id) => values(actor?.effects).find(entry => active(entry) && !entry.duration?.expired && entry.flags?.cat?.identifier === id);
 const rollState = object => object[STATE] ??= {};
-const userId = actor => cat.utils.queryUtils?.firstOwner?.(actor, true) ?? game.user.id;
+const userId = actor => toolkit().utils.queryUtils?.firstOwner?.(actor, true) ?? game.user.id;
 
 /** Aliases are deliberately name-specific: never claim a generic new-item or Reckless Attack. */
 export function getCampaignAutomation(item) {
@@ -85,7 +94,7 @@ export async function applyCampaignAlias(item, automation, apply) {
   await updateDocumentSafely(item, normalized);
   try {
     const result = await apply();
-    if (item.flags?.cat?.automation?.source !== MODULE || item.flags.cat.automation.version !== automation.version) throw new Error("CAT non ha applicato la sorgente Khuzoe aggiornata.");
+    if (item.flags?.cat?.automation?.source !== MODULE || item.flags.cat.automation.version !== automation.version) throw new Error("Aggiornamento dalla sorgente Khuzoe non applicato.");
     return result;
   } catch (error) {
     await updateDocumentSafely(item, original);
@@ -122,7 +131,7 @@ export async function activateGuard({document: item, workflow}) {
   const actor = owner(item);
   if (!actor || effect(actor, GUARD)) return;
   await withDocumentLock(actor, GUARD, async () => {
-    if (!effect(actor, GUARD)) await cat.utils.effectUtils.createEffects(actor, [effectData(item, GUARD)], {rules: item.system.source.rules});
+    if (!effect(actor, GUARD)) await toolkit().utils.effectUtils.createEffects(actor, [effectData(item, GUARD)], {rules: item.system.source.rules});
   });
 }
 
@@ -131,7 +140,7 @@ export async function guardTurnStart({document: item, combatant} = {}) {
   if (!actor || (combatant?.actor?.uuid && combatant.actor.uuid !== actor.uuid)
     || !ownTurn(actor) || effect(actor, GUARD)
     || actor.flags?.[MODULE]?.firstAttackTurn === turnKey(actor)) return;
-  if (await cat.utils.dialogUtils.confirmUseItem(item, {userId: userId(actor)})) {
+  if (await toolkit().utils.dialogUtils.confirmUseItem(item, {userId: userId(actor)})) {
     await activateGuard({document: item});
   }
 }
@@ -186,7 +195,7 @@ export async function repeatedPremonition({workflow, document: item, sourceToken
   if (!(Number(doc(workflow.token)?.disposition) * Number(doc(target)?.disposition) < 0)) return;
   const cap = Math.max(0, Number(actor.system?.abilities?.wis?.mod ?? 0));
   if (!cap) return;
-  const key = `${workflow.id ?? workflow.uuid}:${workflow.attackRollCount ?? 1}`;
+  const key = `${executionId(workflow)}:${workflow.attackRollCount ?? 1}`;
   await withDocumentLock(actor, PREMONITION, async () => {
     const previous = effect(actor, PREMONITION);
     const hits = previous?.flags?.[MODULE]?.hits ?? [];
@@ -197,7 +206,7 @@ export async function repeatedPremonition({workflow, document: item, sourceToken
     else {
       const data = effectData(item, PREMONITION, changes);
       data.flags[MODULE].stacks = count; data.flags[MODULE].hits = [key];
-      await cat.utils.effectUtils.createEffects(actor, [data], {rules: item.system.source.rules});
+      await toolkit().utils.effectUtils.createEffects(actor, [data], {rules: item.system.source.rules});
     }
   });
 }
@@ -216,7 +225,7 @@ async function chooseReasoning(item, state, {save = false} = {}) {
   const choices = [["Aggiungi 1d6", "bonus"]];
   if (save && feature(actor, CAMPAIGN_IDS.lucky)) choices.push(["1d6 e vantaggio", "advantage"]);
   choices.push(["Non usare", false]);
-  const choice = await cat.utils.dialogUtils.buttonDialog(item.name, "<p>Usare Ragionamento Preciso per questo tiro? La scelta avviene prima di tirare il d20.</p>", choices, {displayAsRows: true, userId: userId(actor)});
+  const choice = await toolkit().utils.dialogUtils.buttonDialog(item.name, "<p>Usare Ragionamento Preciso per questo tiro? La scelta avviene prima di tirare il d20.</p>", choices, {displayAsRows: true, userId: userId(actor)});
   if (!choice) return choiceState;
   choiceState.receipt = await reserveResources(actor, {item});
   choiceState.advantage = Boolean(choiceState.receipt && choice === "advantage");
@@ -260,7 +269,7 @@ export async function reasoningAttackConfig({document: item, workflow}) {
 export async function reasoningAttackBonus({workflow}) {
   const choice = workflow?.[STATE]?.reasoning;
   if (!choice?.receipt || choice.applied || choice.refunded || !workflow.attackRoll) return;
-  await cat.utils.workflowUtils.bonusAttack(workflow, "1d6[Ragionamento Preciso]");
+  await toolkit().utils.workflowUtils.bonusAttack(workflow, "1d6[Ragionamento Preciso]");
   choice.applied = true;
 }
 export async function reasoningAttackPost({document: item, workflow}) {
@@ -283,6 +292,7 @@ export async function reasoningRollWrapper(wrapped, config = {}, ...args) {
   }
 }
 
+import {classEvasion} from "./engine/class-events.mjs";
 export function intelligenceEvasion(workflow, token, abilities) {
   const actor = token?.actor;
   return values(abilities).includes("int") && Boolean(feature(actor, CAMPAIGN_IDS.lucky))
@@ -296,7 +306,12 @@ export async function guardianRegeneration({document: item, combatant, token}) {
   await withDocumentLock(actor, "guardian-regeneration", async () => {
     const hp = actor.system?.attributes?.hp;
     if (!(Number(hp?.value) > 0) || Number(hp.value) >= Number(hp.max) + Number(hp.tempmax ?? 0)) return;
-    await healActor(actor, 10, {sourceItem: item, token: combatant?.token ?? token});
+    // The turn executor is normally the GM. Ask the online guardian owner
+    // directly and re-read the HP after the choice, still inside the lock.
+    const userId = nativeCombat() && playerOwner(actor, false);
+    if (userId && !await toolkit().utils.dialogUtils.confirm(item.name, actor.name+" · Recuperare 10 PF?", {userId})) return;
+    if (userId && !(actor.system.attributes.hp.value > 0 && actor.system.attributes.hp.value < Number(actor.system.attributes.hp.max) + Number(actor.system.attributes.hp.tempmax ?? 0))) return;
+    await healActor(actor, 10, {sourceItem: item, token: combatant?.token ?? token, fast: !!userId});
   });
 }
 
@@ -310,17 +325,17 @@ export function registerCampaignHooks() {
   for (const method of ["rollAbilityCheck", "rollSkill", "rollSavingThrow", "rollToolCheck"]) {
     libWrapper.register(MODULE, `CONFIG.Actor.documentClass.prototype.${method}`, reasoningRollWrapper, "WRAPPER");
   }
-  libWrapper.register(MODULE, "CONFIG.DND5E.activityTypes.attack.documentClass.prototype.rollAttack", async function(wrapped, config = {}, ...args) {
+  if(!nativeCombat())libWrapper.register(MODULE, "CONFIG.DND5E.activityTypes.attack.documentClass.prototype.rollAttack", async function(wrapped, config = {}, ...args) {
     let result;
     try { result = await wrapped(config, ...args); return result; }
     finally { if (!result?.length) await cancelCampaignAttack(config.workflow); }
   }, "WRAPPER");
-  libWrapper.register(MODULE, "MidiQOL.Workflow.prototype.checkSuperSaver", async function(wrapped, token, abilities) {
-    return await wrapped(token, abilities) || intelligenceEvasion(this, token, abilities);
+  if(!nativeCombat())libWrapper.register(MODULE, "MidiQOL.Workflow.prototype.checkSuperSaver", async function(wrapped, token, abilities) {
+    return await wrapped(token, abilities) || intelligenceEvasion(this, token, abilities) || classEvasion(this, token, abilities);
   }, "WRAPPER");
   Hooks.on("dnd5e.postAttackRollConfiguration", enforceGuardRoll);
   for (const type of ["AbilityCheck", "Skill", "SavingThrow", "ToolCheck"]) Hooks.on(`dnd5e.preRoll${type}`, prepareReasoningRoll);
-  Hooks.on("midi-qol.preAbort", cancelCampaignAttack);
+  onCombat("midi-qol.preAbort", cancelCampaignAttack);
 }
 
 export function registerCampaignFeatures(api) {

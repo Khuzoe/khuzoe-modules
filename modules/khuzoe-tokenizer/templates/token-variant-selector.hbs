@@ -4,7 +4,7 @@
     <button type="button" class="ktz-token-variant-choice {{#if active}}is-active{{/if}} {{#if base}}is-base{{/if}}" data-variant-id="{{id}}" title="{{name}}">
       <span class="ktz-token-variant-preview">
         {{#if src}}
-        <img src="{{src}}" alt="{{name}}">
+        {{#if webm}}<video src="{{src}}" muted autoplay loop playsinline aria-label="{{name}}"></video>{{else}}<img src="{{src}}" alt="{{name}}">{{/if}}
         {{else}}
         <i class="fas fa-user"></i>
         {{/if}}

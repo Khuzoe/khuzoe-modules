@@ -1,0 +1,52 @@
+{
+  "id": "khuzoe-animations",
+  "title": "Khuzoe Animations",
+  "description": "Animazioni di combattimento, aree e stati con Sequencer. Anteprima locale e catalogo compatibile con Automated Animations.",
+  "version": "0.1.1",
+  "authors": [
+    {
+      "name": "Delia + Codex"
+    }
+  ],
+  "compatibility": {
+    "minimum": "14",
+    "verified": "14.367"
+  },
+  "relationships": {
+    "systems": [
+      {
+        "id": "dnd5e",
+        "type": "system",
+        "compatibility": {
+          "minimum": "5.3.3"
+        }
+      }
+    ],
+    "requires": [
+      {
+        "id": "sequencer",
+        "type": "module",
+        "compatibility": {
+          "minimum": "4.2.3"
+        }
+      },
+      {
+        "id": "khuzoe-automations",
+        "type": "module"
+      }
+    ],
+    "recommends": [
+      {
+        "id": "JB2A_DnD5e",
+        "type": "module"
+      }
+    ]
+  },
+  "esmodules": [
+    "main.mjs"
+  ],
+  "styles": [
+    "studio.css"
+  ],
+  "socket": true
+}

@@ -15,14 +15,14 @@ function item(id, version, provider = source) {
 assert.equal(status([]).state, "empty");
 assert.equal(status([{system: {identifier: "unsupported"}}]).state, "empty");
 assert.equal(status([item("a")]).state, "missing");
-assert.equal(status([item("a", RELEASE_VERSION, "other")]).state, "missing");
+assert.equal(status([item("a", RELEASE_VERSION, "other")]).state, "preserved", "A competing provider cannot be applied by the wand");
 assert.equal(status([item("a", "0.1.0")]).state, "outdated");
 assert.equal(status([item("a", "")]).state, "outdated");
 assert.equal(status([item("a", RELEASE_VERSION)]).state, "current");
 assert.equal(status([item("a", "99.0.0")]).state, "current", "Do not propose a downgrade");
 const mixed = status([item("a"), item("b", "0.1.0"), item("c", RELEASE_VERSION)]);
 assert.deepEqual([mixed.state, mixed.total, mixed.missing, mixed.outdated, mixed.current], ["missing", 3, 1, 1, 1]);
-assert.match(mixed.label, /1 da applicare.*1 da aggiornare.*1 aggiornate/);
+assert.match(mixed.label, /1 da applicare.*1 da aggiornare.*1 aggiornata/);
 
 // Use the same batch operation called by Medkit and the new sheet shortcut.
 globalThis.Hooks = {once() {}, on() {}};
@@ -74,10 +74,47 @@ update = async () => {}; // CAT returned without updating the item version.
 confirm = async () => true;
 await applyAllKhuzoeAutomations(actor, app, button);
 assert.equal(status(actor.items).state, "outdated");
-assert.match(notices.at(-1).message, /1 non riuscite/, "A stale version is not reported as a successful update");
+assert.match(notices.at(-1).message, /1 non riuscita/, "A stale version is not reported as a successful update");
 
 const previousUpdates = updates.length;
 confirm = async () => { actor.isOwner = false; return true; };
 await applyAllKhuzoeAutomations(actor, app, button);
 assert.equal(updates.length, previousUpdates, "Permissions are rechecked after confirmation");
+
+actor.isOwner = true;
+const legacy = Object.assign(item("custom"), {name: "Sanctuary <custom>", system: {identifier: "sanctuary", source: {rules: "2024"}},
+  flags: {"chris-premades": {info: {identifier: "sanctuary"}}, "midi-qol": {autoTarget: "default"}}});
+const current = item("updated", RELEASE_VERSION);
+const {getSupportedAutomation: lookup} = await import("../scripts/main.mjs");
+const inspect = items => automationStatus({items}, {getSupportedAutomation: lookup, isCurrent});
+const protectedOnly = inspect([legacy, current]);
+assert.equal(protectedOnly.state, "preserved");
+assert.equal(protectedOnly.missing, 0);
+assert.match(protectedOnly.label, /1 aggiornata.*1 protetta/);
+let summary;
+foundry.applications.api.DialogV2.wait = async options => {summary = options; return "close";};
+actor.items = [current, legacy];
+const beforeProtected = confirmations;
+await applyAllKhuzoeAutomations(actor, app, button);
+assert.equal(confirmations, beforeProtected);
+assert.match(summary.content, /Sanctuary &lt;custom&gt;/);
+assert.match(summary.content, /Premades.*Midi-QOL.*2024.*2014/);
+assert.ok(!summary.buttons.some(b => b.action === "review"), "GM controls are hidden for players");
+game.user.isGM = true;
+await applyAllKhuzoeAutomations(actor, app, button);
+assert.deepEqual(summary.buttons.map(b => b.action), ["dismiss"], "Protected imports only need an explanation");
+assert.doesNotMatch(summary.content, /Migrazione schede/);
+assert.equal(updates.length, previousUpdates);
+actor.items = [current];
+await applyAllKhuzoeAutomations(actor, app, button);
+assert.match(notices.at(-1).message, /già aggiornate/);
+actor.items = [current, legacy, item("new")];
+assert.equal(inspect(actor.items).missing, 1);
+confirm = async args => {summary = args; return true;};
+update = async target => {target.flags = structuredClone(current.flags);};
+await applyAllKhuzoeAutomations(actor, app, button);
+assert.match(summary.content, /1 voce protetta esclusa/);
+assert.equal(updates.at(-1), "new");
+assert.equal(updates.length, previousUpdates + 1);
+assert.match(notices.at(-1).message, /1 applicata.*1 già aggiornata.*1 protetta/);
 console.log("Automation toolbar: states, mixed coverage, versions, permissions, cancellation, shared application and failed update reporting OK");

@@ -1,4 +1,12 @@
-import {adjustAppliedDamage, appliedDamageAmount} from "./damage-adjustment.mjs";
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
+import {eachPersonal} from "./engine/selection.mjs";
+import {spellTurn,onSpellHit,onLinkedLoss} from "./engine/spell-turns.mjs";
+import {resumeEffects,repeatSave, onHasteEnded} from "./engine/effect-adapter.mjs";
+import {advise} from "./engine/targets.mjs";
+import {activeEffect, effectiveMaximum, executionId, trace, writeBalances} from "./automation-runtime.mjs";
+import {adjustAppliedDamage, appliedDamageAmount, automaticDamage, damageTarget, whenDamageApplied} from "./damage-adjustment.mjs";
 import {runSyntheticActivityData, runSyntheticActivity} from "./activity-compat.mjs";
 import {combatTurnKey, isCombatExecutor} from "./combat-events.mjs";
 import {distanceInScene, nearbyTokens, sceneCreatureChoices, slideTokenFeet, teleportTokenFeet} from "./movement-compat.mjs";
@@ -28,12 +36,6 @@ const AURA_SPELLS = new Set(["aura-of-purity", "crusaders-mantle", "pass-without
 const SMITE_SPELLS = new Set([
   "blinding-smite", "branding-smite", "hail-of-thorns", "lightning-arrow", "searing-smite",
   "staggering-smite", "thunderous-smite", "wrathful-smite"
-]);
-const SIMPLE_NATIVE_SPELLS = new Set([
-  "blade-ward", "burning-hands", "charm-person", "fly", "frost-fingers", "gaseous-form",
-  "guiding-bolt", "hold-person", "mass-cure-wounds", "mind-sliver", "raulothims-psychic-lance",
-  "sapping-sting", "skill-empowerment", "spray-of-cards", "synaptic-static", "tashas-caustic-brew",
-  "tidal-wave", "vitriolic-sphere"
 ]);
 
 export const EXPANDED_SPELL_AUTOMATIONS = Object.freeze(EXPANDED_SPELL_CATALOG.map(entry => Object.freeze({
@@ -65,7 +67,7 @@ function targetDocuments(workflow, key = "targets") {
 }
 
 function actorToken(actor) {
-  return globalThis.cat.utils.actorUtils.getFirstToken(actor);
+  return toolkit().utils.actorUtils.getFirstToken(actor);
 }
 
 function itemDocument({workflow, document, item} = {}) {
@@ -152,7 +154,7 @@ function changes(...entries) {
 async function removeEffect(effect) {
   if (!effect) return;
   try {
-    await globalThis.cat.utils.documentUtils.deleteDocument(effect);
+    await toolkit().utils.documentUtils.deleteDocument(effect);
   } catch (error) {
     // Effetti dipendenti e movimento possono arrivare nello stesso tick. Se
     // un altro evento ha già concluso la cancellazione, lo stato è corretto.
@@ -160,7 +162,7 @@ async function removeEffect(effect) {
   }
 }
 
-async function createEffect(actor, item, {
+export async function createEffect(actor, item, {
   name = item?.name,
   img = item?.img,
   identifier,
@@ -179,7 +181,7 @@ async function createEffect(actor, item, {
   if (!actor || !item) return [];
   const stateIdentifier = identifier ?? item.system?.identifier;
   if (replace) {
-    const existing = effectByState(actor, stateIdentifier, current => current.kind === state.kind);
+    const existing = effectByState(actor, stateIdentifier, current => current.kind === state.kind || (state.classKind==="inspiration"&&current.classKind==="inspiration"));
     if (existing) await removeEffect(existing);
   }
   const data = {
@@ -188,19 +190,27 @@ async function createEffect(actor, item, {
     origin: item.uuid,
     type: "base",
     system: {changes: effectChanges},
-    duration: effectDuration(item, seconds),
+    duration: state.library&&seconds===0?{value:null,units:"seconds",expiry:"turnStart",expired:false}:effectDuration(item, seconds),
     transfer: false,
     statuses,
     showIcon,
     flags: {
       [MODULE_ID]: {[EFFECT_FLAG]: {identifier: stateIdentifier, ...state}},
-      cat: {identifier: EFFECT_HANDLER, macros: macroFlags(macroGroups),
+      // CAT keys an aura's dependents by source identifier. Different
+      // spells can share a callback without competing for the same key.
+      cat: {identifier: state.kind === "aura" ? "khuzoe-aura-" + stateIdentifier : EFFECT_HANDLER, macros: macroFlags(macroGroups),
         activityUuid: activity?.uuid ?? values(item.system?.activities).find(a => !a.midiProperties?.automationOnly && !a.flags?.cat?.hidden)?.uuid},
       dae: {transfer: false, stackable: replace ? "noneNameOnly" : "multi", expiryMode: "delete", specialDuration},
       "midi-qol": {forceCEOff: true}
     }
   };
-  const created = await globalThis.cat.utils.effectUtils.createEffects(actor, [data], {
+  if(state.classKind==="inspiration"&&[6,8,10,12].includes(state.die)){
+    const ref={source:MODULE_ID,rules:"2014",identifier:"bardic-inspiration-inspired"};
+    data.flags.cat.identifier=ref.identifier;
+    data.flags.cat.macros=Object.fromEntries(["roll","save","skill","check"].map(k=>[k,[ref]]));
+    data.flags[MODULE_ID].bardicInspiration={formula:"1d"+state.die,sourceActorUuid:item.actor?.uuid};
+  }
+  const created = await toolkit().utils.effectUtils.createEffects(actor, [data], {
     rules: RULES,
     unhideActivities: unhideActivities.map(id => {
       const candidate = values(item.system?.activities).find(a => (a.id ?? a._id) === id);
@@ -208,8 +218,8 @@ async function createEffect(actor, item, {
     })
   });
   if (created?.length && concentrationItem) {
-    const concentration = globalThis.cat.utils.effectUtils.getConcentrationEffect(actor === concentrationItem.actor ? actor : concentrationItem.actor, concentrationItem);
-    if (concentration) await globalThis.cat.utils.documentUtils.makeDependent(concentration, created);
+    const concentration = toolkit().utils.effectUtils.getConcentrationEffect(actor === concentrationItem.actor ? actor : concentrationItem.actor, concentrationItem);
+    if (concentration) await toolkit().utils.documentUtils.makeDependent(concentration, created);
   }
   return created ?? [];
 }
@@ -223,7 +233,7 @@ async function createTargetEffects(workflow, item, options) {
 }
 
 async function chooseButtons(title, prompt, options, dialogOptions = {}) {
-  return globalThis.cat.utils.dialogUtils.buttonDialog(
+  return toolkit().utils.dialogUtils.buttonDialog(
     title,
     prompt,
     options.map(option => [option.label, option.value, option.options]),
@@ -231,7 +241,7 @@ async function chooseButtons(title, prompt, options, dialogOptions = {}) {
   );
 }
 
-async function chooseDamageType(item, types) {
+export async function chooseDamageType(item, types) {
   const options = types.map(type => ({
     value: type,
     label: CONFIG.DND5E.damageTypes?.[type]?.label ?? type
@@ -259,13 +269,13 @@ function isWeaponAttack(workflow, {melee, ranged} = {}) {
   const actionType = workflow?.activity?.getActionType?.(workflow.attackMode) ?? workflow?.activity?.actionType ?? workflow?.activity?.attack?.type?.value;
   if (melee) return actionType === "mwak";
   if (ranged) return actionType === "rwak";
-  return ["mwak", "rwak"].includes(actionType) || globalThis.cat.utils.workflowUtils.isAttackType?.(workflow, "weaponAttack");
+  return ["mwak", "rwak"].includes(actionType) || toolkit().utils.workflowUtils.isAttackType?.(workflow, "weaponAttack");
 }
 
 function isMeleeAttack(workflow) {
   const actionType = workflow?.activity?.getActionType?.(workflow.attackMode) ?? workflow?.activity?.actionType ?? workflow?.activity?.attack?.type?.value;
   return ["mwak", "msak"].includes(actionType)
-    || globalThis.cat.utils.workflowUtils.isAttackType?.(workflow, "meleeAttack");
+    || toolkit().utils.workflowUtils.isAttackType?.(workflow, "meleeAttack");
 }
 
 function workflowAttackAbility(workflow) {
@@ -294,7 +304,7 @@ function totalDamage(workflow) {
 }
 
 async function bonusDamage(workflow, formula, damageType) {
-  return globalThis.cat.utils.workflowUtils.bonusDamage(workflow, formula, {damageType});
+  return toolkit().utils.workflowUtils.bonusDamage(workflow, formula, {damageType});
 }
 
 async function syntheticActivity(activity, targets, options = {}) {
@@ -309,18 +319,25 @@ async function syntheticActivity(activity, targets, options = {}) {
 }
 
 async function applyCondition(actor, condition) {
-  return globalThis.cat.utils.actorUtils.applyConditions(actor, [condition]);
+  return toolkit().utils.actorUtils.applyConditions(actor, [condition]);
 }
 
-async function teleport(token) {
-  if (token) return teleportTokenFeet(token, {range: 0});
+async function teleport(workflow) {
+  const token = tokenDocument(workflow.token ?? actorToken(workflow.actor));
+  if (!token) return;
+  const planned = workflow.khuzoeStepDestinations;
+  if (!planned) return teleportTokenFeet(token, {range: 0});
+  const destination = planned.get(token);
+  if (!destination || token.parent !== globalThis.canvas?.scene || token.parent.tokens.get(token.id) !== token) return;
+  planned.delete(token);
+  return teleportTokenFeet(token, {destination});
 }
 
 async function teleportFromSource(target, source) {
   target = tokenDocument(target);
   source = tokenDocument(source);
   if (!target || !source) return;
-  const destination = await globalThis.cat.utils.crosshairUtils.aimCrosshair({token: source});
+  const destination = await toolkit().utils.crosshairUtils.aimCrosshair({token: source});
   if (!destination || destination.cancelled) return;
   return teleportTokenFeet(target, {destination});
 }
@@ -339,8 +356,11 @@ async function slide(target, source, distance, toward = false) {
 }
 
 async function createAuraSource(workflow, item, identifier) {
-  return createEffect(item.actor ?? workflow.actor, item, {
+  return createEffect(workflow.actor ?? item.actor, item, {
     identifier,
+    // DAE matches noneNameOnly by display name. The caster is also a
+    // recipient, so its benefit must not replace the source of the aura.
+    name: item.name + " · Sorgente",
     state: {kind: "aura", aura: identifier},
     concentrationItem: item,
     macroGroups: ["aura"],
@@ -352,6 +372,8 @@ export async function createExpandedAuraTarget({document, token}) {
   const sourceState = effectState(document);
   const target = tokenDocument(token);
   if (!document || !target?.actor || !sourceState.aura) return;
+  const existing = values(target.actor.effects).find(e => e.flags?.cat?.auraEffect && e.origin === document.uuid);
+  if (existing) return {existingEffect:existing};
   let effectChanges = [];
   if (sourceState.aura === "aura-of-purity") {
     effectChanges = changes(
@@ -369,7 +391,7 @@ export async function createExpandedAuraTarget({document, token}) {
     effectChanges = changes({key: "system.skills.ste.bonuses.check", value: "10"});
   }
   const effectData = {
-    name: document.name,
+    name: String(document.name ?? sourceState.aura).replace(/ · Sorgente$/, ""),
     img: document.img,
     type: "base",
     system: {changes: effectChanges},
@@ -408,41 +430,60 @@ export function createSpiritShroudSlow({document, token}) {
   };
 }
 
-function replaceWorkflowActivity(workflow, mutate) {
+export function replaceWorkflowActivity(workflow, mutate) {
   if (!workflow?.activity || !workflow?.item) return false;
   const activityData = workflow.activity.toObject?.() ?? structuredClone(workflow.activity);
   mutate(activityData);
   const itemData = workflow.item.toObject?.() ?? structuredClone(workflow.item);
   itemData.system.activities[workflow.activity.id] = activityData;
-  const synthetic = globalThis.cat.utils.itemUtils.syntheticItem?.(itemData, workflow.actor);
+  const synthetic = toolkit().utils.itemUtils.syntheticItem?.(itemData, workflow.actor);
   if (!synthetic) return false;
   workflow.item = synthetic;
   workflow.activity = synthetic.system.activities.get(workflow.activity.id);
   return true;
 }
 
-async function updateWorkflowTargets(workflow, targets) {
+export async function updateWorkflowTargets(workflow, targets) {
   const current = targetDocuments(workflow);
   const next = targets.map(tokenDocument).filter(token => token?.actor);
   if (current.length === next.length && current.every(token => next.some(candidate => sameTokenReference(token, candidate)))) return;
-  await globalThis.cat.utils.workflowUtils.updateTargets(workflow, next);
+  await toolkit().utils.workflowUtils.updateTargets(workflow, next);
 }
 
 function creatureType(actor) {
-  return String(globalThis.cat.utils.actorUtils.typeOrRace(actor) ?? actor?.system?.details?.type?.value ?? "").toLowerCase();
+  return String(toolkit().utils.actorUtils.typeOrRace(actor) ?? actor?.system?.details?.type?.value ?? "").toLowerCase();
 }
 
-async function removeConcentrationIfNoFailedSave(workflow, item) {
+export async function removeConcentrationIfNoFailedSave(workflow, item) {
   if (targetDocuments(workflow, "failedSaves").length) return false;
-  const concentration = globalThis.cat.utils.effectUtils.getConcentrationEffect(workflow.actor, item);
+  const concentration = toolkit().utils.effectUtils.getConcentrationEffect(workflow.actor, item);
   if (concentration) await removeEffect(concentration);
   return true;
 }
 
+const consents = new WeakMap();
+
+export function clearSpellConsent(workflow) {
+  const consent = consents.get(workflow);
+  if (!consent) return;
+  if (workflow.queueTargetSaveRoll === consent.wrapper) {
+    if (consent.own) workflow.queueTargetSaveRoll = consent.original;
+    else delete workflow.queueTargetSaveRoll;
+  }
+  consents.delete(workflow);
+}
+
+export function acceptsSpell(workflow, token) {
+  const consent = consents.get(workflow);
+  const target = tokenDocument(token);
+  return Boolean(consent && target && (consent.target === target || (target.uuid && consent.target.uuid === target.uuid)));
+}
+
 async function prepareVoluntaryConstitutionFailure(workflow, item, identifier) {
+  clearSpellConsent(workflow);
   const target = targetDocuments(workflow)[0];
   if (!target?.actor) return;
-  const owner = globalThis.MidiQOL?.playerForActor?.(target.actor);
+  const owner = combatService()?.playerForActor?.(target.actor);
   const choice = await chooseButtons(
     item.name,
     `<strong>${target.name ?? target.actor.name}</strong>: vuoi accettare volontariamente l'incantesimo o tentare il tiro salvezza su Costituzione?`,
@@ -452,21 +493,21 @@ async function prepareVoluntaryConstitutionFailure(workflow, item, identifier) {
     ],
     {userId: owner?.id ?? globalThis.game?.user?.id}
   );
-  if (choice !== "accept") return;
-  await createEffect(target.actor, item, {
-    name: `${item.name} — Consenziente`,
-    identifier: `${identifier}-consent`,
-    state: {kind: "voluntary-fail", workflowId: workflow.id ?? workflow.uuid ?? ""},
-    effectChanges: changes({
-      key: "flags.midi-qol.fail.ability.save.con",
-      value: "1",
-      type: "override"
-    }),
-    seconds: 6,
-    showIcon: 0,
-    specialDuration: ["isSave"],
-    macroGroups: []
-  });
+  if (choice !== "accept" || workflow.aborted) return;
+  const original = workflow.queueTargetSaveRoll;
+  const consent = {target, original, own: Object.hasOwn(workflow, "queueTargetSaveRoll")};
+  consents.set(workflow, consent);
+  // Midi 14 uses a BasicRoll(-1) for an accepted spell. Override only this
+  // instance and this target. No global flag can leak into an unrelated save.
+  if (typeof original !== "function" || !globalThis.CONFIG?.Dice?.BasicRoll) return;
+  consent.wrapper = function(options) {
+    if (this !== workflow || !acceptsSpell(workflow, options.target) || options.displayOptions?.simulate
+      || options.rollInfo?.type !== "save" || !options.rollInfo.abilities?.includes("con")) return original.call(this, options);
+    options.saveDetails?.modifierTracker?.addAttribution?.("FAIL", identifier, item.name);
+    clearSpellConsent(workflow);
+    return {promise: new CONFIG.Dice.BasicRoll("-1").evaluate()};
+  };
+  workflow.queueTargetSaveRoll = consent.wrapper;
 }
 
 async function forceNextSaveFailure(target, item, identifier, ability) {
@@ -497,7 +538,7 @@ export async function prepareExpandedSpell(context = {}) {
   if (FOLLOW_UP_ACTIVITIES.has(followUp) && !workflow.workflowOptions?.khuzoeInternalActivity) {
     const source = effectByState(workflow.actor, identifier);
     if (!source || source.disabled || source.isSuppressed || source.duration?.expired) {
-      ui.notifications.warn(`${item.name}: l'incantesimo non è attivo.`);
+      khuzoeLog.warn(`${item.name}: l'incantesimo non è attivo.`);
       workflow.aborted = true;
       return true;
     }
@@ -512,7 +553,7 @@ export async function prepareExpandedSpell(context = {}) {
 
   if (identifier === "wither-and-bloom" && !workflow.workflowOptions?.khuzoeInternalActivity) {
     const candidates = targetDocuments(workflow);
-    const selected = await cat.utils.dialogUtils.selectTargetDialog(item.name,
+    const selected = await toolkit().utils.dialogUtils.selectTargetDialog(item.name,
       "Scegli nell’area la creatura a cui offrire i Dadi Vita; annulla per infliggere solo danni.", candidates,
       {type: "one", skipDeadAndUnconscious: false});
     const target = tokenDocument(selected?.result);
@@ -530,19 +571,19 @@ export async function prepareExpandedSpell(context = {}) {
 
   if (identifier === "vortex-warp") {
     const targets = targetDocuments(workflow);
-    await updateWorkflowTargets(workflow, targets.slice(0, 1));
+    advise(workflow, targets.length, 1);
     if (targets.length) await prepareVoluntaryConstitutionFailure(workflow, item, identifier);
   }
 
   if (["charm-person", "hold-person"].includes(identifier)) {
     const maximum = Math.max(1, castLevel(workflow) - Number(item.system?.level ?? 1) + 1);
     const targets = targetDocuments(workflow);
-    await updateWorkflowTargets(workflow, targets.slice(0, maximum));
+    advise(workflow, targets.length, maximum);
   }
 
   if (identifier === "mass-cure-wounds") {
     const targets = targetDocuments(workflow);
-    await updateWorkflowTargets(workflow, targets.slice(0, 6));
+    advise(workflow, targets.length, 6);
   }
 
   if (identifier === "blight") {
@@ -560,7 +601,7 @@ export async function prepareExpandedSpell(context = {}) {
   if (identifier === "charm-person" && globalThis.game?.combat?.started) {
     for (const target of targetDocuments(workflow).filter(token =>
       values(game.combat.combatants).some(combatant => combatant.tokenId === token.id)
-      && globalThis.cat.utils.tokenUtils.isEnemy(tokenDocument(workflow.token), token))) {
+      && toolkit().utils.tokenUtils.isEnemy(tokenDocument(workflow.token), token))) {
       await createEffect(target.actor, item, {
         identifier: "charm-person-save-advantage",
         state: {kind: "single-save"},
@@ -575,7 +616,7 @@ export async function prepareExpandedSpell(context = {}) {
 
   if (identifier === "toll-the-dead") {
     const wounded = targetDocuments(workflow).some(token =>
-      Number(token.actor.system?.attributes?.hp?.value ?? 0) < Number(token.actor.system?.attributes?.hp?.max ?? 0)
+      Number(token.actor.system?.attributes?.hp?.value ?? 0) < effectiveMaximum(token.actor.system?.attributes?.hp)
     );
     if (wounded) replaceWorkflowActivity(workflow, activity => {
       const part = activity.damage?.parts?.[0];
@@ -623,7 +664,7 @@ export async function modifyExpandedSpellDamage(context = {}) {
   if (identifier === "blight") {
     const targets = targetDocuments(workflow);
     if (!targets.length) return;
-    const types = targets.map(token => String(globalThis.cat.utils.actorUtils.typeOrRace(token.actor) ?? "").toLowerCase());
+    const types = targets.map(token => String(toolkit().utils.actorUtils.typeOrRace(token.actor) ?? "").toLowerCase());
     const allImmune = types.every(type => ["undead", "construct"].includes(type));
     const allPlants = types.every(type => type === "plant");
     if (!allImmune && !allPlants) return;
@@ -669,12 +710,12 @@ export async function adjustExpandedSpellTargetDamage({workflow, ditem} = {}) {
   const source = tokenDocument(workflow.token ?? actorToken(workflow.actor));
   if (!target || !source) return;
   if (targetDocuments(workflow, "failedSaves").some(token => sameTokenReference(token, target))) {
-    const distance = globalThis.cat.utils.tokenUtils.getDistance(source, target, {wallsBlock: true});
+    const distance = toolkit().utils.tokenUtils.getDistance(source, target, {wallsBlock: true});
     const pull = Math.min(10, Math.max(0, distance - 5));
     if (pull > 0) await slide(target, source, pull, true);
   }
-  const finalDistance = globalThis.cat.utils.tokenUtils.getDistance(source, target, {wallsBlock: true});
-  if (finalDistance > 5) globalThis.cat.utils.workflowUtils.negateDamageItemDamage(ditem);
+  const finalDistance = toolkit().utils.tokenUtils.getDistance(source, target, {wallsBlock: true});
+  if (finalDistance > 5) toolkit().utils.workflowUtils.negateDamageItemDamage(ditem);
 }
 
 async function createSmiteEffect(workflow, item, identifier) {
@@ -695,6 +736,7 @@ async function createSmiteEffect(workflow, item, identifier) {
       saveDC: Number(
         workflow?.castData?.saveDC
         ?? workflow?.workflowOptions?.castData?.saveDC
+        ?? item.actor?.system?.attributes?.spell?.dc
         ?? workflow?.actor?.system?.attributes?.spell?.dc
         ?? 10
       ),
@@ -739,7 +781,7 @@ async function applyBeaconOfHope(workflow, item) {
 
 async function applyChillTouch(workflow, item) {
   for (const target of targetDocuments(workflow, "hitTargets")) {
-    const undead = String(globalThis.cat.utils.actorUtils.typeOrRace(target.actor) ?? "").toLowerCase() === "undead";
+    const undead = String(toolkit().utils.actorUtils.typeOrRace(target.actor) ?? "").toLowerCase() === "undead";
     await createEffect(target.actor, item, {
       identifier: "chill-touch",
       state: {kind: "chill-touch", casterUuid: workflow.actor?.uuid, undead},
@@ -794,16 +836,10 @@ async function applyMark(workflow, item, identifier) {
   }
   if (key === moveKey && !source) return;
 
-  if (source) {
-    const oldUuid = effectState(source).targetUuid;
-    const oldToken = oldUuid ? await globalThis.fromUuid?.(oldUuid) : null;
-    const oldEffect = oldToken?.actor ? effectByState(oldToken.actor, identifier, state => state.kind === "mark-target" && state.sourceUuid === source.uuid) : null;
-    if (oldEffect) await removeEffect(oldEffect);
-    await updateDocumentSafely(source, {
-      [`flags.${MODULE_ID}.${EFFECT_FLAG}.targetUuid`]: target.uuid
-    });
-  }
-
+  const oldUuid = source && effectState(source).targetUuid;
+  const oldToken = oldUuid ? await globalThis.fromUuid?.(oldUuid) : null;
+  const oldEffect = oldToken?.actor ? effectByState(oldToken.actor, identifier,
+    state => state.kind === "mark-target" && state.sourceUuid === source.uuid) : null;
   let sourceEffect = source;
   if (!sourceEffect) {
     const moveActivity = activityByKey(item, moveKey);
@@ -815,19 +851,35 @@ async function applyMark(workflow, item, identifier) {
       unhideActivities: moveActivity ? [moveActivity.id] : []
     });
   }
+  if (!sourceEffect?.uuid || !activeEffect(sourceEffect)) return;
   const targetChanges = isHex
     ? changes({key: `flags.midi-qol.disadvantage.ability.check.${ability}`, value: "1", type: "override"})
     : [];
-  const created = await createEffect(target.actor, item, {
-    identifier,
-    state: {kind: "mark-target", sourceUuid: sourceEffect?.uuid},
-    effectChanges: targetChanges,
-    seconds: Math.max(6, Number(sourceEffect?.duration?.remaining ?? 3600)),
-    showIcon: 1,
-    replace: false,
-    macroGroups: []
-  });
-  if (sourceEffect && created?.length) await globalThis.cat.utils.documentUtils.makeDependent(sourceEffect, created);
+  let created;
+  try {
+    created = await createEffect(target.actor, item, {
+      identifier, state: {kind: "mark-target", sourceUuid: sourceEffect.uuid},
+      effectChanges: targetChanges, seconds: Math.max(6, Number(sourceEffect.duration?.remaining ?? 3600)),
+      showIcon: 1, replace: false, macroGroups: []
+    });
+    if (!created?.length) {
+      if (!source) await removeEffect(sourceEffect);
+      return;
+    }
+    await toolkit().utils.documentUtils.makeDependent(sourceEffect, created);
+    if (source) {
+      await updateDocumentSafely(source, {[`flags.${MODULE_ID}.${EFFECT_FLAG}.targetUuid`]: target.uuid});
+      if (effectState(source).targetUuid !== target.uuid) {
+        await removeEffect(created[0]);
+        return;
+      }
+    }
+  } catch (error) {
+    if (created?.length) await removeEffect(created[0]);
+    if (!source) await removeEffect(sourceEffect);
+    throw error;
+  }
+  if (oldEffect) await removeEffect(oldEffect);
 }
 
 async function applyEnlargeReduce(workflow, item) {
@@ -836,8 +888,6 @@ async function applyEnlargeReduce(workflow, item) {
     await removeConcentrationIfNoFailedSave(workflow, item);
     return;
   }
-  const consent = effectByState(target.actor, "enlarge-reduce-consent", state => state.kind === "voluntary-fail");
-  if (consent) await removeEffect(consent);
   const choice = await chooseButtons(item.name, "Scegli l'effetto.", [
     {label: "Enlarge", value: "enlarge"},
     {label: "Reduce", value: "reduce"}
@@ -951,8 +1001,10 @@ async function applyInvestiture(workflow, item, identifier) {
   return effects;
 }
 
-async function applyOtherworldlyGuise(workflow, item) {
-  const choice = await chooseButtons(item.name, "Scegli la forma.", [
+async function applyOtherworldlyGuise(workflow, item, identifier, key) {
+  const form = key === "tashasOtherworldlyGuiseUpper" ? "upper"
+    : key === "tashasOtherworldlyGuiseLower" ? "lower" : null;
+  const choice = form ?? await chooseButtons(item.name, "Scegli la forma.", [
     {label: "Upper Planes", value: "upper"},
     {label: "Lower Planes", value: "lower"}
   ]);
@@ -1031,7 +1083,7 @@ async function applyGeneratedBlade(workflow, item, identifier) {
       },
       flags: {[MODULE_ID]: {temporarySpellItem: true}}
     };
-    const created = await globalThis.cat.utils.documentUtils.createEmbeddedDocuments(workflow.actor, "Item", [data]);
+    const created = await toolkit().utils.documentUtils.createEmbeddedDocuments(workflow.actor, "Item", [data]);
     const weapon = created?.[0];
     if (!weapon) throw new Error(`${item.name}: arma temporanea non creata.`);
     try {
@@ -1044,7 +1096,7 @@ async function applyGeneratedBlade(workflow, item, identifier) {
     if (!effects.length) throw new Error(`${item.name}: effetto di controllo non creato.`);
     return effects;
     } catch (error) {
-      await globalThis.cat.utils.documentUtils.deleteDocument(weapon);
+      await toolkit().utils.documentUtils.deleteDocument(weapon);
       throw error;
     }
   }
@@ -1078,7 +1130,7 @@ async function applyElementalWeapon(workflow, item) {
       weapon.type === "weapon"
     );
     if (!weapons.length) continue;
-    const weapon = weapons.length === 1 ? weapons[0] : await globalThis.cat.utils.dialogUtils.selectDocumentDialog(
+    const weapon = weapons.length === 1 ? weapons[0] : await toolkit().utils.dialogUtils.selectDocumentDialog(
       item.name,
       "Scegli l'arma da potenziare.",
       weapons
@@ -1103,9 +1155,9 @@ async function applyElementalWeapon(workflow, item) {
         dae: {stackable: "noneNameOnly", expiryMode: "delete", specialDuration: []}
       }
     };
-    const enchanted = await globalThis.cat.utils.itemUtils.enchantItem(weapon, effectData);
-    const concentration = globalThis.cat.utils.effectUtils.getConcentrationEffect(item.actor, item);
-    if (concentration && enchanted?.length) await globalThis.cat.utils.documentUtils.makeDependent(concentration, enchanted);
+    const enchanted = await toolkit().utils.itemUtils.enchantItem(weapon, effectData);
+    const concentration = toolkit().utils.effectUtils.getConcentrationEffect(item.actor, item);
+    if (concentration && enchanted?.length) await toolkit().utils.documentUtils.makeDependent(concentration, enchanted);
   }
 }
 
@@ -1127,7 +1179,6 @@ async function applyWardingBond(workflow, item) {
     const source = state.kind === "bond-target" && state.sourceEffectUuid ? await fromUuid(state.sourceEffectUuid) : effect;
     if (source) previous.set(source.uuid, source);
   }
-  for (const effect of previous.values()) await removeEffect(effect);
   const [sourceEffect] = await createEffect(workflow.actor, item, {
     identifier: "warding-bond",
     state: {kind: "bond-source", targetUuids: targets.map(token => token.uuid)},
@@ -1135,20 +1186,33 @@ async function applyWardingBond(workflow, item) {
     unhideActivities: dismiss ? [dismiss.id] : [],
     concentrationItem: undefined, macroGroups: ["move"]
   });
+  if (!sourceEffect?.uuid || !activeEffect(sourceEffect)) return;
+  for (const effect of previous.values()) await removeEffect(effect);
+  const linked = [];
   for (const target of targets) {
-    const created = await createEffect(target.actor, item, {
-      identifier: "warding-bond",
-      state: {kind: "bond-target", sourceTokenUuid: sourceToken?.uuid, sourceEffectUuid: sourceEffect?.uuid},
-      effectChanges: changes(
-        {key: "system.traits.dr.value", value: "ALL", type: "add"},
-        {key: "system.attributes.ac.bonus", value: "1"},
-        {key: "system.bonuses.abilities.save", value: "1"}
-      ),
-      seconds: 3600,
-      replace: true,
-      macroGroups: ["roll", "move"]
-    });
-    if (sourceEffect && created?.length) await globalThis.cat.utils.documentUtils.makeDependent(sourceEffect, created);
+    let created;
+    try {
+      created = await createEffect(target.actor, item, {
+        identifier: "warding-bond",
+        state: {kind: "bond-target", sourceTokenUuid: sourceToken?.uuid, sourceEffectUuid: sourceEffect.uuid},
+        effectChanges: changes(
+          {key: "system.traits.dr.value", value: "ALL", type: "add"},
+          {key: "system.attributes.ac.bonus", value: "1"},
+          {key: "system.bonuses.abilities.save", value: "1"}
+        ),
+        seconds: 3600, replace: true, macroGroups: ["roll", "move"]
+      });
+      if (!created?.length) continue;
+      await toolkit().utils.documentUtils.makeDependent(sourceEffect, created);
+      linked.push(target.uuid);
+    } catch (error) {
+      if (created?.length) await removeEffect(created[0]);
+      console.error("Khuzoe | Warding Bond", error);
+    }
+  }
+  if (!linked.length) await removeEffect(sourceEffect);
+  else if (linked.length !== targets.length) {
+    await updateDocumentSafely(sourceEffect, {[`flags.${MODULE_ID}.${EFFECT_FLAG}.targetUuids`]: linked});
   }
 }
 
@@ -1169,7 +1233,7 @@ async function applyLifeTransference(workflow, item) {
     midiProperties: {automationOnly: true, magicDamage: true, ignoreTraits: ["idi", "idr", "idv", "ida", "idm"]}
   };
   const damageWorkflow = await runSyntheticActivityData(sacrifice, item, [self], {
-    options: {workflowOptions: {khuzoeUnreducible: true}}
+    fast: true, options: {workflowOptions: {khuzoeUnreducible: true}}
   });
   if (!damageWorkflow || damageWorkflow.aborted) return;
   const amount = totalDamage(damageWorkflow) * 2;
@@ -1189,7 +1253,7 @@ async function applyLifeTransference(workflow, item) {
     midiProperties: {automationOnly: true, magicEffect: true, magicDamage: false, confirmTargets: "never"}
   };
   await runSyntheticActivityData(data, item, [target], {
-    options: {workflowOptions: {targetConfirmation: "none"}}
+    fast: true, options: {workflowOptions: {targetConfirmation: "none"}}
   });
 }
 
@@ -1203,7 +1267,7 @@ async function applyMultiProjectile(workflow, item, identifier) {
   if (!activity) return;
   const targets = targetDocuments(workflow);
   if (!targets.length) return;
-  const selected = await globalThis.cat.utils.dialogUtils.selectTargetDialog(
+  const selected = await toolkit().utils.dialogUtils.selectTargetDialog(
     item.name,
     `Distribuisci ${config.count} ${identifier === "magic-missile" ? "dardi" : identifier === "scorching-ray" ? "raggi" : "colpi"}.`,
     targets,
@@ -1232,7 +1296,7 @@ async function applyChainLightning(workflow, item) {
   const nearby = sceneCreatureChoices(primary).filter(token => !sameTokenReference(token, primary));
   if (!nearby.length) return;
   const max = Math.max(3, castLevel(workflow) - 3);
-  const selection = await globalThis.cat.utils.dialogUtils.selectTargetDialog(
+  const selection = await toolkit().utils.dialogUtils.selectTargetDialog(
     item.name,
     `Scegli fino a ${max} bersagli secondari.`,
     nearby,
@@ -1242,7 +1306,7 @@ async function applyChainLightning(workflow, item) {
   if (!targets.length) return;
   const damage = totalDamage(workflow);
   if (damage <= 0) return;
-  const data = globalThis.cat.utils.activityUtils.getDamageModifiedActivityData(
+  const data = toolkit().utils.activityUtils.getDamageModifiedActivityData(
     activity,
     String(damage),
     {types: ["lightning"]}
@@ -1256,7 +1320,7 @@ async function applyWitherAndBloom(workflow, item) {
   const target = workflow.khuzoeBloomTarget ? await fromUuid(workflow.khuzoeBloomTarget) : null;
   if (!target?.actor) return;
   const maximum = Math.max(1, castLevel(workflow) - 1);
-  const selected = await cat.utils.dialogUtils.selectHitDie?.(target.actor, item.name,
+  const selected = await toolkit().utils.dialogUtils.selectHitDie?.(target.actor, item.name,
     `Spendi fino a ${maximum} Dadi Vita.`, {max: maximum});
   if (!selected?.length) return;
   return withDocumentLock(target.actor, "hit-dice", async () => {
@@ -1264,10 +1328,19 @@ async function applyWitherAndBloom(workflow, item) {
     if (plans.some(plan => !plan.item || !Number.isInteger(plan.amount) || plan.amount < 0)
       || plans.reduce((sum, plan) => sum + plan.amount, 0) > maximum) return;
     if (plans.some(plan => plan.amount > Number(plan.item.system.hd.max ?? plan.item.system.levels ?? 0) - Number(plan.item.system.hd.spent ?? 0))) return;
+    if (new Set(plans.map(plan => plan.item.uuid ?? plan.item)).size !== plans.length) return;
     const charged = [];
+    const key = executionId(workflow);
+    const rollback = async () => {
+      for (const plan of charged.splice(0)) {
+        if (!await writeBalances(plan.item, {"system.hd.spent": Math.max(0, Number(plan.item.system.hd.spent) - plan.amount)},
+          {key, event: "rimborso DV"})) khuzoeLog.warn("Wither and Bloom · Verifica il rimborso dei Dadi Vita.");
+      }
+    };
     try {
       for (const plan of plans.filter(plan => plan.amount > 0)) {
-        await updateDocumentSafely(plan.item, {"system.hd.spent": Number(plan.item.system.hd.spent ?? 0) + plan.amount});
+        if (!await writeBalances(plan.item, {"system.hd.spent": Number(plan.item.system.hd.spent ?? 0) + plan.amount},
+          {key, event: "Wither and Bloom"})) return rollback();
         charged.push(plan);
       }
       if (!charged.length) return;
@@ -1275,7 +1348,7 @@ async function applyWitherAndBloom(workflow, item) {
         + ` + ${Number(workflow.actor.system?.attributes?.spell?.mod ?? 0)}`;
       await healActor(target.actor, formula, {sourceItem: item, token: target});
     } catch (error) {
-      for (const plan of charged) await updateDocumentSafely(plan.item, {"system.hd.spent": Math.max(0, Number(plan.item.system.hd.spent) - plan.amount)});
+      await rollback();
       throw error;
     }
   });
@@ -1285,14 +1358,14 @@ async function applyAntagonize(workflow, item) {
   const compelled = targetDocuments(workflow, "failedSaves")[0];
   if (!compelled) return;
   const fallback = () => rollDamageAgainst(item, compelled, "1d4", "psychic");
-  if (cat.utils.actorUtils.hasUsedReaction(compelled.actor)) return fallback();
+  if (toolkit().utils.actorUtils.hasUsedReaction(compelled.actor)) return fallback();
   const attacks = values(compelled.actor.items).flatMap(weapon =>
     (weapon.type === "weapon" ? values(weapon.system.activities) : [])
       .filter(activity => activity.type === "attack" && activity.attack?.type?.value === "melee"));
   const targets = sceneCreatureChoices(compelled).filter(token => !sameTokenReference(token, compelled));
   const pairs = attacks.flatMap(activity => targets.map(target => ({activity, target})));
   if (!pairs.length) return fallback();
-  const selected = await cat.utils.dialogUtils.buttonDialog(item.name, "Scegli l’attacco in mischia e il bersaglio della reazione obbligata.",
+  const selected = await toolkit().utils.dialogUtils.buttonDialog(item.name, "Scegli l’attacco in mischia e il bersaglio della reazione obbligata.",
     pairs.map((pair, index) => [`${pair.activity.name}: ${pair.target.name}`, String(index)]), {displayAsRows: true});
   if (selected === false || selected === null || selected === undefined) return fallback();
   const pair = pairs[Number(selected)];
@@ -1356,7 +1429,7 @@ async function applyGreenFlameBlade(workflow, item) {
   if (!primary) return;
   const candidates = sceneCreatureChoices(primary).filter(token => !sameTokenReference(token, primary));
   if (!candidates.length) return;
-  const selection = await globalThis.cat.utils.dialogUtils.selectTargetDialog(
+  const selection = await toolkit().utils.dialogUtils.selectTargetDialog(
     item.name,
     "<p>Scegli la seconda creatura, oppure annulla per non far saltare le fiamme.</p>",
     candidates,
@@ -1370,7 +1443,7 @@ async function applyGreenFlameBlade(workflow, item) {
   if (!formula || formula === "0") return;
   const activity = activityByKey(item, "greenFlameBladeLeap");
   if (!activity) return;
-  const data = globalThis.cat.utils.activityUtils.getDamageModifiedActivityData(activity, formula, {types: ["fire"]});
+  const data = toolkit().utils.activityUtils.getDamageModifiedActivityData(activity, formula, {types: ["fire"]});
   await runSyntheticActivityData(data, item, [secondary], {
     options: {workflowOptions: {targetConfirmation: "none", khuzoeManualTarget: true}}
   });
@@ -1390,21 +1463,97 @@ async function applyMovementSpell(workflow, identifier) {
     const distance = await chooseButtons("Thorn Whip", "Quanto vuoi avvicinare il bersaglio?", [
       {label: "Non trascinare", value: 0}, {label: "5 piedi", value: 5}, {label: "10 piedi", value: 10}
     ]);
-    const available = Math.max(0, Number(cat.utils.tokenUtils.getDistance(source, target, {wallsBlock: true})) - 5);
+    const available = Math.max(0, Number(toolkit().utils.tokenUtils.getDistance(source, target, {wallsBlock: true})) - 5);
     const pull = Math.min(Number(distance), 10, available);
     if (pull > 0) return slide(target, source, pull, true);
     return;
   }
   if (identifier === "lightning-lure") {
-    const distance = globalThis.cat.utils.tokenUtils.getDistance(source, target, {wallsBlock: true});
+    const distance = toolkit().utils.tokenUtils.getDistance(source, target, {wallsBlock: true});
     if (distance > 5) await slide(target, source, Math.min(10, Math.max(0, distance - 5)), true);
     return;
   }
   if (identifier === "thunderwave") return slide(target, source, 10, false);
 }
 
+// Bind each spell to its operation once, sharing domain services across
+// related spells. Native damage/effects only need the overtime preparation.
+function spellPrograms() {
+  const table = new Map();
+  function bind(run, ...ids) {
+    for (const id of ids) {
+      if (table.has(id)) throw Error("Incantesimo duplicato · " + id);
+      table.set(id, run);
+    }
+  }
+  bind(createAuraSource, ...AURA_SPELLS);
+  bind(createSmiteEffect, ...SMITE_SPELLS);
+  bind(applyAntagonize, "antagonize");
+  bind(resolveArmsOfHadar, "arms-of-hadar");
+  bind(applyBeaconOfHope, "beacon-of-hope");
+  bind(applySkillSelection, "borrowed-knowledge", "skill-empowerment");
+  bind(applyChainLightning, "chain-lightning");
+  bind(applyChillTouch, "chill-touch");
+  bind(resolveDetectMagic, "detect-magic");
+  bind(resolveEarthTremor, "earth-tremor");
+  bind(resolveIceStorm, "ice-storm");
+  bind(applySimpleProne, "sapping-sting", "tidal-wave");
+  bind(resolveDestructiveWave, "destructive-wave");
+  bind(resolveDisintegrate, "disintegrate");
+  bind(applyMultiProjectile, "eldritch-blast", "magic-missile", "scorching-ray");
+  bind(applyElementalWeapon, "elemental-weapon");
+  bind(applyEnlargeReduce, "enlarge-reduce");
+  bind(applyFaerieFire, "faerie-fire");
+  bind(resolveFarStep, "far-step");
+  bind(applyFireShield, "fire-shield");
+  bind(applyGeneratedBlade, "flame-blade", "shadow-blade");
+  bind(applyFly, "fly");
+  bind(applyGreenFlameBlade, "green-flame-blade");
+  bind(resolveGrease, "grease");
+  bind(applyGuardianOfNature, "guardian-of-nature");
+  bind(applyHeroism, "heroism");
+  bind(applyMark, "hex", "hunters-mark");
+  bind(resolveInvestitureOfStone, "investiture-of-flame", "investiture-of-ice", "investiture-of-stone");
+  bind(applyLifeTransference, "life-transference");
+  bind(resolveMelfsAcidArrow, "melfs-acid-arrow");
+  bind(resolveThunderwave, "thorn-whip", "thunderwave");
+  bind(resolveMistyStep, "misty-step");
+  bind(applyRayOfEnfeeblement, "ray-of-enfeeblement");
+  bind(applyRimesBindingIce, "rimes-binding-ice");
+  bind(applyShadowOfMoil, "shadow-of-moil");
+  bind(resolveShockingGrasp, "shocking-grasp");
+  bind(removeConcentrationIfNoFailedSave, "hold-person", "hypnotic-pattern", "tashas-caustic-brew");
+  bind(applySpiritShroud, "spirit-shroud");
+  bind(applyOtherworldlyGuise, "tashas-otherworldly-guise");
+  bind(resolveVortexWarp, "vortex-warp");
+  bind(applyWardingBond, "warding-bond");
+  bind(applyWitherAndBloom, "wither-and-bloom");
+  return table;
+}
+const operations = spellPrograms();
+
+function spellProgram(identifier) {
+  const apply = operations.get(identifier);
+  // Midi may update the set of saves after the initial finish.
+  return {name:apply?.name ?? "normalizeSpellOvertime", repeat:apply === removeConcentrationIfNoFailedSave,
+    run:context => resolveExpanded(context, {identifier, apply})};
+}
+
 export async function finishExpandedSpell(context = {}) {
+  return resolveExpanded(context);
+}
+
+async function resolveExpanded(context, program) {
   const {workflow} = context;
+  if (consents.has(workflow)) {
+    // Older Midi versions may lack the queue method. Respect the choice at resolution.
+    const accepted = values(workflow.targets).find(token => acceptsSpell(workflow, token));
+    if (accepted && !workflow.aborted) {
+      workflow.saves?.delete?.(accepted);
+      (workflow.failedSaves ??= new Set()).add(accepted);
+    }
+    clearSpellConsent(workflow);
+  }
   const item = itemDocument(context);
   const identifier = spellIdentifier(context);
   if (!workflow || workflow.aborted || !item || !identifier) return;
@@ -1418,101 +1567,92 @@ export async function finishExpandedSpell(context = {}) {
   if (key === "investitureOfStoneEarthquake") return applySimpleProne(workflow);
   if (["investitureOfFlameFire", "investitureOfIceCone", "flameBladeEvoke", "flameBladeScimitar"].includes(key)) return;
 
-  if (AURA_SPELLS.has(identifier)) return createAuraSource(workflow, item, identifier);
-  if (SMITE_SPELLS.has(identifier)) return createSmiteEffect(workflow, item, identifier);
+  const apply = program?.identifier === identifier ? program.apply : operations.get(identifier);
+  if (apply) return eachPersonal(workflow, view=>apply(view, item, identifier, key));
+}
 
-  switch (identifier) {
-    case "antagonize": return applyAntagonize(workflow, item);
-    case "arms-of-hadar":
-      for (const target of targetDocuments(workflow, "failedSaves")) globalThis.MidiQOL?.setReactionUsed?.(target.actor);
-      return;
-    case "beacon-of-hope": return applyBeaconOfHope(workflow, item);
-    case "borrowed-knowledge":
-    case "skill-empowerment": return applySkillSelection(workflow, item, identifier);
-    case "chain-lightning": return applyChainLightning(workflow, item);
-    case "chill-touch": return applyChillTouch(workflow, item);
-    case "detect-magic": return applySelfBuff(workflow, item, identifier, {}, [], {seconds: 600});
-    case "earth-tremor":
-      await applySimpleProne(workflow);
-      if (await cat.utils.dialogUtils.confirm(item.name, "Il terreno nell’area è terra o pietra smossa?")) {
-        await createSpellArea(workflow, item, {rule: identifier, radius: 10, seconds: 0});
-      }
-      return;
-    case "ice-storm": return createSpellArea(workflow, item, {rule: identifier, radius: 20, seconds: 6});
-    case "sapping-sting":
-    case "tidal-wave": return applySimpleProne(workflow);
-    case "destructive-wave": await applySimpleProne(workflow); return;
-    case "disintegrate":
-      for (const entry of values(workflow.damageList)) {
-        if (Number(entry?.newHP ?? 1) > 0) continue;
-        const target = targetDocuments(workflow).find(token =>
-          [token.id, token.uuid, token.actor?.id, token.actor?.uuid].includes(entry?.targetUuid ?? entry?.actorUuid)
-        );
-        if (target?.actor?.type === "character") await applyCondition(target.actor, "dead");
-      }
-      return;
-    case "eldritch-blast":
-    case "magic-missile":
-    case "scorching-ray": return applyMultiProjectile(workflow, item, identifier);
-    case "elemental-weapon": return applyElementalWeapon(workflow, item);
-    case "enlarge-reduce": return applyEnlargeReduce(workflow, item);
-    case "faerie-fire": return applyFaerieFire(workflow, item);
-    case "far-step":
-      await teleport(tokenDocument(workflow.token ?? actorToken(workflow.actor)));
-      if (key !== "farStepTeleport") {
-        const activity = activityByKey(item, "farStepTeleport");
-        return applySelfBuff(workflow, item, identifier, {}, [], {seconds: 60, unhideActivities: activity ? [activity.id] : []});
-      }
-      return;
-    case "fire-shield": return applyFireShield(workflow, item);
-    case "flame-blade":
-    case "shadow-blade": return applyGeneratedBlade(workflow, item, identifier);
-    case "fly": return applyFly(workflow, item);
-    case "green-flame-blade": return applyGreenFlameBlade(workflow, item);
-    case "grease":
-      await applySimpleProne(workflow);
-      return createSpellArea(workflow, item, {rule: identifier, radius: 5, seconds: 60});
-    case "guardian-of-nature": return applyGuardianOfNature(workflow, item);
-    case "heroism": return applyHeroism(workflow, item);
-    case "hex":
-    case "hunters-mark": return applyMark(workflow, item, identifier);
-    case "investiture-of-flame":
-    case "investiture-of-ice":
-    case "investiture-of-stone":
-      if (workflow.activity?.type !== "utility") return;
-      return applyInvestiture(workflow, item, identifier);
-    case "life-transference": return applyLifeTransference(workflow, item);
-    case "melfs-acid-arrow":
-      if (!hasHit(workflow) && targetDocuments(workflow).length) {
-        return rollDamageAgainst(item, targetDocuments(workflow)[0], String(Math.floor(totalDamage(workflow) / 2)), "acid");
-      }
-      return;
-    case "thorn-whip":
-    case "thunderwave": return applyMovementSpell(workflow, identifier);
-    case "misty-step": return teleport(tokenDocument(workflow.token ?? actorToken(workflow.actor)));
-    case "ray-of-enfeeblement": return applyRayOfEnfeeblement(workflow, item);
-    case "rimes-binding-ice": return applyRimesBindingIce(workflow, item);
-    case "shadow-of-moil": return applyShadowOfMoil(workflow, item);
-    case "shocking-grasp":
-      for (const target of targetDocuments(workflow, "hitTargets")) globalThis.MidiQOL?.setReactionUsed?.(target.actor);
-      return;
-    case "hold-person":
-    case "hypnotic-pattern":
-    case "tashas-caustic-brew": return removeConcentrationIfNoFailedSave(workflow, item);
-    case "spirit-shroud": return applySpiritShroud(workflow, item);
-    case "tashas-otherworldly-guise": return applyOtherworldlyGuise(workflow, item);
-    case "vortex-warp":
-      for (const target of targetDocuments(workflow, "failedSaves")) {
-        const consent = effectByState(target.actor, "vortex-warp-consent", state => state.kind === "voluntary-fail");
-        if (consent) await removeEffect(consent);
-        await teleportFromSource(target, tokenDocument(workflow.token ?? actorToken(workflow.actor)));
-      }
-      return;
-    case "warding-bond": return applyWardingBond(workflow, item);
-    case "wither-and-bloom": return applyWitherAndBloom(workflow, item);
-    default:
-      if (!SIMPLE_NATIVE_SPELLS.has(identifier)) return;
+async function resolveArmsOfHadar(workflow, item, identifier, key) {
+  for (const target of targetDocuments(workflow, "failedSaves")) combatService()?.setReactionUsed?.(target.actor);
+  return;
+}
+
+async function resolveDetectMagic(workflow, item, identifier, key) {
+  return applySelfBuff(workflow, item, identifier, {}, [], {seconds: 600});
+}
+
+async function resolveEarthTremor(workflow, item, identifier, key) {
+  await applySimpleProne(workflow);
+  if (await toolkit().utils.dialogUtils.confirm(item.name, "Il terreno nell’area è terra o pietra smossa?")) {
+    await createSpellArea(workflow, item, {rule: identifier, radius: 10, seconds: 0});
   }
+  return;
+}
+
+async function resolveIceStorm(workflow, item, identifier, key) {
+  return createSpellArea(workflow, item, {rule: identifier, radius: 20, seconds: 6});
+}
+
+async function resolveDestructiveWave(workflow, item, identifier, key) {
+  await applySimpleProne(workflow); return;
+}
+
+async function resolveDisintegrate(workflow, item, identifier, key) {
+  for (const entry of values(workflow.damageList)) {
+    if (Number(entry?.newHP ?? 1) > 0) continue;
+    const target = damageTarget(workflow, entry);
+    if (target?.actor?.type !== "character" || entry.isHit === false || entry.wasHit === false) continue;
+    await whenDamageApplied(workflow, target, "Disintegrate", async () => {
+      if (entry.oldHP <= 0 || target.actor.system?.attributes?.hp?.value !== 0) return;
+      await applyCondition(target.actor, "dead");
+    }, entry);
+  }
+  return;
+}
+
+async function resolveFarStep(workflow, item, identifier, key) {
+  await teleport(workflow);
+  if (key !== "farStepTeleport") {
+    const activity = activityByKey(item, "farStepTeleport");
+    return applySelfBuff(workflow, item, identifier, {}, [], {seconds: 60, unhideActivities: activity ? [activity.id] : []});
+  }
+  return;
+}
+
+async function resolveGrease(workflow, item, identifier, key) {
+  await applySimpleProne(workflow);
+  return createSpellArea(workflow, item, {rule: identifier, radius: 5, seconds: 60});
+}
+
+async function resolveInvestitureOfStone(workflow, item, identifier, key) {
+  if (workflow.activity?.type !== "utility") return;
+  return applyInvestiture(workflow, item, identifier);
+}
+
+async function resolveMelfsAcidArrow(workflow, item, identifier, key) {
+  if (!hasHit(workflow) && targetDocuments(workflow).length) {
+    return rollDamageAgainst(item, targetDocuments(workflow)[0], String(Math.floor(totalDamage(workflow) / 2)), "acid");
+  }
+  return;
+}
+
+async function resolveThunderwave(workflow, item, identifier, key) {
+  return applyMovementSpell(workflow, identifier);
+}
+
+async function resolveMistyStep(workflow, item, identifier, key) {
+  return teleport(workflow);
+}
+
+async function resolveShockingGrasp(workflow, item, identifier, key) {
+  for (const target of targetDocuments(workflow, "hitTargets")) combatService()?.setReactionUsed?.(target.actor);
+  return;
+}
+
+async function resolveVortexWarp(workflow, item, identifier, key) {
+  for (const target of targetDocuments(workflow, "failedSaves")) {
+    await teleportFromSource(target, tokenDocument(workflow.token ?? actorToken(workflow.actor)));
+  }
+  return;
 }
 
 async function originItem(effect) {
@@ -1527,7 +1667,7 @@ async function rollDamageAgainst(item, target, formula, damageType, activity) {
   if (!item || !target) return null;
   let data;
   if (activity) {
-    data = globalThis.cat.utils.activityUtils.getDamageModifiedActivityData(activity, formula, {types: [damageType]});
+    data = toolkit().utils.activityUtils.getDamageModifiedActivityData(activity, formula, {types: [damageType]});
   } else {
     data = {
       _id: "KhzExpandedDmg1",
@@ -1594,7 +1734,7 @@ async function resolveWeaponTrigger(effect, state, workflow) {
       await slide(primary, tokenDocument(workflow.token), 10, false);
     }
     if (identifier === "staggering-smite" && targetDocuments(result, "failedSaves").length) {
-      await globalThis.MidiQOL?.setReactionUsed?.(primary.actor);
+      await combatService()?.setReactionUsed?.(primary.actor);
     }
   }
 
@@ -1634,14 +1774,14 @@ export async function expandedEffectDamageBonuses({document, workflow} = {}) {
   if (!document || !workflow || !state.identifier) return;
   if (state.kind === "weapon-trigger") return resolveWeaponTrigger(document, state, workflow);
   if (state.kind === "mark-source") {
-    if (!hasHit(workflow) || !globalThis.cat.utils.workflowUtils.isAttackType(workflow, "attack")) return;
+    if (!hasHit(workflow) || !toolkit().utils.workflowUtils.isAttackType(workflow, "attack")) return;
     if (state.identifier === "hunters-mark" && !isWeaponAttack(workflow)) return;
     const hit = firstHit(workflow);
     if (!sameTokenReference(state.targetUuid, hit)) return;
     return bonusDamage(workflow, state.formula ?? "1d6", state.identifier === "hunters-mark" ? workflow.defaultDamageType : (state.damageType || "necrotic"));
   }
   if (state.identifier === "spirit-shroud" && state.kind === "self-buff") {
-    if (!globalThis.cat.utils.workflowUtils.isAttackType(workflow, "attack")) return;
+    if (!toolkit().utils.workflowUtils.isAttackType(workflow, "attack")) return;
     const hit = firstHit(workflow);
     if (!hit) return;
     const source = tokenDocument(workflow.token ?? actorToken(workflow.actor));
@@ -1662,15 +1802,16 @@ export async function expandedEffectDamageBonuses({document, workflow} = {}) {
 export async function expandedEffectOnHit({document, workflow} = {}) {
   const state = effectState(document);
   if (!document || !workflow || !state.identifier || workflow.workflowOptions?.khuzoeExpandedDamage) return;
+  if(state.retaliate)return onSpellHit(document,workflow);
   if (!["fire-shield", "shadow-of-moil"].includes(state.identifier)) return;
   if (state.identifier === "fire-shield" && !isMeleeAttack(workflow)) return;
   if (state.identifier === "shadow-of-moil"
-    && !globalThis.cat.utils.workflowUtils.isAttackType?.(workflow, "attack")) return;
+    && !toolkit().utils.workflowUtils.isAttackType?.(workflow, "attack")) return;
   const attacker = tokenDocument(workflow.token);
   const owner = actorToken(document.parent);
   if (!attacker || !owner) return;
   const maxDistance = state.identifier === "fire-shield" ? 5 : 10;
-  if (globalThis.cat.utils.tokenUtils.getDistance(owner, attacker, {wallsBlock: true}) > maxDistance) return;
+  if (toolkit().utils.tokenUtils.getDistance(owner, attacker, {wallsBlock: true}) > maxDistance) return;
   const item = await originItem(document);
   const activity = state.damageActivityId ? item?.system?.activities?.get?.(state.damageActivityId) : null;
   return rollDamageAgainst(item, attacker, state.formula ?? "2d8", state.damageType ?? "fire", activity);
@@ -1710,8 +1851,26 @@ export function expandedEffectFlatReduction({document, workflow, ditem} = {}) {
   if (reduction > 0) adjustAppliedDamage(ditem, -reduction);
 }
 
+const damageChecks=new WeakMap();
 export async function expandedEffectDamageComplete({document, workflow, ditem} = {}) {
   const state = effectState(document);
+  if(state.other&&workflow&&!workflow.aborted&&ditem){
+      const target=damageTarget(workflow,ditem);
+      if(target?.actor===document.parent&&appliedDamageAmount(ditem)>0)
+        return whenDamageApplied(workflow,target,"Legame "+document.uuid,()=>onLinkedLoss(document,appliedDamageAmount(ditem)),ditem);
+    }
+    if(document&&workflow&&!workflow.aborted&&ditem&&state.engine32&&state.damageSave){
+    const target=damageTarget(workflow,ditem);
+    if(!target?.actor||target.actor!==document.parent||!(appliedDamageAmount(ditem)>0))return;
+    return whenDamageApplied(workflow,target,"TS "+document.uuid,async()=>{
+      if(workflow.aborted||!Array.from(document.parent.effects.values()).includes(document))return;
+      let seen=damageChecks.get(ditem);
+      if(!seen)damageChecks.set(ditem,seen=new WeakSet());
+      if(seen.has(document))return;
+      seen.add(document);
+      await repeatSave({document,token:target,actor:document.parent},true);
+    },ditem);
+  }
   if (!document || !workflow || !ditem || state.identifier !== "warding-bond" || state.kind !== "bond-target") return;
   const visited = workflow.workflowOptions?.khuzoeWardingVisited ?? [];
   const amount = appliedDamageAmount(ditem);
@@ -1721,7 +1880,7 @@ export async function expandedEffectDamageComplete({document, workflow, ditem} =
   const activity = activityByKey(item, "wardingBondDamage");
   if (!sourceToken || !item || visited.includes(sourceToken.actor?.uuid)) return;
   const data = activity
-    ? globalThis.cat.utils.activityUtils.getDamageModifiedActivityData(activity, String(amount), {types: [workflow.defaultDamageType ?? "force"]})
+    ? toolkit().utils.activityUtils.getDamageModifiedActivityData(activity, String(amount), {types: [workflow.defaultDamageType ?? "force"]})
     : null;
   if (!data) return;
   const typed = values(ditem.damageDetail).filter(part => Number(part.value) > 0 && !["none", "healing", "temphp", "maximum", "vitality", "midi-none"].includes(part.type));
@@ -1734,16 +1893,38 @@ export async function expandedEffectDamageComplete({document, workflow, ditem} =
       return {number: null, denomination: 0, bonus: "", types: [part.type], custom: {enabled: true, formula: String(value)}, scaling: {mode: "", number: null}};
     });
   }
-  (workflow.khuzoeWardingTransfers ??= []).push({data, item, sourceToken, visited: [...visited, document.parent?.uuid, sourceToken.actor?.uuid].filter(Boolean)});
+  const transfer = {data, item, sourceToken, visited: [...visited, document.parent?.uuid, sourceToken.actor?.uuid].filter(Boolean)};
+  if (!automaticDamage(workflow, document.parent)) {
+    const target = damageTarget(workflow, ditem);
+    return whenDamageApplied(workflow, target, "Warding Bond", async () => {
+      (workflow.khuzoeWardingTransfers ??= []).push(transfer);
+      await resolveWardingBondTransfers(workflow);
+    }, ditem);
+  }
+  (workflow.khuzoeWardingTransfers ??= []).push(transfer);
 }
 
 export async function resolveWardingBondTransfers(workflow) {
   const queue = workflow?.khuzoeWardingTransfers;
   if (!queue?.length) return;
   workflow.khuzoeWardingTransfers = [];
-  for (const entry of queue) await runSyntheticActivityData(entry.data, entry.item, [entry.sourceToken], {
-    options: {workflowOptions: {targetConfirmation: "none", khuzoeWardingBond: true, khuzoeWardingVisited: entry.visited}}
-  });
+  if (workflow.aborted) return;
+  const outcomes = workflow.khuzoeWardingResults ??= [];
+  for (const entry of queue) {
+    let status;
+    try {
+      const result = await runSyntheticActivityData(entry.data, entry.item, [entry.sourceToken], {
+        options: {workflowOptions: {targetConfirmation: "none", khuzoeWardingBond: true, khuzoeWardingVisited: entry.visited}}
+      });
+      status = result && !result.aborted ? "eseguito" : "annullato";
+    } catch (error) {
+      status = "errore";
+      console.error("Khuzoe | Warding Bond", error);
+    }
+    outcomes.push({tokenUuid: entry.sourceToken.uuid, status});
+    trace(executionId(workflow), "Warding Bond", status, {target: outcomes.length});
+    if (status !== "eseguito") khuzoeLog.warn(`Warding Bond · Verifica il trasferimento ${outcomes.length}.`);
+  }
 }
 
 export async function expandedEffectDamageRoll({document, workflow} = {}) {
@@ -1796,7 +1977,8 @@ export function expandedEffectAttackContext({document, workflow} = {}) {
   if (targetsCaster) workflow.disadvantage = true;
 }
 
-export async function expandedEffectTurnStart({document, actor} = {}) {
+export async function expandedEffectTurnStart({document, actor,token} = {}) {
+  if(effectState(document).tick)return spellTurn(document,"start",token);
   const state = effectState(document);
   actor ??= document?.parent;
   if (!document || !actor || state.identifier !== "heroism" || state.kind !== "heroism") return;
@@ -1812,14 +1994,14 @@ export async function expandedSceneTurnStart({document, token} = {}) {
   const item = await originItem(document), source = tokenDocument(actorToken(document.parent));
   if (!item || !isAuraCreature(source) || source.uuid === target.uuid || !sameScene(source, target)
     || circularAuraTokenDistance(source, target) > 10 + 1e-6) return;
-  if (globalThis.MidiQOL?.canSee && !MidiQOL.canSee(source.object ?? source, target.object ?? target)) return;
-  const selected = await cat.utils.dialogUtils.confirm(item.name, `${target.name} inizia il turno entro 10 piedi: ridurre la sua velocità di 10 piedi?`,
-    {userId: cat.utils.queryUtils.firstOwner(item.actor, true)});
+  if (combatService()?.canSee && !combatService().canSee(source.object ?? source, target.object ?? target)) return;
+  const selected = await toolkit().utils.dialogUtils.confirm(item.name, `${target.name} inizia il turno entro 10 piedi: ridurre la sua velocità di 10 piedi?`,
+    {userId: toolkit().utils.queryUtils.firstOwner(item.actor, true)});
   if (!selected) return;
   const effects = await createEffect(target.actor, item, {identifier: "spirit-shroud-slow", state: {kind: "slow"},
     seconds: 12, specialDuration: ["turnStartSource"],
     effectChanges: changes({key: "system.attributes.movement.all", value: "-10"}), macroGroups: []});
-  if (effects?.length) await cat.utils.documentUtils.makeDependent(document, effects);
+  if (effects?.length) await toolkit().utils.documentUtils.makeDependent(document, effects);
 }
 
 async function flameHeat(effect, target, phase = "move", context = {}) {
@@ -1828,7 +2010,7 @@ async function flameHeat(effect, target, phase = "move", context = {}) {
   const source = tokenDocument(actorToken(effect.parent));
   target = tokenDocument(target);
   if (!source || !target?.actor || source.uuid === target.uuid || !sameScene(source, target)
-    || cat.utils.tokenUtils.getDistance(source, target) > 5) return;
+    || toolkit().utils.tokenUtils.getDistance(source, target) > 5) return;
   return withDocumentLock(effect, `heat:${target.uuid}`, async () => {
     const stamp = `${combatTurnKey(context) ?? game.time.worldTime}:${phase}`;
     const stamps = effectState(effect).heatStamps ?? {};
@@ -1920,12 +2102,14 @@ export async function expandedEffectDeleted({document, actor} = {}) {
   const state = effectState(document);
   actor ??= document?.parent;
   if (!document || !actor) return;
+  if(state.library&&state.suspended)await resumeEffects(actor,state);
+  if (state.engine32 && state.after) await onHasteEnded(document, actor, state);
   if (state.identifier === "heroism" && state.kind === "heroism") {
     await removeOwnedTemporaryHP(actor, document);
   }
   if (state.kind === "generated-item" && state.itemUuid) {
     const generated = await globalThis.fromUuid?.(state.itemUuid);
-    if (generated) await globalThis.cat.utils.documentUtils.deleteDocument(generated);
+    if (generated) await toolkit().utils.documentUtils.deleteDocument(generated);
   }
   if (state.kind === "size") {
     const replacement = values(actor.effects).some(effect => effect !== document
@@ -1950,21 +2134,20 @@ export async function expandedEffectDeleted({document, actor} = {}) {
 }
 
 export function registerExpandedSpells2014(api) {
-  const macros = [];
-  for (const spell of EXPANDED_SPELL_CATALOG) {
-    macros.push(api.registerFnMacro({
-      source: MODULE_ID,
-      rules: RULES,
-      identifier: spell.identifier,
-      roll: [
-        {pass: "itemPreambleComplete", macro: prepareExpandedSpell, priority: 20},
-        {pass: "itemDamage", macro: adjustExpandedSpellTargetDamage, priority: 20},
-        {pass: "itemDamageRoll", macro: modifyExpandedSpellDamage, priority: 40},
-        {pass: "itemDamageRollBonuses", macro: addExpandedSpellDamage, priority: 50},
-        {pass: "itemRollFinished", macro: finishExpandedSpell, priority: 80}
-      ]
-    }));
-  }
+  const handlers = {
+    itemPreambleComplete: [prepareExpandedSpell, 20],
+    itemDamage: [adjustExpandedSpellTargetDamage, 20],
+    itemDamageRoll: [modifyExpandedSpellDamage, 40],
+    itemDamageRollBonuses: [addExpandedSpellDamage, 50],
+    itemRollFinished: [finishExpandedSpell, 80]
+  };
+  const macros = EXPANDED_SPELL_CATALOG.map(spell => api.registerFnMacro({
+    source: MODULE_ID, rules: RULES, identifier: spell.identifier,
+    roll: spell.passes.map(pass => {
+      const [macro, priority] = handlers[pass];
+      return {pass, macro, priority, ...(pass === "itemRollFinished" ? {engine:spellProgram(spell.identifier)} : {})};
+    })
+  }));
   macros.push(api.registerFnMacro({
     source: MODULE_ID,
     rules: RULES,
@@ -1980,6 +2163,7 @@ export function registerExpandedSpells2014(api) {
     ],
     combat: [
       {pass: "actorTurnStart", macro: expandedEffectTurnStart, priority: 50},
+      {pass: "actorTurnEnd", macro: async c=>{await spellTurn(c.document,"end",c.token);return repeatSave(c);}, priority: 50},
       {pass: "sceneTurnStart", macro: expandedSceneTurnStart, priority: 50, canOverlap: true},
       {pass: "sceneTurnEnd", macro: context => flameHeat(context.document, context.token, "end", context), priority: 50, canOverlap: true}
     ],

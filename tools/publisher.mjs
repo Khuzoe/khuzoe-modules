@@ -88,6 +88,10 @@ export async function collectModule(root, id, config) {
   }
   // Copy the complete runtime trees; for packs include only paths declared by this version.
   for (const dir of ['scripts', 'styles', 'templates', 'lang', 'assets', 'icons', 'images', 'fonts', 'lib']) await add(dir, true);
+  const runtimeFiles = config.moduleRuntimeFiles?.[id] ?? [];
+  if (!Array.isArray(runtimeFiles) || runtimeFiles.some(name => typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.(?:mjs|js|css)$/.test(name)))
+    throw new Error(`${id}: elenco dei file runtime non valido`);
+  for (const name of runtimeFiles) await add(name);
   for (const pack of manifest.packs ?? []) await add(pack.path);
   for (const name of ['README.md', 'CHANGELOG.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.md']) await add(name, true);
   for (const name of [...(manifest.esmodules ?? []), ...(manifest.scripts ?? []), ...(manifest.styles ?? []).map(s => typeof s === 'string' ? s : s.src), ...(manifest.languages ?? []).map(l => l.path)]) {

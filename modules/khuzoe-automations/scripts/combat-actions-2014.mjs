@@ -1,3 +1,6 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
 import {slideTokenFeet} from "./movement-compat.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
@@ -70,13 +73,38 @@ function sameScene(source, target) {
 }
 
 function notify(message, type = "warn") {
-  globalThis.ui?.notifications?.[type]?.(message);
+  khuzoeLog[type]?.(message);
 }
 
 function abort(workflow, message) {
   notify(message);
   if (workflow) workflow.aborted = true;
   return false;
+}
+
+// Resolve each contest independently. One cancelled defence never cancels
+// the other selected tokens or replays an earlier successful contest.
+async function contests(context, resolve) {
+  const {workflow} = context;
+  if (!workflow || workflow.aborted) return false;
+  const targets = values(workflow.targets);
+  if (targets.length < 2) return resolve(context);
+  const seen = new Set();
+  let success = false;
+  for (const target of targets) {
+    if (workflow.aborted) break;
+    const key = tokenDocument(target)?.uuid ?? target;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      const row = {token:workflow.token, item:workflow.item, targets:new Set([target])};
+      if (await resolve({...context,workflow:row})) success = true;
+    } catch (error) {
+      console.warn("Khuzoe | Prova contrapposta non completata", error);
+      notify("Prova non completata per una creatura. Le altre proseguono.");
+    }
+  }
+  return success;
 }
 
 function resolveContestants(workflow, item) {
@@ -96,7 +124,7 @@ function resolveContestants(workflow, item) {
 }
 
 function ownerUserId(document) {
-  const firstOwner = globalThis.cat?.utils?.queryUtils?.firstOwner;
+  const firstOwner = toolkit()?.utils?.queryUtils?.firstOwner;
   return firstOwner?.(document, true) ?? globalThis.game?.user?.id;
 }
 
@@ -105,7 +133,7 @@ async function chooseSkill(actor, title, prompt) {
     ["Atletica (FOR)", "ath", {image: "icons/skills/melee/unarmed-punch-fist-yellow-red.webp"}],
     ["Acrobazia (DES)", "acr", {image: "icons/skills/movement/figure-running-gray.webp"}]
   ];
-  return globalThis.cat?.utils?.dialogUtils?.buttonDialog?.(
+  return toolkit()?.utils?.dialogUtils?.buttonDialog?.(
     title,
     prompt,
     buttons,
@@ -114,7 +142,7 @@ async function chooseSkill(actor, title, prompt) {
 }
 
 async function contestedAthletics(source, target, targetSkill, item, {sourceSkill = "ath"} = {}) {
-  const contestedRoll = globalThis.MidiQOL?.contestedRoll;
+  const contestedRoll = combatService()?.contestedRoll;
   if (typeof contestedRoll !== "function") throw new Error("Midi-QOL.contestedRoll non disponibile.");
   const result = await contestedRoll({
     source: {token: tokenObject(source), rollType: "skill", ability: sourceSkill, rollOptions: {}},
@@ -168,7 +196,7 @@ function effectData({name, img, origin, identifier, role, source, target, linked
 }
 
 async function createEffects(actor, datas) {
-  return globalThis.cat?.utils?.effectUtils?.createEffects?.(actor, datas, {rules: RULES}) ?? [];
+  return toolkit()?.utils?.effectUtils?.createEffects?.(actor, datas, {rules: RULES}) ?? [];
 }
 
 async function deleteDocumentSafely(document) {
@@ -176,7 +204,7 @@ async function deleteDocumentSafely(document) {
   try {
     const current = document.uuid && globalThis.fromUuid ? await globalThis.fromUuid(document.uuid) : document;
     if (!current) return false;
-    const remove = globalThis.cat?.utils?.documentUtils?.deleteDocument;
+    const remove = toolkit()?.utils?.documentUtils?.deleteDocument;
     if (typeof remove === "function") await remove(current);
     else await current.delete?.();
     return true;
@@ -199,7 +227,7 @@ async function ensureEscapeItem(actor) {
   delete data._key;
   data.flags ??= {};
   data.flags[MODULE_ID] = {...(data.flags[MODULE_ID] ?? {}), generatedGrappleEscape: true};
-  await globalThis.cat.utils.documentUtils.createEmbeddedDocuments(actor, "Item", [data]);
+  await toolkit().utils.documentUtils.createEmbeddedDocuments(actor, "Item", [data]);
   return true;
 }
 
@@ -258,8 +286,9 @@ async function applyGrapple(item, source, target) {
   })]);
   if (!sourceEffect) throw new Error("Creazione dell'effetto del grappler non riuscita.");
 
+  let targetEffect;
   try {
-    const [targetEffect] = await createEffects(targetActor, [effectData({
+    [targetEffect] = await createEffects(targetActor, [effectData({
       name: `Afferrato da ${source.name ?? sourceActor.name}`,
       img: item.img,
       origin: item.uuid,
@@ -275,37 +304,49 @@ async function applyGrapple(item, source, target) {
     await updateDocumentSafely(sourceEffect, {
       [`flags.${MODULE_ID}.${GRAPPLE_STATE}.linkedEffectUuid`]: targetEffect.uuid
     });
-    await globalThis.cat?.utils?.documentUtils?.makeDependent?.(sourceEffect, [targetEffect]);
+    await toolkit()?.utils?.documentUtils?.makeDependent?.(sourceEffect, [targetEffect]);
     await ensureEscapeItem(targetActor);
     return true;
   } catch (error) {
     await deleteDocumentSafely(sourceEffect);
+    // The dependency may not have been created when the link failed.
+    await deleteDocumentSafely(targetEffect);
     throw error;
   }
 }
 
-export async function useGrapple({workflow, item} = {}) {
+export const useGrapple = (context = {}) => resolveGrapple(context, rollGrapple);
+
+// The adjudicator only resolves a single opposed roll. Selection, target
+// eligibility and the lifetime of the linked effects belong to the engine.
+export function resolveGrapple(context, adjudicate) {
+  return contests(context, entry => singleGrapple(entry, adjudicate));
+}
+async function singleGrapple({workflow, item} = {}, adjudicate) {
   item ??= workflow?.item;
   if (!workflow || itemIdentifier(item) !== GRAPPLE_IDENTIFIER) return false;
   const context = resolveContestants(workflow, item);
   if (!context) return false;
 
-  const targetSkill = await chooseSkill(
-    context.targetActor,
-    item.name,
-    `<p><strong>${context.target.name ?? context.targetActor.name}</strong>: scegli come opporti al tentativo di afferrare.</p>`
-  );
-  if (!targetSkill) return abort(workflow, `${item.name}: prova annullata.`);
-
-  const result = await contestedAthletics(context.source, context.target, targetSkill, item);
+  const result = await adjudicate(context, item);
   if (!Number.isFinite(result)) return abort(workflow, `${item.name}: prova contrapposta annullata.`);
   if (result <= 0) {
     notify(`${item.name}: il difensore resiste al tentativo.`, "info");
     return false;
   }
-
+  if (workflow.aborted) return false;
   await applyGrapple(item, context.source, context.target);
   return true;
+}
+
+async function rollGrapple(context, item) {
+  const targetSkill = await chooseSkill(
+    context.targetActor,
+    item.name,
+    `<p><strong>${context.target.name ?? context.targetActor.name}</strong>: scegli come opporti al tentativo di afferrare.</p>`
+  );
+  if (!targetSkill) return;
+  return contestedAthletics(context.source, context.target, targetSkill, item);
 }
 
 async function chooseGrappler(item, target, effects) {
@@ -318,7 +359,7 @@ async function chooseGrappler(item, target, effects) {
   if (!choices.length) return null;
   if (choices.length === 1) return choices[0];
 
-  const selected = await globalThis.cat?.utils?.dialogUtils?.buttonDialog?.(
+  const selected = await toolkit()?.utils?.dialogUtils?.buttonDialog?.(
     item.name,
     "Scegli da quale creatura tentare di liberarti.",
     choices.map(choice => [
@@ -360,7 +401,8 @@ export async function useGrappleEscape({workflow, item} = {}) {
   return true;
 }
 
-export async function useShove({workflow, item} = {}) {
+export const useShove = (context = {}) => contests(context, singleShove);
+async function singleShove({workflow, item} = {}) {
   item ??= workflow?.item;
   if (!workflow || itemIdentifier(item) !== SHOVE_IDENTIFIER) return false;
   const context = resolveContestants(workflow, item);
@@ -380,14 +422,14 @@ export async function useShove({workflow, item} = {}) {
     return false;
   }
 
-  const choice = await globalThis.cat.utils.dialogUtils.buttonDialog(item.name, "Scegli l'esito della spinta riuscita.", [
+  const choice = await toolkit().utils.dialogUtils.buttonDialog(item.name, "Scegli l'esito della spinta riuscita.", [
     ["Spingi di 5 ft", "push", {image: "icons/skills/movement/arrow-right-white.webp"}],
     ["Butta a terra", "prone", {image: "icons/svg/falling.svg"}]
   ], {displayAsRows: true, userId: ownerUserId(context.sourceActor)});
   if (!choice) return abort(workflow, `${item.name}: scelta annullata.`);
 
   if (choice === "prone") {
-    await globalThis.cat?.utils?.actorUtils?.applyConditions?.(context.targetActor, ["prone"]);
+    await toolkit()?.utils?.actorUtils?.applyConditions?.(context.targetActor, ["prone"]);
     return true;
   }
 
@@ -465,7 +507,7 @@ export const COMBAT_ACTION_AUTOMATIONS = Object.freeze([
     version: VERSION,
     uuid: SHOVE_UUID,
     type: "feat",
-    notes: "Azione Shove 2014: prova contrapposta, scelta tra prone e spinta di 5 ft, collisioni e muri gestiti da CAT."
+    notes: "Azione Shove 2014: prova contrapposta, scelta tra prone e spinta di 5 ft, spostamento gestito dal motore."
   }
 ]);
 

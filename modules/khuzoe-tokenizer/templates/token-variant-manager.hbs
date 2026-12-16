@@ -13,7 +13,7 @@
     <div class="ktz-variant-manager-row is-base">
       <span class="ktz-variant-manager-preview">
         {{#if baseToken.src}}
-        <img src="{{baseToken.src}}" alt="{{baseToken.name}}">
+        {{#if baseToken.webm}}<video src="{{baseToken.src}}" muted autoplay loop playsinline aria-label="{{baseToken.name}}"></video>{{else}}<img src="{{baseToken.src}}" alt="{{baseToken.name}}">{{/if}}
         {{else}}
         <i class="fas fa-user"></i>
         {{/if}}
@@ -31,7 +31,7 @@
 
     {{#each variants}}
     <div class="ktz-variant-manager-row" data-variant-id="{{id}}">
-      <span class="ktz-variant-manager-preview"><img src="{{src}}" alt="{{name}}"></span>
+      <span class="ktz-variant-manager-preview">{{#if webm}}<video src="{{src}}" muted autoplay loop playsinline aria-label="{{name}}"></video>{{else}}<img src="{{src}}" alt="{{name}}">{{/if}}</span>
       <label class="ktz-variant-manager-name">
         <span>{{localize "khuzoe-tokenizer.labels.variantName"}}</span>
         <input type="text" value="{{name}}" data-variant-manager-field="name" data-variant-id="{{id}}" {{#if managed}}disabled title="Gestita dalla wiki"{{/if}}>

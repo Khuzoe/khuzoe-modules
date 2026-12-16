@@ -1,3 +1,4 @@
+import { isTokenVideo, tokenWebp } from "./token-webm.mjs";
 import { applyLegacySiteAudio, hasNpcAnimation, exportNpcAnimations, installNpcAnimations } from "./activity-animation-sync.mjs";
 import { applyNpcNativeSheet } from "./npc-native-sheet.mjs";
 import { applyNpcNativeEditor } from "./npc-native-editor.mjs";
@@ -11,6 +12,7 @@ import { getActiveEffectChanges, normalizeActiveEffectChangesV14, normalizeActiv
 import { buildFoundrySyncContract } from "./sync-contract.js";
 import { modernizeSpellPreparationUpdate, normalizePreparedState, readDnd5eSenses, readSpellPreparation, spellPreparationForWiki } from "./dnd5e-fields.js";
 import { NpcDossierVisibilitySync, NPC_VISIBILITY_SETTING } from "./npc-dossier-visibility.mjs";
+import { capabilities as automationCapabilities } from "./khuzoe-rules.mjs";
 import { validateManagedMidiRollConfig } from "./midi-roll-config.mjs";
 import { isTemporaryWikiActor } from "./actor-sync-eligibility.mjs";
 import { captureNpcNativeSnapshot, npcNativeSnapshotEnabled, npcNativeBackfillCandidates, NPC_NATIVE_SNAPSHOT_VERSION } from "./npc-native-snapshot.mjs";
@@ -122,7 +124,9 @@ export function registerManagedActorSync(options = {}) {
     Hooks.on("userConnected", () => {
         if (!game.ready) return;
         npcDossierVisibilitySync.resume();
-        if (canRunManagedActorSync() && (nativeSnapshotBackfillOwner !== game.user.id || nativeSnapshotBackfillQueue.size && !nativeSnapshotBackfillBusy)) queueManagedNpcNativeBackfill();
+        if (!canRunManagedActorSync()) return;
+        if (nativeSnapshotBackfillOwner !== game.user.id) queueManagedNpcNativeBackfill();
+        else scheduleManagedNpcNativeBackfill();
     });
     Hooks.on("updateUser", () => { if (game.ready) npcDossierVisibilitySync.resume(); });
 
@@ -494,6 +498,49 @@ async function applyManagedActorNpcCategory(actor, profile = {}) {
     return true;
 }
 
+// A remote WebP is a wiki rendition. Keep the local WebM, including when
+// a pull races a pending upload or when a revision only edits the actor.
+async function applyTokenizerVariants(api, actor, data, previous = {}) {
+    const local = actor.getFlag?.(TOKENIZER_MODULE_ID, "tokenVariants");
+    const videos = new Map((Array.isArray(local) ? local : [])
+        .filter(v => v?.id && isTokenVideo(v.src || v.path))
+        .map(v => [String(v.id), v]));
+    const state = {};
+    const variants = [];
+    for (const remote of Array.isArray(data.media?.variants) ? data.media.variants : []) {
+        if (!remote?.id || !remote.path) continue;
+        const id = String(remote.id);
+        const video = videos.get(id);
+        const original = video?.src || video?.path;
+        const variant = {
+            ...remote, source: "manual", src: original || toWorkerMediaUrl(remote.path),
+            createdAt: video?.createdAt, updatedAt: video?.updatedAt || data.updatedAt
+        };
+        videos.delete(id);
+        const prior = previous[id];
+        if (video && (!prior?.path || stripCacheBust(original) !== prior.source
+            || (prior.signature && prior.signature !== managedVariantSignature(video, original)))) {
+            // The local change still needs to be published. Never acknowledge
+            // an older remote image as the preview of a new local recording.
+            variants.push(video);
+            if (prior) state[id] = prior;
+            continue;
+        }
+        variants.push(variant);
+        state[id] = {
+            source: stripCacheBust(variant.src), path: remote.path,
+            revision: Number(remote.revision || 1), updatedAt: variant.updatedAt || "",
+            signature: managedVariantSignature(variant, variant.src)
+        };
+    }
+    for (const [id, video] of videos) {
+        variants.push(video);
+        if (previous[id]) state[id] = previous[id];
+    }
+    await api.replaceVariants(actor, { source: "managed-actor", revision: data.revision, variants });
+    return state;
+}
+
 function managedActorBaseMediaNeedsApplication(actor, media = {}) {
     return ["avatar", "token"].some((slot) => {
         const descriptor = media?.[slot];
@@ -502,8 +549,17 @@ function managedActorBaseMediaNeedsApplication(actor, media = {}) {
         const current = slot === "avatar"
             ? String(actor?.img || "")
             : String(actor?.prototypeToken?.texture?.src || actor?.prototypeToken?.img || "");
-        return current !== expected;
+        return !(slot === "token" && isTokenVideo(current)) && current !== expected;
     });
+}
+
+// The Worker stores the hash of the Foundry submission. Its response enriches
+// slots and variants with fields such as presentation and hash. Hashing that
+// response instead would make unchanged media look dirty on each startup.
+function acknowledgedMediaHash(data) {
+    const hash = data?.mediaHash;
+    return typeof hash === "string" && /^fnv1a:[0-9a-f]{8}$/.test(hash)
+        ? hash : hashValue(data?.media || {});
 }
 
 export async function pullManagedActorVariants({ forceIndex = false, actorIds = [], pullCommands = true } = {}) {
@@ -566,26 +622,13 @@ export async function pullManagedActorVariants({ forceIndex = false, actorIds = 
         let pulledVariants = previous.variants || {};
         let variantRevision = previous.variantRevision === undefined ? Number(previous.revision || 0) : Number(previous.variantRevision || 0);
         if (canReplaceVariants && remoteRevision > variantRevision) {
-            const variants = (Array.isArray(payload.data?.media?.variants) ? payload.data.media.variants : []).map((variant) => ({
-                ...variant,
-                src: toWorkerMediaUrl(variant.path),
-                source: "manual",
-                updatedAt: payload.data.updatedAt
-            }));
-            await tokenizerApi.replaceVariants(actor, { source: "managed-actor", revision: payload.data.revision, variants });
-            pulledVariants = Object.fromEntries(variants.map((variant) => [variant.id, {
-                source: stripCacheBust(variant.src),
-                path: variant.path,
-                revision: Number(variant.revision || 1),
-                updatedAt: variant.updatedAt || "",
-                signature: managedVariantSignature(variant, variant.src)
-            }]));
+            pulledVariants = await applyTokenizerVariants(tokenizerApi, actor, payload.data, previous.variants);
             variantRevision = remoteRevision;
         }
         nextState = { ...nextState, [actor.id]: { ...previous,
             revision: remoteRevision,
             variantRevision,
-            mediaHash: hashValue(payload.data.media || {}),
+            mediaHash: acknowledgedMediaHash(payload.data),
             mediaApplicationVersion: mediaApplication.complete
                 ? MANAGED_MEDIA_APPLICATION_VERSION
                 : Number(previous.mediaApplicationVersion || 0),
@@ -644,20 +687,7 @@ async function realignManagedActorAfterConflict(actor, minimumRevision = 0) {
     let variantRevision = previous.variantRevision === undefined ? Number(previous.revision || 0) : Number(previous.variantRevision || 0);
 
     if (canReplaceVariants && remoteRevision > variantRevision) {
-        const variants = (Array.isArray(payload.data?.media?.variants) ? payload.data.media.variants : []).map((variant) => ({
-            ...variant,
-            src: toWorkerMediaUrl(variant.path),
-            source: "manual",
-            updatedAt: payload.data.updatedAt
-        }));
-        await tokenizerApi.replaceVariants(actor, { source: "managed-actor", revision: remoteRevision, variants });
-        pulledVariants = Object.fromEntries(variants.map((variant) => [variant.id, {
-            source: stripCacheBust(variant.src),
-            path: variant.path,
-            revision: Number(variant.revision || 1),
-            updatedAt: variant.updatedAt || "",
-            signature: managedVariantSignature(variant, variant.src)
-        }]));
+        pulledVariants = await applyTokenizerVariants(tokenizerApi, actor, payload.data, previous.variants);
         variantRevision = remoteRevision;
     }
 
@@ -671,7 +701,7 @@ async function realignManagedActorAfterConflict(actor, minimumRevision = 0) {
             ...freshPrevious,
             revision: remoteRevision,
             variantRevision,
-            mediaHash: hashValue(payload.data.media || {}),
+            mediaHash: acknowledgedMediaHash(payload.data),
             mediaApplicationVersion: mediaApplication.complete
                 ? MANAGED_MEDIA_APPLICATION_VERSION
                 : Number(freshPrevious.mediaApplicationVersion || 0),
@@ -695,6 +725,7 @@ async function applyManagedActorBaseMedia(actor, media = {}, previousState = {})
         const revision = Math.max(1, Number(descriptor.revision || 1));
         const remote = withMediaRevision(toWorkerMediaUrl(descriptor.path), revision);
         const current = slot === "avatar" ? actor.img : (actor.prototypeToken?.texture?.src || actor.prototypeToken?.img || "");
+        if (slot === "token" && isTokenVideo(current)) continue;
         const previousSlot = slots[slot] || {};
         const descriptorChanged = stripCacheBust(previousSlot.source || "") !== stripCacheBust(remote)
             || Number(previousSlot.revision || 0) !== revision;
@@ -754,12 +785,14 @@ async function updateLinkedPlacedTokens(actor, tokenPath = "") {
             if (String(token.actorId || "") !== String(actor.id || "") || token.actorLink !== true) continue;
             const activeVariant = String(token.getFlag?.(TOKENIZER_MODULE_ID, "activeTokenVariant") || "base");
             const storedBase = token.getFlag?.(TOKENIZER_MODULE_ID, "tokenVariantBase");
+            const currentTexture = token.texture?.src || token.img || "";
+            const preserveVideo = tokenPath && activeVariant === "base" && isTokenVideo(currentTexture);
             const base = foundry.utils.deepClone(storedBase && typeof storedBase === "object" ? storedBase : {});
             base.width = Number(prototype.width || base.width || token.width || 1);
             base.height = Number(prototype.height || prototype.width || base.height || token.height || token.width || 1);
             base.texture = {
                 ...(storedBase?.texture || {}),
-                src: resolvedTokenPath || token.texture?.src || token.img || ""
+                src: preserveVideo ? currentTexture : (resolvedTokenPath || currentTexture)
             };
             for (const path of ["scaleX", "scaleY", "offsetX", "offsetY", "rotation", "tint", "alphaThreshold"]) {
                 if (prototypeTexture[path] !== undefined) base.texture[path] = prototypeTexture[path];
@@ -791,10 +824,7 @@ async function updateLinkedPlacedTokens(actor, tokenPath = "") {
                         update[`texture.${path}`] = foundry.utils.deepClone(desiredValue);
                     }
                 }
-                if (resolvedTokenPath) {
-                    const current = token.texture?.src || token.img || "";
-                    if (String(current || "") !== resolvedTokenPath) update["texture.src"] = resolvedTokenPath;
-                }
+                if (resolvedTokenPath && !preserveVideo && currentTexture !== resolvedTokenPath) update["texture.src"] = resolvedTokenPath;
             }
             if (Object.keys(update).length > 1) updates.push(update);
         }
@@ -3372,6 +3402,13 @@ async function applyManagedActorCommand(command) {
         return applyManagedDocumentPatches(item, command.patches, async (update) => {
             let requestedActivities = foundry.utils.getProperty(update, "system.activities");
             let requestedEffects = update.effects;
+            const composition = foundry.utils.getProperty(update, "flags.khuzoe-automations.composition");
+            if (composition !== undefined) {
+                const engine = game.modules?.get("khuzoe-automations")?.api?.composition;
+                if (!engine?.native || engine.version !== 1) throw new Error("Automazioni Khuzoe non disponibili su questo mondo.");
+                engine.validate(composition, requestedActivities ?? readManagedCommandPath(item, "system.activities"),
+                    {catalog:engine.catalog??1,items:actor.items?.values?.()??[],except:item.id});
+            }
             const midiConfig = foundry.utils.getProperty(update, "flags.khuzoe-automations.midiRollConfig");
             if (midiConfig !== undefined) {
                 validateManagedMidiRollConfig(midiConfig, requestedActivities ?? readManagedCommandPath(item, "system.activities"));
@@ -3405,6 +3442,9 @@ async function applyManagedActorCommand(command) {
                 }
             }
             const itemUpdate = foundry.utils.deepClone(update);
+            if (composition && item.flags?.["khuzoe-automations"]?.charges && !composition.rules.some(r=>["add","spend","reset"].includes(r.action))) {
+                writeManagedCommandPath(itemUpdate, "flags.khuzoe-automations.charges", 0);
+            }
             if (item.type === "spell") modernizeSpellPreparationUpdate(itemUpdate, item.system);
             if (requestedActivities !== undefined) deleteManagedCommandPath(itemUpdate, "system.activities");
             delete itemUpdate.effects;
@@ -3651,17 +3691,46 @@ async function applyManagedItemCreate(actor, command) {
         flags: itemFlags
     };
     const rules = source.flags?.["khuzoe-automations"]?.npcRules;
+    const plan = source.flags?.["khuzoe-automations"]?.composition;
+    const engine = game.modules?.get("khuzoe-automations")?.api?.composition;
+    const integrated = engine?.native === true && engine.version === 1 && !game.modules?.get("midi-qol")?.active;
+    if (!librarySource && plan !== undefined) {
+        if (!integrated) throw new Error("Questo mondo non supporta ancora le automazioni Khuzoe.");
+        engine.validate(plan, data.system.activities || {}, {catalog:engine.catalog??1,items:actor.items?.values?.()??[]});
+        data.flags["khuzoe-automations"] = {composition: foundry.utils.deepClone(plan)};
+    }
     if (!librarySource && rules !== undefined) {
         const compiler = game.modules?.get("khuzoe-automations")?.api?.npcRules;
-        if (compiler?.version !== 1) throw new Error("Attiva e aggiorna Khuzoe Automations prima di creare questa capacità.");
         const activities = data.system.activities || {};
-        const needsMidi = Object.values(activities).some(activity => activity.midiProperties?.triggeredActivityId)
-            || Object.values(rules.activities || {}).some(rule => rule.healing > 0 || rule.conditions?.length);
-        if (needsMidi && !game.modules?.get("midi-qol")?.active) throw new Error("Questa capacità richiede Midi-QOL attivo.");
-        const compiled = compiler.prepare({rules, activities, effects: data.effects, itemName: data.name, statusEffects: CONFIG.statusEffects});
-        data.system.activities = compiled.activities;
-        data.effects = compiled.effects;
-        data.flags["khuzoe-automations"] = {npcRules: foundry.utils.deepClone(rules)};
+        const followUps = {};
+        for (const [id, activity] of Object.entries(activities)) {
+            const next = activity.midiProperties?.triggeredActivityId;
+            if (!next || next === "none") continue;
+            if (integrated) {
+                if (activity.type !== "attack" || !Object.hasOwn(activities,next) || !["save","damage"].includes(activities[next]?.type))
+                    throw new Error("Seguito automatico non supportato. Scegli un TS o un danno dopo l’attacco.");
+                followUps[id] = next;
+            } else if (!game.modules?.get("midi-qol")?.active) throw new Error("Per il seguito automatico serve un motore compatibile.");
+        }
+        if (integrated) {
+            // Generated links survive a system which strips unknown Midi activity fields.
+            if (Object.keys(followUps).length) (data.flags["khuzoe-automations"] ??= {}).followUps = followUps;
+            // The generator emits only these six legacy defaults. Retain all other authored properties.
+            for (const activity of Object.values(activities)) {
+                const props = activity.midiProperties;
+                if (props && Object.keys(props).every(k => ["triggeredActivityId", "triggeredActivityTargets",
+                    "triggeredActivityRollAs", "triggeredActivityConsume", "triggeredActivityConfigure", "automationOnly"].includes(k)))
+                    delete activity.midiProperties;
+            }
+        }
+        if (compiler?.version === 1 && (Object.keys(rules.activities || {}).length || !integrated)) {
+            const compiled = compiler.prepare({rules, activities, effects: data.effects, itemName: data.name, statusEffects: CONFIG.statusEffects});
+            data.system.activities = compiled.activities;
+            data.effects = compiled.effects;
+            (data.flags["khuzoe-automations"] ??= {}).npcRules = foundry.utils.deepClone(rules);
+        } else if (Object.keys(rules.activities || {}).length || rules.version !== 1) {
+            throw new Error("Attiva Khuzoe Automations per questi preset NPC oppure usa una capacità senza preset.");
+        }
     }
     if(command.nativeAbilityVersion)return createVerifiedNpcAbility(actor,command,data,existing);
     await actor.createEmbeddedDocuments("Item", [data], { criptaWikiSyncCommand: true });
@@ -3800,6 +3869,7 @@ async function applyManagedActivitiesUpdate(item, currentActivities, requestedAc
 }
 
 function readManagedCommandPath(documentValue, path) {
+    if (path === "flags.khuzoe-automations.composition") return foundry.utils.deepClone(documentValue.flags?.["khuzoe-automations"]?.composition ?? {version:1,rules:[]});
     if (path === "flags.khuzoe-automations.midiRollConfig") return foundry.utils.deepClone(documentValue.flags?.["khuzoe-automations"]?.midiRollConfig ?? {version: 1, activities: {}});
     if (path === "effects" && documentValue?.documentName === "Item") return getManagedItemEffects(documentValue);
     if (path === "flags.khuzoe-automations.npcRules") return foundry.utils.deepClone(documentValue.flags?.["khuzoe-automations"]?.npcRules ?? {version: 1, activities: {}});
@@ -3966,9 +4036,10 @@ export async function syncManagedActorNow(actor, event = {}) {
     document.mediaWriteTargets = normalizedEvent.changedTargets;
     document.writeScopes = mediaOnlyWrite ? ["media"] : ["content", "media"];
     document.expectedRevision = Math.max(0, Number(previousState.revision || 0));
+    const videoUpsert = mediaResult.state.changedVariantIds.some(id => isTokenVideo(mediaResult.state.variants[id]?.source));
     document.variantSyncMode = normalizedEvent.forceCreate
         ? "merge"
-        : (!Number(previousState.revision || 0) ? "replace" : (normalizedEvent.variantsChanged ? "merge" : "preserve"));
+        : (!Number(previousState.revision || 0) ? "replace" : (normalizedEvent.variantsChanged || videoUpsert ? "merge" : "preserve"));
     document.variantSync = document.variantSyncMode !== "preserve";
     document.variantUpsertIds = normalizedEvent.forceCreate
         ? mediaResult.media.variants.map((variant) => variant.id)
@@ -3988,9 +4059,13 @@ export async function syncManagedActorNow(actor, event = {}) {
     });
     document.mediaHash = hashValue(document.media);
 
+    // A media-only write skips WebM export. The Worker keeps the previous
+    // definition, so its acknowledged hash must also survive a Tokenizer edit.
+    const contentHash = mediaOnlyWrite && previousState.revision
+        ? previousState.contentHash || "" : document.contentHash;
     const unchanged = !normalizedEvent.forceCreate
         && !normalizedEvent.forceContentSync
-        && previousState.contentHash === document.contentHash
+        && previousState.contentHash === contentHash
         && previousState.mediaHash === document.mediaHash
         && normalizedEvent.removedVariantIds.length === 0;
     if (unchanged) {
@@ -4011,7 +4086,7 @@ export async function syncManagedActorNow(actor, event = {}) {
             });
         }
         await syncManagedNpcNativeSnapshotNow(actor);
-        console.info(`${MODULE_ID} | Scheda Managed Actor invariata.`, { actor: actor.name });
+        console.debug(`${MODULE_ID} | Scheda Managed Actor invariata.`, { actor: actor.name });
         return false;
     }
 
@@ -4021,8 +4096,12 @@ export async function syncManagedActorNow(actor, event = {}) {
         schemaVersion: MANAGED_STATE_SCHEMA_VERSION,
         ...(actor.type === "npc" ? { legendaryUseExported: true } : {}),
 
-        contentHash: document.contentHash,
+        contentHash,
         mediaHash: document.mediaHash,
+        ...(response.saved === false ? {
+            mediaApplicationVersion: Number(previousState.mediaApplicationVersion || 0),
+            variantRevision: Number(previousState.variantRevision ?? previousState.revision ?? 0)
+        } : {}),
         revision: response.revision || previousState.revision || 0,
         syncedAt: new Date().toISOString(),
         slots: mediaResult.state.slots,
@@ -4045,14 +4124,16 @@ export async function syncManagedActorNow(actor, event = {}) {
         merchantSchemaVersion: isManagedMerchant(actor) ? MANAGED_MERCHANT_SCHEMA_VERSION : 0
     };
     await game.settings.set(MODULE_ID, STATE_SETTING, { ...stateRoot, [actor.id]: nextState });
-    console.info(`${MODULE_ID} | Managed Actor sincronizzato.`, {
+    const receipt = {
         actor: actor.name,
         actorId,
         saved: response.saved,
         revision: response.revision,
         reason: normalizedEvent.reason,
         media: mediaResult.uploaded
-    });
+    };
+    if (response.saved === false) console.debug(`${MODULE_ID} | Scheda Managed Actor già allineata sul sito.`, receipt);
+    else console.info(`${MODULE_ID} | Managed Actor sincronizzato.`, receipt);
     await syncManagedNpcNativeSnapshotNow(actor);
     return true;
 }
@@ -4077,6 +4158,12 @@ function queueManagedNpcNativeBackfill() {
     for (const actor of npcNativeBackfillCandidates(actors, {campaignId,worldId,state:getWorldObjectSetting(STATE_SETTING),known})) {
         nativeSnapshotBackfillQueue.set(actor.id, {actor,identity});
     }
+    scheduleManagedNpcNativeBackfill();
+}
+
+// A connecting player may resume a paused queue. Do not put NPCs that have
+// already been checked back into the queue between two timer ticks.
+function scheduleManagedNpcNativeBackfill() {
     if (!nativeSnapshotBackfillBusy && nativeSnapshotBackfillTimer === null && nativeSnapshotBackfillQueue.size) {
         nativeSnapshotBackfillTimer = window.setTimeout(flushManagedNpcNativeBackfill, 500);
     }
@@ -4142,6 +4229,7 @@ async function syncManagedNpcNativeSnapshotNow(actor) {
             nativeSheetEditor: 1,
             legendaryUse: 1,
             nativeAbilityCreate: 1,
+            npcAutomationCatalog: automationCapabilities(game.modules).catalog,
             nativeAbilityEdit: 1,
             npcRulesHealingTypes: Number(game.modules?.get("khuzoe-automations")?.api?.npcRules?.healingTypes || 0),
             modules: Array.from(game.modules?.values?.() || [])
@@ -4814,6 +4902,7 @@ async function syncManagedActorMedia(actor, event, previousState, worldId, actor
     for (const [slot, source] of [["avatar", actor.img], ["token", actor.prototypeToken?.texture?.src || actor.prototypeToken?.img]]) {
         let cleanSource = stripCacheBust(source);
         if (!cleanSource) continue;
+        const video = slot === "token" && isTokenVideo(source);
         const previous = previousSlots[slot] || {};
         const previousRemote = previous.path ? toWorkerMediaUrl(previous.path) : "";
         const previousMissing = Boolean(previousRemote && extractWorkerMediaPath(previousRemote))
@@ -4825,16 +4914,26 @@ async function syncManagedActorMedia(actor, event, previousState, worldId, actor
             descriptor = mustUpload
                 ? (reusedDescriptor ? { ...reusedDescriptor, uploaded: false }
                     : await uploadManagedMediaSource(
-                        cleanSource,
+                        video ? source : cleanSource,
                         worldId,
                         actorId,
                         "base",
                         `${slot}.webp`,
                         slot === "token" ? 2048 : 1600,
-                        getTokenizerManagedMediaFallbacks(actor, slot)
+                        video ? [] : getTokenizerManagedMediaFallbacks(actor, slot)
                     ))
                 : { path: previous.path };
         } catch (error) {
+            if (video && !error.tokenDecodeFailed) throw error;
+            if (video) {
+                // A failed decode must never repair a working local token to a still.
+                if (previous.path && !previousMissing) {
+                    slots[slot] = previous;
+                    media[slot] = { path: previous.path, revision: previous.revision || 1, source: "foundry" };
+                }
+                console.warn(MODULE_ID, "Anteprima video non disponibile. Token originale mantenuto.", actor.name, error);
+                continue;
+            }
             const previousAvailable = Boolean(previousRemote) && await managedActorMediaExists(previousRemote);
             if (previous.path && previousAvailable) {
                 cleanSource = previousRemote;
@@ -4889,9 +4988,25 @@ async function syncManagedActorMedia(actor, event, previousState, worldId, actor
         const signature = managedVariantSignature(variant, source);
         const mediaChanged = !previous.path || previous.signature !== signature;
         const revision = mediaChanged ? Number(previous.revision || 0) + 1 : Number(previous.revision || 1);
-        const descriptor = mediaChanged
-            ? await uploadManagedMediaSource(source, worldId, actorId, "variants", `${sanitizeId(variant.id)}-foundry-r${Math.max(1, revision)}.webp`, 2048)
-            : { path: previous.path };
+        let descriptor = { path: previous.path };
+        if (mediaChanged) {
+            const video = isTokenVideo(source);
+            const filename = `${sanitizeId(variant.id)}${video ? "-webm" : ""}-foundry-r${Math.max(1, revision)}.webp`;
+            try {
+                descriptor = await uploadManagedMediaSource(video ? variant.src : source, worldId, actorId, "variants", filename, 2048);
+            } catch (error) {
+                if (!error.tokenDecodeFailed) throw error;
+                // Skip only an unreadable local recording. Preserve the last
+                // acknowledged version and retry on the next content change.
+                console.warn(MODULE_ID, "Anteprima variante non disponibile. Video originale mantenuto.", actor.name, variant.name);
+                if (previous.path) {
+                    variants[variant.id] = previous;
+                    media.variants.push({id:variant.id, name:variant.name, path:previous.path, revision:previous.revision || 1,
+                        source:"foundry", width:variant.width, height:variant.height});
+                }
+                continue;
+            }
+        }
         if (!descriptor?.path) continue;
         media.variants.push({
             id: variant.id,
@@ -5064,7 +5179,7 @@ function buildManagedEditorMetadata(actor) {
         fields[path] = {base, effective, editable: !overridden,
             ...(overridden ? {reason: "Valore controllato da un effetto attivo: modifica l'effetto in Foundry."} : {})};
     }
-    return {version: 1, itemEffects: true, generatedAbilities: 1, npcRules: game.modules?.get("khuzoe-automations")?.api?.npcRules?.version ?? 0, midiRollConfig: game.modules?.get("khuzoe-automations")?.api?.midiRollConfig?.version ?? 0, fields};
+    return {version: 1, automation: automationCapabilities(game.modules), itemEffects: true, generatedAbilities: 1, npcRules: game.modules?.get("khuzoe-automations")?.api?.npcRules?.version ?? 0, midiRollConfig: game.modules?.get("khuzoe-automations")?.api?.midiRollConfig?.version ?? 0, fields};
 }
 
 function normalizeManagedRollFormula(value, rollData = {}) {
@@ -5321,7 +5436,9 @@ function buildManagedActorEntry(item, iconStates = {}) {
     entry.definition.flags = {
         "midi-qol": foundry.utils.deepClone(flags["midi-qol"] ?? {}),
         dae: foundry.utils.deepClone(flags.dae ?? {}),
-        "khuzoe-automations": {npcRules: foundry.utils.deepClone(flags["khuzoe-automations"]?.npcRules ?? {version: 1, activities: {}}), midiRollConfig: foundry.utils.deepClone(flags["khuzoe-automations"]?.midiRollConfig ?? {version: 1, activities: {}})}
+        "khuzoe-automations": {
+            ...(flags["khuzoe-automations"]?.composition ? {composition: foundry.utils.deepClone(flags["khuzoe-automations"].composition)} : {}),
+            npcRules: foundry.utils.deepClone(flags["khuzoe-automations"]?.npcRules ?? {version: 1, activities: {}}), midiRollConfig: foundry.utils.deepClone(flags["khuzoe-automations"]?.midiRollConfig ?? {version: 1, activities: {}})}
     };
     return entry;
 }
@@ -5389,7 +5506,7 @@ function getTokenizerManagedMediaFallbacks(actor, slot) {
 }
 
 async function uploadManagedMediaSource(source, worldId, actorId, category, filename, maxDimension, fallbackSources = []) {
-    const existing = extractWorkerMediaPath(source);
+    const existing = isTokenVideo(source) ? "" : extractWorkerMediaPath(source);
     const targetPrefix = `media/campaigns/${getCampaignId()}/managed-actors/${worldId}/${actorId}/${category}/`;
     const existingIsCanonical = Boolean(existing && existing.startsWith(targetPrefix));
     if (existingIsCanonical && await managedActorMediaExists(toWorkerMediaUrl(existing))) {
@@ -5404,7 +5521,9 @@ async function uploadManagedMediaSource(source, worldId, actorId, category, file
     let lastError = null;
     for (const candidate of Array.from(new Set(candidates.map(stripCacheBust).filter(Boolean)))) {
         try {
-            blob = await imageSourceToWebpBlob(candidate, maxDimension);
+            blob = isTokenVideo(candidate)
+                ? await tokenWebp(isTokenVideo(source) ? source : candidate, maxDimension)
+                : await imageSourceToWebpBlob(candidate, maxDimension);
             effectiveSource = candidate;
             break;
         } catch (error) {
@@ -5413,7 +5532,9 @@ async function uploadManagedMediaSource(source, worldId, actorId, category, file
     }
     if (!blob) {
         const detail = existingIsCanonical ? `Media R2 mancante e nessun fallback locale leggibile: ${existing}` : `Media non leggibile: ${source}`;
-        throw new Error(`${detail}${lastError?.message ? ` (${lastError.message})` : ""}`);
+        const failure = new Error(`${detail}${lastError?.message ? ` (${lastError.message})` : ""}`);
+        if (isTokenVideo(source)) failure.tokenDecodeFailed = true;
+        throw failure;
     }
 
     const folder = `managed-actors/${worldId}/${actorId}/${category}`;

@@ -6,7 +6,8 @@ const root = new URL("../", import.meta.url);
 
 test("manifest targets only the portable v14 and D&D5e 5.3 line", () => {
   const manifest = JSON.parse(readFileSync(new URL("module.json", root), "utf8"));
-  assert.equal(manifest.version, "0.1.2");
+  assert.equal(manifest.version, "0.4.1");
+  assert.equal(manifest.id, "khuzoe-monster-hud");
   assert.equal(manifest.compatibility.minimum, "14");
   assert.equal(manifest.compatibility.verified, "14.367");
   assert.equal(manifest.relationships.systems[0].compatibility.minimum, "5.3.0");

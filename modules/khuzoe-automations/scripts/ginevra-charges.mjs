@@ -1,3 +1,4 @@
+import {toolkit} from "./runtime/provider.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 
@@ -30,6 +31,9 @@ async function writeCharges(effect, value, extra = {}) {
   const name = item?.name ?? String(effect.name).replace(/ \(\d+\/\d+\)$/, "");
   await updateDocumentSafely(effect, {...resistanceUpdate(effect), ...extra, [`flags.${MODULE}.charges`]: clamp(value),
     name: `${name} (${clamp(value)}/${GINEVRA_MAX_CHARGES})`});
+  if (Number(effect.flags?.[MODULE]?.charges) !== clamp(value)) {
+    throw Error("Ginevra · Aggiornamento delle cariche rifiutato. Verifica il saldo.");
+  }
 }
 
 // Repair only the active Ginevra buff during its normal charge operations.
@@ -58,8 +62,8 @@ async function performChange(actor, action, data, user) {
     if (action === "activate") {
       if (!item || item.system?.identifier !== "abbraccio-di-ginevra") throw new Error("Capacità di Ginevra non disponibile.");
       const previous = ginevraEffect(actor, item);
-      if (previous) await cat.utils.documentUtils.deleteDocument(previous);
-      await cat.utils.effectUtils.createEffects(actor, [{
+      if (previous) await toolkit().utils.documentUtils.deleteDocument(previous);
+      await toolkit().utils.effectUtils.createEffects(actor, [{
         name: `${item.name} (0/${GINEVRA_MAX_CHARGES})`, img: item.img, origin: item.uuid, type: "base", transfer: false,
         system: {changes: [{key: "system.traits.dr.value", type: "add", value: "ALL", priority: 20}]},
         disabled: false, duration: {value: 60, units: "seconds", expiry: "turnStart", expired: false},

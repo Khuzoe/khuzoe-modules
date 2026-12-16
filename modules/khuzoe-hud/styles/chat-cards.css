@@ -51,6 +51,24 @@
 #sidebar-content:not(.expanded) .khhud-composer-toggle,
 .sidebar-popout.minimized .khhud-composer-toggle,
 #sidebar-content .chat-sidebar.tab:not(.active) .khhud-composer-toggle { display: none; }
+/* The notification area receives the editor before the first chat batch
+   finishes loading. Only its bare controls should disappear during startup. */
+body:not(.stream) #chat-notifications > :is(#chat-message, #chat-controls) { display: none; }
+#chat-notifications > .khhud-floating-composer {
+  position: absolute;
+  inset: auto 0 0;
+  pointer-events: none;
+}
+#chat-notifications .khhud-floating-composer #chat-controls { position: static; }
+/* The transformed sidebar and top-layer die use different coordinate
+   systems. Compute the screen edge once in CSS from Foundry's UI scale. */
+#sidebar-content .khhud-composer-toggle:popover-open,
+#chat-notifications .khhud-floating-composer .khhud-composer-toggle:popover-open {
+  position-anchor: auto;
+  position-visibility: always;
+  position-try-fallbacks: none;
+  inset: auto clamp(4px, calc(var(--khhud-die-edge, var(--sidebar-full-width, 0px)) * var(--ui-scale, 1) + 4px), 100vw - 2.25rem - 4px) 4px auto;
+}
 @position-try --khhud-die-right {
   right: auto;
   left: calc(anchor(right) + 4px);
@@ -194,9 +212,15 @@
   object-view-box: inset(8%);
   mask-image: var(--khhud-rim-mask);
   mask-composite: intersect;
+  @supports not (object-view-box: inset(8%)) {
+    /* Enlarge the inner 84% and keep the feather at the original radius. */
+    scale: calc(1 / .84);
+    --khhud-rim-mask: radial-gradient(ellipse closest-side, black 69.72%, #000e 75.6%, transparent 83.16%);
+  }
 }
 .khhud-token-subject .khhud-token-layer > img {
   object-view-box: none;
+  @supports not (object-view-box: inset(8%)) { scale: none; }
   mask-image: linear-gradient(to right, var(--khhud-subject-feather)),
     linear-gradient(to bottom, var(--khhud-subject-feather));
 }
@@ -295,7 +319,7 @@
       mask-image: var(--khhud-fade);
       border-start-end-radius: 6px;
     }
-    &:not(:has(> .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed), [style*="display: none"], [style*="display:none"])))::before { background-image: none; }
+    &:not(:has(> .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed), [data-khhud-inline-hidden])))::before { background-image: none; }
     > .khhud-portrait-band {
       /* Use the visible area below the byline for the crop, while painting all the way to the edge. */
       padding-block-start: var(--khhud-overlap);
@@ -332,9 +356,17 @@
       background-position: 68% 63%;
     }
   }
+  > .message-content:has(> .khhud-reduced-card .khhud-banner[data-khhud-wiki]:not([data-khhud-ability-art])):has(> .khhud-banner-texture) {
+    position: relative;
+    isolation: isolate;
+    background: var(--khhud-art-foot, var(--khhud-binding));
+    > .khhud-banner-texture { display: block; }
+    .khhud-card-wash { display: none; }
+    .khhud-banner > .khhud-source-name { color: var(--khhud-print); }
+  }
   > .message-content:has(.khhud-banner[data-khhud-wiki][data-khhud-ability-art]
-    > .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [style*="display: none"], [style*="display:none"])
-  ):not(:has(:is([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [style*="display: none"], [style*="display:none"]) .khhud-ability-image)) {
+    > .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [data-khhud-inline-hidden])
+  ):not(:has(:is([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [data-khhud-inline-hidden]) .khhud-ability-image)) {
     position: relative;
     z-index: 2;
     overflow: visible;
@@ -356,7 +388,7 @@
     }
     .khhud-card-wash { display: none; }
   }
-  .khhud-source[data-khhud-wiki][data-khhud-ability-art]:has(> .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed), [style*="display: none"], [style*="display:none"])) {
+  .khhud-source[data-khhud-wiki][data-khhud-ability-art]:has(> .khhud-ability-image:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed), [data-khhud-inline-hidden])) {
     --khhud-card-span: calc(100cqi + 2 * var(--khhud-gutter));
     --khhud-art-span: min(var(--khhud-card-span), 23rem, calc(23rem * var(--khhud-icon-ratio, 1)));
     --khhud-cover-height: min(calc(var(--khhud-card-span) / var(--khhud-cover-ratio, 2.45)), var(--khhud-cover-max-height));
@@ -384,7 +416,8 @@
       grid-area: 1 / 1;
       place-self: start center;
       width: var(--khhud-art-span);
-      height: calc(.53 * (var(--khhud-cover-height) + var(--khhud-cropped-height)));
+      --khhud-image-height: calc(.53 * (var(--khhud-cover-height) + var(--khhud-cropped-height)));
+      height: var(--khhud-image-height);
       aspect-ratio: auto;
       padding: 0;
       margin: 0;
@@ -393,6 +426,10 @@
       box-shadow: none;
       object-fit: cover;
       object-view-box: inset(0 0 20%);
+      @supports not (object-view-box: inset(0 0 20%)) {
+        /* Center the visible window within the top four fifths of the art. */
+        object-position: 50% min(0px, (var(--khhud-image-height) - var(--khhud-cropped-height)) / 2);
+      }
       opacity: 1;
       background: transparent;
       mask-image: linear-gradient(var(--khhud-art-entry), black 80%, #000b 89%, transparent);
@@ -420,7 +457,7 @@
       text-shadow: 0 1px 3px #100c0e;
     }
   }
-  .chat-card > .description > .khhud-banner ~ .details { display: none; }
+  .chat-card:not(.item-card) > .description > .khhud-banner ~ .details { display: none; }
   @media (prefers-reduced-motion: no-preference) {
     &[data-khhud-reflect][data-khhud-element] .chat-card > .description > .khhud-source[data-khhud-ability-art]:has(> .gold-icon:not([hidden], [aria-hidden="true"], [data-concealed], .hidden))::after {
       content: "";
@@ -462,9 +499,9 @@
     --khhud-art-crossfade: linear-gradient(108deg, #0003, #0007 33%, #000a 54%, #000e 79%, black);
   }
   .chat-card:has(
-    > .description:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [style*="display: none"], [style*="display:none"])
-    > .khhud-source[data-khhud-ability-art]:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [style*="display: none"], [style*="display:none"])
-    > .gold-icon[src]:not([src=""], [hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [style*="display: none"], [style*="display:none"])
+    > .description:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [data-khhud-inline-hidden])
+    > .khhud-source[data-khhud-ability-art]:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [data-khhud-inline-hidden])
+    > .gold-icon[src]:not([src=""], [hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret:not(.revealed), [data-khhud-inline-hidden])
   ) > .khhud-card-wash {
     --khhud-wash-display: block;
     --khhud-wash-ability: "";
@@ -497,6 +534,9 @@
         max-height: none;
         object-fit: cover;
         object-view-box: inset(24%);
+        @supports not (object-view-box: inset(24%)) {
+          scale: calc(1 / .52);
+        }
         mask-image: none;
         mix-blend-mode: soft-light;
       }
@@ -754,6 +794,14 @@
   padding-top: var(--khhud-gap);
   font-weight: 400;
 }
+.khhud-message .item-card > .khhud-shared-description {
+  margin-block-start: .5rem;
+  font-size: .875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  > :first-child { margin-block-start: 0; }
+  > :last-child { margin-block-end: 0; }
+}
 .khhud-message .chat-card:is(.activation-card, .item-card) p.supplement,
 .khhud-message .chat-card .card-footer.pills,
 .khhud-message .midi-chat-card.activation-card > footer.card-footer:not(:has(> :not(span))) {
@@ -764,7 +812,7 @@
   padding-inline-start: 7px;
 }
 
-.khhud-results .khhud-target-art img.midi-qol-target-name {
+.khhud-results .khhud-target-art :is(img,khhud-token-video).midi-qol-target-name {
   box-sizing: border-box;
   width: 30px;
   height: 30px;
@@ -1327,7 +1375,7 @@
 ):has(
   > .midi-qol-damage-roll .dice-roll:not([hidden], [aria-hidden="true"], .secret-roll) .dice-total
 ):not([hidden], [aria-hidden="true"], :has(
-  > :is(.midi-qol-attack-roll, .midi-qol-damage-roll):is([hidden], [aria-hidden="true"], .hidden, [data-concealed], [style*="display: none"], [style*="display:none"])
+  > :is(.midi-qol-attack-roll, .midi-qol-damage-roll):is([hidden], [aria-hidden="true"], .hidden, [data-concealed], [data-khhud-inline-hidden])
 )), .khhud-message .khhud-public-results:has(> .khhud-public-attack + .khhud-public-damage) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1418,8 +1466,53 @@
   margin-block-start: 0;
   padding-block-start: 0;
 }
-.khhud-message .targets-tray:has(ul.evaluation > .target) { margin-block-start: 0; }
-.khhud-message .targets-tray:has(ul.evaluation > .target) > label {
+/* A single disclosure leads each consecutive run on one target set. */
+.khhud-message .khhud-compact-attack > .targets-tray.khhud-compact-targets {
+  order: -1;
+  grid-row: 1;
+  min-width: 0;
+  padding-block: 5px 1px;
+  > label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 28px;
+    padding: 5px 8px;
+    background: color-mix(in srgb, var(--khhud-print) 8%, transparent);
+    border-inline-start: 2px solid var(--khhud-print-accent);
+    border-radius: 2px;
+    cursor: pointer;
+    color: var(--khhud-print);
+    text-shadow: none;
+    &::before, &::after { content: none; }
+    &:hover { background: color-mix(in srgb, var(--khhud-print) 14%, transparent); }
+    &:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
+    > i { flex: none; font-size: .75rem; color: var(--khhud-print-accent); }
+    > span.khhud-target-summary {
+      flex: 1 1 auto;
+      min-width: 0;
+      color: var(--khhud-print);
+      font: 700 .94rem/1.2 var(--font-primary);
+      letter-spacing: normal;
+      text-transform: none;
+      text-align: start;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+    > .khhud-target-count {
+      flex: none;
+      color: var(--khhud-print-soft);
+      font: 600 .68rem/1.25 var(--font-primary);
+      letter-spacing: .04em;
+      white-space: nowrap;
+      text-transform: uppercase;
+    }
+  }
+  > .collapsible-content > .wrapper { min-height: 0; overflow: hidden; }
+  &:not(.collapsed) > .collapsible-content > .wrapper { padding-block-start: 4px; }
+}
+.khhud-message .targets-tray:where(:not(.khhud-compact-targets)):has(ul.evaluation > .target) { margin-block-start: 0; }
+.khhud-message .targets-tray:where(:not(.khhud-compact-targets)):has(ul.evaluation > .target) > label {
   justify-content: flex-start;
   gap: 6px;
   padding-block: 0 2px;
@@ -1427,8 +1520,8 @@
   font-size: .69rem;
   letter-spacing: .075em;
 }
-.khhud-message .targets-tray:has(ul.evaluation > .target) > label::before { content: none; }
-.khhud-message .targets-tray:has(ul.evaluation > .target) > label::after {
+.khhud-message .targets-tray:where(:not(.khhud-compact-targets)):has(ul.evaluation > .target) > label::before { content: none; }
+.khhud-message .targets-tray:where(:not(.khhud-compact-targets)):has(ul.evaluation > .target) > label::after {
   flex: 1;
   border-top: 1px solid var(--khhud-line);
 }
@@ -1462,13 +1555,13 @@ ul.evaluation.wrapper:has(> .midi-qol-target-select, > .target[data-miss], > .kh
     border: 0;
     background: none;
   }
-  > .target > img {
+  > .target > :is(img, khhud-token-video) {
     object-fit: contain;
     object-position: center;
     border-radius: 50%;
     background: transparent;
   }
-  > .target:not(:has(> img[src]:not([src=""])))::before {
+  > .target:not(:has(> img[src]:not([src=""]), > khhud-token-video:not([hidden])))::before {
     content: "\f007";
     display: grid;
     position: absolute;
@@ -1481,7 +1574,7 @@ ul.evaluation.wrapper:has(> .midi-qol-target-select, > .target[data-miss], > .kh
   }
   /* Leave the native name and results available to assistive technology.
      Midi still controls which of a target's details this viewer may read. */
-  > .target > :not(img) {
+  > .target > :not(img, khhud-token-video) {
     position: absolute;
     max-width: 100%;
     clip-path: inset(50%);
@@ -1507,11 +1600,11 @@ ul.evaluation.wrapper:has(> .midi-qol-target-select, > .target[data-miss], > .kh
     font-size: .72rem;
   }
   > .target:not(:hover, :focus-within) > .midi-qol-save-indicators > :not(.midi-qol-save-total) { visibility: hidden; }
-  > .target.success, > .target:has(> .midi-qol-save-symbol.fa-check:not([hidden], .hidden, [aria-hidden="true"], [style*="display: none"])) {
+  > .target.success, > .target:has(> .midi-qol-save-symbol.fa-check:not([hidden], .hidden, [aria-hidden="true"], [data-khhud-inline-hidden])) {
     --khhud-save-number: #9ce8b6;
     --khhud-save-outcome: var(--khhud-save-pass, #215139);
   }
-  > .target.failure, > .target:has(> .midi-qol-save-symbol.fa-xmark:not([hidden], .hidden, [aria-hidden="true"], [style*="display: none"])) {
+  > .target.failure, > .target:has(> .midi-qol-save-symbol.fa-xmark:not([hidden], .hidden, [aria-hidden="true"], [data-khhud-inline-hidden])) {
     --khhud-save-number: #ffada5;
     --khhud-save-outcome: var(--khhud-save-fail, #852e2a);
   }
@@ -1614,8 +1707,11 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   pointer-events: none;
   > img {
     display: block;
-    width: 100%;
-    height: 100%;
+    /* Clip the same 30% by 20% corner sampled for text contrast. */
+    width: calc(100% / .30);
+    height: 500%;
+    max-width: none;
+    max-height: none;
     object-fit: cover;
     object-position: left top;
     border: 0;
@@ -1650,6 +1746,15 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
       display: block;
       top: max(0px, calc(anchor(--khhud-roll-cover bottom, 0px) - var(--khhud-seam-height)));
       background-color: var(--khhud-art-foot);
+    }
+    @supports not ((anchor-scope: --khhud-roll-cover) and (top: anchor(bottom))) {
+      container-type: inline-size;
+      > .khhud-banner-texture {
+        --khhud-cover-width: calc(100cqi - 2 * var(--khhud-wiki-sides));
+        --khhud-cover-height: min(calc(var(--khhud-cover-width) / var(--khhud-cover-ratio, 2.45)), var(--khhud-cover-max-height));
+        top: calc(var(--khhud-cover-offset, 0px) + var(--khhud-cover-height) - var(--khhud-seam-height));
+      }
+      > .khhud-history-toggle[aria-expanded="true"] ~ .khhud-banner-texture { --khhud-cover-offset: 1.5rem; }
     }
   }
 }
@@ -1761,6 +1866,10 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
         object-view-box: inset(0 0 55% 0);
         object-fit: cover;
         object-position: 50% 18%;
+        @supports not (object-view-box: inset(0 0 55% 0)) {
+          /* Bias the full portrait towards the face in short roll cards. */
+          object-position: 50% 5%;
+        }
         opacity: .42;
         mask-image: linear-gradient(110deg, #0009, #000c 58%, black);
         pointer-events: none;
@@ -2218,6 +2327,10 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   }
 }
 
+/* Even a late system evaluation or expanding an older d20 must not
+   introduce a second target tray for the same compact attack sequence. */
+.khhud-message .message-content[data-khhud-compact-attack] .targets-tray:not(.khhud-compact-targets):has(ul.evaluation),
+.khhud-message[data-khhud-superseded~="targets"] .khhud-compact-targets,
 .khhud-message[data-khhud-superseded~="attack"] .card-buttons > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]),
 .khhud-message[data-khhud-superseded~="damage"] .card-buttons > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]),
 .khhud-message[data-khhud-superseded~="targets"]:not(:has(.midi-qol-attack-roll .dice-roll.expanded, .message-content > .dice-roll.expanded))
@@ -2246,6 +2359,11 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
    controls are reachable by opening that total, including retries on a miss. */
 :is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body)
 .chat-message.khhud-message .chat-card .card-buttons[data-khhud-roll-controls]:not([hidden], [aria-hidden="true"], .hidden) {
+  /* The first track collapses when a preceding attack carries the heading. */
+  &:has(> .khhud-compact-attack) {
+    --khhud-roll-row: 2;
+    --khhud-action-row: 3;
+  }
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
@@ -2258,9 +2376,9 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   > .midi-results:not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed)),
   > .midi-results > .flexrow:has(> .midi-qol-attack-roll):not([hidden], [aria-hidden="true"], [data-concealed], .hidden, .gm-only, .secret-roll, .secret:not(.revealed)) { display: contents; }
   .midi-results .midi-qol-attack-roll,
-  > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]) { grid-area: 1 / 1; }
+  > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]) { grid-area: var(--khhud-roll-row, 1) / 1; }
   .midi-results .midi-qol-damage-roll,
-  > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { grid-area: 1 / 2; }
+  > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { grid-area: var(--khhud-roll-row, 1) / 2; }
   .midi-results :is(.midi-qol-attack-roll, .midi-qol-damage-roll):has(.dice-total) {
     margin-block: 2px 0;
     padding-block: 3px 0;
@@ -2276,13 +2394,13 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
     z-index: 1;
   }
   &:not([data-khhud-repeat-controls]):has(.midi-qol-damage-roll .dice-total:not(:where([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret-roll,
-    .secret:not(.revealed), [style*="display: none"], [style*="display:none"]) *)) {
-    > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { grid-row: 2; }
+    .secret:not(.revealed), [data-khhud-inline-hidden]) *)) {
+    > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { grid-row: var(--khhud-action-row, 2); }
     &:not(:has(.midi-qol-damage-roll .dice-roll.expanded)) > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { display: none; }
   }
   &:not([data-khhud-repeat-controls]):has(.midi-qol-attack-roll .dice-total:not(:where([hidden], [aria-hidden="true"], [data-concealed], .hidden, .secret-roll,
-    .secret:not(.revealed), [style*="display: none"], [style*="display:none"]) *)) {
-    > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]) { grid-row: 2; justify-self: start; width: fit-content; }
+    .secret:not(.revealed), [data-khhud-inline-hidden]) *)) {
+    > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]) { grid-row: var(--khhud-action-row, 2); justify-self: start; width: fit-content; }
     > :is(.midi-qol-damage-buttons, button[data-action="rollDamage"]) { justify-self: center; width: fit-content; }
     &:not(:has(.midi-qol-attack-roll .dice-roll.expanded)) > :is(.midi-qol-attack-buttons, button[data-action="rollAttack"]) { display: none; }
     &:not(:has(.midi-qol-damage-roll .dice-total)) {
@@ -2346,7 +2464,7 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
 
 /* The original wiki cover stays behind the disclosure, so permission changes
    and late artwork use precisely the same image as the expanded card. */
-:is(#chat-log, .chat-log) > .chat-message.khhud-message[data-khhud-fold-member]:not([data-khhud-fold-inspect]) {
+:is(#chat-log, .chat-log) > .chat-message.khhud-message:is(.khhud-reduced-duplicate, [data-khhud-fold-member]:not([data-khhud-fold-inspect])) {
   display: none !important;
   /* Retain only the old page boundary's offset for Foundry's scroll restore. */
   &[data-khhud-page-anchor] {
@@ -2437,10 +2555,54 @@ khhud-wiki-banner, .khhud-wiki-cover, .khhud-ability-image, .khhud-banner-textur
   }
 }
 
+
+/* The native target tray clips text and badges outside the token circle.
+   Animated portraits need the same geometry as native thumbnails. */
+.khhud-message khhud-token-video:not([hidden]) {
+  display: inline-flex;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  overflow: hidden;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+.khhud-message khhud-token-video > :is(video,img) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  object-fit: contain;
+  pointer-events: none;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+}
+.khhud-message khhud-token-video.khhud-speaker-video { display: none; }
+:is(#chat-log,.chat-log,.chat-popout,#chat-notifications,body)
+.chat-message.khhud-message.khhud-has-portrait:not(.khhud-grouped-receipt,.khhud-hp-message,[data-khhud-roll-follow]):not(:has(> .message-header > .khhud-wiki-cover)) {
+  > :is(.message-header,.khhud-history-toggle):has(> .khhud-speaker-video)::after { content: none; }
+  > :is(.message-header,.khhud-history-toggle) > .khhud-speaker-video {
+    display: flex;
+    pointer-events: none;
+    width: var(--khhud-token-size);
+    height: var(--khhud-token-size);
+    border-radius: 0;
+    align-self: center;
+  }
+  > .message-header > .khhud-speaker-video {
+    position: absolute;
+    inset-inline-start: var(--khhud-gutter,0px);
+    inset-block: 0;
+    margin-block: auto;
+  }
+  > .khhud-history-toggle[aria-expanded="false"] > .khhud-speaker-video { grid-area: 1 / 2 / 3; }
+}
+
 /* Midi sizes its original thumbnails with !important in this cascade layer. */
 @layer modules {
   :is(#chat-log, .chat-log, .chat-popout, #chat-notifications, body) .khhud-message ul.evaluation.wrapper
-  > .target:is(.midi-qol-target-select, [data-miss], .khhud-public-target) > img {
+  > .target:is(.midi-qol-target-select, [data-miss], .khhud-public-target) > :is(img, khhud-token-video) {
     box-sizing: border-box;
     width: 100% !important;
     height: 100% !important;

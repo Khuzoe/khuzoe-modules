@@ -1,3 +1,5 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 import {runSyntheticActivityData} from "./activity-compat.mjs";
 import {sceneCreatureChoices} from "./movement-compat.mjs";
 import {tokenDistanceFeet} from "./geometry.mjs";
@@ -13,6 +15,8 @@ const outlined = actor => hasSpell(actor, ["faerie-fire", "branding-smite"]);
 
 /** Remove only the named source; retain Bless, prone, flanking and player choices. */
 export function removeRollModifierSources(tracker, type, sources) {
+  const sourceSet=type==="ADV"?tracker?.advantage:tracker?.disadvantage;
+  if(sourceSet instanceof Set){for(const id of sources)sourceSet.delete(id);return;}
   if (!tracker?.toJSON || !tracker.restore) return;
   const data = structuredClone(tracker.toJSON());
   const entries = data.attribution?.[type] ?? {};
@@ -58,8 +62,8 @@ export async function applySpellSightRules(workflow) {
   if (hasSpell(source.actor, ["shadow-of-moil"]) && !penetratesMoil(target, source)) tracker?.advantage?.add("khuzoe-moil", "Shadow of Moil");
   if (hasSpell(target.actor, ["shadow-of-moil"]) && !penetratesMoil(source, target)) tracker?.disadvantage?.add("khuzoe-moil", "Shadow of Moil");
   if (workflow.item?.system?.identifier === "khuzoe-shadow-blade-weapon") {
-    const dim = await cat.utils.dialogUtils.confirm(workflow.item.name,
-      "Il bersaglio si trova in luce fioca o oscurità?", {userId: cat.utils.queryUtils.firstOwner(workflow.actor, true)});
+    const dim = await toolkit().utils.dialogUtils.confirm(workflow.item.name,
+      "Il bersaglio si trova in luce fioca o oscurità?", {userId: toolkit().utils.queryUtils.firstOwner(workflow.actor, true)});
     if (dim) tracker?.advantage?.add("khuzoe-shadow-blade", "Shadow Blade: luce fioca/oscurità");
   }
 }
@@ -67,7 +71,7 @@ export async function applySpellSightRules(workflow) {
 export function checkShadowBladeQuantity(activity) {
   if (activity?.item?.system?.identifier === "khuzoe-shadow-blade-weapon"
     && Number(activity.item.system.quantity) === 0) {
-    ui.notifications.warn("Shadow Blade: richiama prima la lama con un’azione bonus.");
+    khuzoeLog.warn("Shadow Blade: richiama prima la lama con un’azione bonus.");
     return false;
   }
 }
@@ -85,10 +89,10 @@ export async function breakCharmOnHarm(token, {workflow, damageItem} = {}) {
   for (const effect of values(target?.actor?.effects)) {
     if (!active(effect) || state(effect).identifier !== "charm-person") continue;
     const source = await fromUuid(effect.origin);
-    const caster = cat.utils.actorUtils.getFirstToken(source?.actor);
+    const caster = toolkit().utils.actorUtils.getFirstToken(source?.actor);
     const attacker = doc(workflow.token);
-    if (attacker && caster && (attacker.actor?.uuid === source.actor?.uuid || (cat.utils.tokenUtils.isAlly?.(doc(caster), attacker) ?? (doc(caster).disposition === attacker.disposition)))) {
-      await cat.utils.documentUtils.deleteDocument(effect);
+    if (attacker && caster && (attacker.actor?.uuid === source.actor?.uuid || (toolkit().utils.tokenUtils.isAlly?.(doc(caster), attacker) ?? (doc(caster).disposition === attacker.disposition)))) {
+      await toolkit().utils.documentUtils.deleteDocument(effect);
     }
   }
 }
@@ -104,7 +108,7 @@ export function enhanceSpellActions(app, section) {
   button.textContent = "Aiuta / termina un effetto";
   button.addEventListener("click", async event => {
     event.preventDefault();
-    const source = doc(cat.utils.actorUtils.getFirstToken(actor));
+    const source = doc(toolkit().utils.actorUtils.getFirstToken(actor));
     if (!source) return;
     const choices = [];
     for (const target of sceneCreatureChoices(source)) {
@@ -124,8 +128,8 @@ export function enhanceSpellActions(app, section) {
         }
       }
     }
-    if (!choices.length) return ui.notifications.info("Nessun effetto pertinente sulla scena.");
-    const selected = await cat.utils.dialogUtils.buttonDialog("Termina un effetto", "Scegli l’intervento da effettuare.",
+    if (!choices.length) return khuzoeLog.info("Nessun effetto pertinente sulla scena.");
+    const selected = await toolkit().utils.dialogUtils.buttonDialog("Termina un effetto", "Scegli l’intervento da effettuare.",
       choices.map(choice => [choice.label, choice.effect.uuid]), {displayAsRows: true});
     const choice = choices.find(entry => entry.effect.uuid === selected);
     if (!choice) return;
@@ -134,13 +138,13 @@ export function enhanceSpellActions(app, section) {
         activation: {type: choice.action === "bonus" ? "bonus" : "action", value: 1, override: true}, consumption: {targets: [], spellSlot: false},
         duration: {units: "inst", override: true}, range: {units: "any", override: true},
         target: {override: true, prompt: false, affects: {type: "creature", count: "1"}, template: {}}, effects: []};
-      const item = cat.utils.itemUtils.syntheticItem({name: choice.label, type: "feat",
+      const item = toolkit().utils.itemUtils.syntheticItem({name: choice.label, type: "feat",
         system: {identifier: "khuzoe-release-effect", activities: {[activity._id]: activity}}}, actor);
       const result = await runSyntheticActivityData(activity, item, [choice.target], {config: {consume: {action: true}}, options: {workflowOptions: {khuzoeManualTarget: true}}});
       if (!result || result.aborted) return;
     }
     if (choice.weapon) await updateDocumentSafely(choice.weapon, {"system.equipped": choice.recall, "system.quantity": choice.recall ? 1 : 0});
-    else await cat.utils.documentUtils.deleteDocument(choice.effect);
+    else await toolkit().utils.documentUtils.deleteDocument(choice.effect);
   });
   section.append(button);
 }

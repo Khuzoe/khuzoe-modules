@@ -1,3 +1,5 @@
+import {paintTogether} from "./visual-batch.mjs";
+import {bindRollDetails} from "./native-chat.mjs";
 const hidden = '[hidden], [aria-hidden="true"], [data-concealed], .secret-roll, .secret:not(.revealed), [style*="display: none"], [style*="display:none"]';
 const visibility = ["class", "style", "hidden", "aria-hidden", "data-concealed"];
 
@@ -77,13 +79,6 @@ function mayShowDie(message, roll) {
 // Only nearby rolls watch Midi for changes. Re-read the current viewer's dice
 // when returning to a roll that may have changed while off screen.
 let nearChat;
-const pendingDice = new Set();
-function flushDice() {
-  const writes = [];
-  for (const die of pendingDice) die.readBadge?.(writes);
-  pendingDice.clear();
-  for (const write of writes) write();
-}
 function updateNearbyDice(entries) {
   // Visibility reads may resolve layout. Read every arriving die before
   // changing any badges in this intersection delivery.
@@ -112,7 +107,6 @@ class KeptDie extends HTMLElement {
   }
 
   suspend() {
-    pendingDice.delete(this);
     this.readBadge = null;
     this.observer?.disconnect();
     this.observer = null;
@@ -170,8 +164,7 @@ class KeptDie extends HTMLElement {
     const filter = entry && rowMutationFilter(entry);
     this.observer = new MutationObserver(records => {
       if (filter && !filter(records).length) return;
-      if (!pendingDice.size) queueMicrotask(flushDice);
-      pendingDice.add(this);
+      paintTogether(this, batch => this.readBadge?.(batch));
     });
     this.observer.observe(roll, {childList: true, subtree: true, characterData: true, attributeFilter: visibility});
     // Also respect a concealment applied to a containing Midi section.
@@ -187,6 +180,8 @@ export function registerRollSummary() {
 }
 
 export function prepareRollSummary(roll, message) {
+  if(message?.isContentVisible && !roll.closest(hidden) && !roll.closest(".midi-results, .midi-qol-save-tooltip") &&
+      !roll.hasAttribute("data-action") && !roll.querySelector('[data-action="expandRoll"]')) bindRollDetails(roll);
   // Older Midi receipts could embed the reason as plain HTML, without an
   // attribution class. Leave formulas, dice and numeric modifiers intact.
   for (const part of roll.querySelectorAll(".dice-tooltip > .tooltip-part:not(.midi-attribution, .constant, :has(.dice, .dice-rolls, .dice-formula))")) {

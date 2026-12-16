@@ -1,7 +1,14 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {toolkit} from "./runtime/provider.mjs";
+import {aidClaim} from "./runtime/variants.mjs";
+import {publishResolution} from "./runtime/card-resolution.mjs";
+import {nativeCombat,combat as combatService} from "./runtime/combat-provider.mjs";
+import {activeEffect, executionId, trace, writeBalances} from "./automation-runtime.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {isAuraCreature} from "./aura-targeting.mjs";
+import {advise, independent} from "./engine/targets.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
-import {adjustAppliedDamage, appliedDamageAmount, damageDealt} from "./damage-adjustment.mjs";
+import {adjustAppliedDamage, appliedDamageAmount, damageDealt, whenDamageApplied} from "./damage-adjustment.mjs";
 import {weaponCantripAttack} from "./weapon-cantrips.mjs";
 import {healActor} from "./healing.mjs";
 import {runSyntheticActivityData, runSyntheticActivity, runSnapshotActivityData} from "./activity-compat.mjs";
@@ -117,7 +124,7 @@ function macroReference(identifier) {
 }
 
 function ownerUserId(document) {
-  return globalThis.cat.utils.queryUtils.firstOwner(document, true) ?? game.user.id;
+  return toolkit().utils.queryUtils.firstOwner(document, true) ?? game.user.id;
 }
 
 function escapeHtml(value) {
@@ -175,7 +182,7 @@ function actorLevel(actor, spell) {
   if (Number.isFinite(direct) && direct > 0) return direct;
   const classLevels = values(actor?.classes).reduce((total, cls) => total + Number(cls?.system?.levels ?? 0), 0);
   if (Number.isFinite(classLevels) && classLevels > 0) return classLevels;
-  const fromCat = Number(globalThis.cat.utils.actorUtils.getLevelOrCR?.(actor));
+  const fromCat = Number(toolkit().utils.actorUtils.getLevelOrCR?.(actor));
   return Number.isFinite(fromCat) && fromCat >= 0 ? fromCat : 0;
 }
 
@@ -202,7 +209,7 @@ function effectByIdentifier(actor, identifier) {
 async function removeEffect(effect) {
   if (!effect) return;
   try {
-    await globalThis.cat.utils.documentUtils.deleteDocument(effect);
+    await toolkit().utils.documentUtils.deleteDocument(effect);
   } catch (error) {
     if (!/ActiveEffect .* does not exist/i.test(String(error?.message ?? error))) throw error;
   }
@@ -216,13 +223,13 @@ async function createEffects(actor, effectDatas, {concentrationItem, activity, u
       effectData.flags.cat.activityUuid = activity.uuid;
     }
   }
-  const created = await globalThis.cat.utils.effectUtils.createEffects(actor, effectDatas, {
+  const created = await toolkit().utils.effectUtils.createEffects(actor, effectDatas, {
     rules: RULES,
     unhideActivities
   });
   if (!created?.length || !concentrationItem) return created ?? [];
-  const concentration = globalThis.cat.utils.effectUtils.getConcentrationEffect(actor, concentrationItem);
-  if (concentration) await globalThis.cat.utils.documentUtils.makeDependent(concentration, created);
+  const concentration = toolkit().utils.effectUtils.getConcentrationEffect(concentrationItem.actor ?? actor, concentrationItem);
+  if (concentration) await toolkit().utils.documentUtils.makeDependent(concentration, created);
   return created;
 }
 
@@ -285,6 +292,13 @@ function setDamageFormula(activityData, formula) {
   return true;
 }
 
+export function movementFlags(spell) {
+  const casterLevel=actorLevel(spell.actor, spell);
+  const identifier=SPELL_2014_EFFECT_IDS.boomingMoved;
+  return {cat:{identifier,macros:{move:[macroReference(identifier)]}},
+    [MODULE_ID]:{boomingBlade:{dice:boomingMovementDice(casterLevel),casterLevel}}};
+}
+
 export async function useBoomingBlade({workflow, document, item}) {
   const spell = document?.documentName === "Item" ? document : item ?? workflow?.item;
   const actor = spell?.actor ?? workflow?.actor;
@@ -295,7 +309,7 @@ export async function useBoomingBlade({workflow, document, item}) {
   const initialDice = boomingMovementDice(level) - 1;
   const attack = await weaponCantripAttack(workflow, spell, {dice: initialDice, damageType: "thunder"});
   if (!attack) {
-    ui.notifications.warn(`${spell.name}: CAT non ha restituito il workflow dell'attacco.`);
+    khuzoeLog.warn(`${spell.name}: nessun risultato per il tiro di attacco.`);
     return;
   }
   if (!workflowHitTarget(attack, targets[0])) return;
@@ -325,14 +339,14 @@ export async function useBoomingBlade({workflow, document, item}) {
 }
 
 export async function triggerBoomingBladeMovement({document, token, options, teleport} = {}) {
-  if (teleport || options?.teleport || !document?.parent) return;
+  if (teleport || options?.khuzoeForced || !document?.parent) return;
   return withDocumentLock(document, "booming-movement", async () => {
   if (document.deleted || document.disabled || document.isSuppressed || document.duration?.expired
       || (document.parent.effects?.get && !document.parent.effects.get(document.id))) return false;
   const actor = document.parent;
-  const movedToken = tokenDocument(token) ?? globalThis.cat.utils.actorUtils.getFirstToken(actor);
+  const movedToken = tokenDocument(token) ?? toolkit().utils.actorUtils.getFirstToken(actor);
   if (!movedToken) return;
-  const willing = await globalThis.cat.utils.dialogUtils.confirm(
+  const willing = await toolkit().utils.dialogUtils.confirm(
     document.name,
     `<p>Il movimento di <strong>${escapeHtml(actor.name)}</strong> è volontario, di almeno 5 piedi, e deve attivare Booming Blade?</p>`,
     {userId: ownerUserId(actor)}
@@ -355,7 +369,7 @@ export async function triggerBoomingBladeMovement({document, token, options, tel
 
 function sourceCreatureType(actor) {
   return String(
-    globalThis.cat.utils.actorUtils.typeOrRace?.(actor)
+    toolkit().utils.actorUtils.typeOrRace?.(actor)
     ?? actor?.system?.details?.type?.value
     ?? ""
   ).trim().toLowerCase();
@@ -423,7 +437,7 @@ function hostile(sourceToken, targetToken) {
   sourceToken = tokenDocument(sourceToken);
   targetToken = tokenDocument(targetToken);
   if (!sourceToken || !targetToken) return true;
-  return globalThis.cat.utils.tokenUtils.isEnemy(sourceToken, targetToken);
+  return toolkit().utils.tokenUtils.isEnemy(sourceToken, targetToken);
 }
 
 export async function sanctuaryTargeted({document, workflow} = {}) {
@@ -452,15 +466,15 @@ export async function sanctuaryTargeted({document, workflow} = {}) {
   const candidates = values(attacker.parent?.tokens).filter(target => target.actor && !sameToken(target, protectedToken)
     && !sameToken(target, attacker) && !remaining.some(current => sameToken(current, target)));
   if (candidates.length) {
-    const choice = await globalThis.cat.utils.dialogUtils.selectTargetDialog(spell.name,
+    const choice = await toolkit().utils.dialogUtils.selectTargetDialog(spell.name,
       "Sanctuary: scegli un nuovo bersaglio oppure annulla l’attacco contro il protetto.", candidates,
       {type: "one", userId: ownerUserId(workflow.actor)});
     const replacement = tokenDocument(choice?.result);
     if (replacement) remaining.push(replacement);
   }
-  if (remaining.length) await globalThis.cat.utils.workflowUtils.updateTargets(workflow, remaining);
+  if (remaining.length) await toolkit().utils.workflowUtils.updateTargets(workflow, remaining);
   else workflow.aborted = true;
-  ui.notifications.info(`${workflow.item?.name ?? "L'azione"} viene fermata da Sanctuary.`);
+  khuzoeLog.info(`${workflow.item?.name ?? "L'azione"} viene fermata da Sanctuary.`);
 }
 
 export async function removeSanctuaryAfterAction({document, workflow} = {}) {
@@ -484,18 +498,49 @@ export function preventProtectedConditions(effect) {
   if (attacker && PROTECTION_CREATURE_TYPES.has(sourceCreatureType(attacker))) return false;
 }
 
-async function applyOrUpgradeAid(targetActor, spell, amount) {
-  const existing = effectByIdentifier(targetActor, SPELL_2014_EFFECT_IDS.aid);
-  const currentAmount = Number(existing?.flags?.[MODULE_ID]?.aid?.amount ?? 0);
-  if (existing && currentAmount > amount) return existing;
+export async function applyOrUpgradeAid(targetActor, spell, amount, key, target, seconds = 28800) {
+  // A generic cross-owner effect omits private callback flags. Let the GM
+  // build the predefined effect and change current HP in the same operation.
+  if (nativeCombat() && targetActor?.isOwner === false && !game.user.isGM) {
+    const ok = await combatService().socket().executeAsGM("aid", {
+      actorUuid: targetActor.uuid, itemUuid: spell?.uuid, amount
+    });
+    trace(key, "Aid", ok === true ? "applicato dal GM" : "non confermato", {target});
+    return ok === true;
+  }
+  const effects = values(targetActor.effects).filter(e => e.flags?.cat?.identifier === SPELL_2014_EFFECT_IDS.aid);
+  const live = effects.filter(activeEffect);
+  // A previously imported HP bonus is never overwritten or stacked. A
+  // matching title alone, e.g. a harmless old icon, is not a mechanical bonus.
+  const conflicting = values(targetActor.effects).some(e => {
+    if (effects.includes(e) || !activeEffect(e)) return false;
+    const origin = e.origin === spell.uuid || e.origin?.startsWith?.(spell.uuid + ".");
+    if (!origin && !e.flags?.[MODULE_ID]?.aid && !/^(?:aid|aiuto)$/i.test(e.name?.trim?.() ?? "")) return false;
+    return values(e.system?.changes ?? e.changes ?? []).some(c => /^system\.attributes\.hp\.(?:max|tempmax|value)$/.test(c.key));
+  });
+  if (conflicting || live.length > 1 || (live.length && !(Number(live[0].flags?.[MODULE_ID]?.aid?.amount) > 0))) {
+    trace(key, "Aid", "altro bonus PF da verificare", {target});
+    return false;
+  }
+  const existing = live[0] ?? effects[0];
+  const currentAmount = activeEffect(existing) ? Number(existing.flags?.[MODULE_ID]?.aid?.amount ?? 0) : 0;
+  if (currentAmount > amount) return true;
   const increase = amount - currentAmount;
+  const hp = targetActor.system?.attributes?.hp;
+  if (!Number.isFinite(hp?.value)) return false;
+  const before = hp.value, maximum = hp.effectiveMax;
+  const previous = existing && (existing.toObject?.() ?? existing);
+  const snapshot = existing && structuredClone({
+    origin: previous.origin, disabled: previous.disabled, start: previous.start, duration: previous.duration,
+    "system.changes": previous.system.changes, [`flags.${MODULE_ID}.aid`]: previous.flags?.[MODULE_ID]?.aid ?? {amount: 0}
+  });
   const data = {
     name: spell.name,
     img: spell.img,
     origin: spell.uuid,
     type: "base",
     system: {changes: [{key: "system.attributes.hp.tempmax", value: String(amount), priority: 20, type: "add"}]},
-    duration: effectDuration(28800),
+    duration: effectDuration(seconds),
     showIcon: 1,
     flags: {
       cat: {
@@ -506,44 +551,90 @@ async function applyOrUpgradeAid(targetActor, spell, amount) {
       [MODULE_ID]: {aid: {amount}}
     }
   };
-  if (existing) {
-    await updateDocumentSafely(existing, {
-      origin: spell.uuid,
-      "system.changes": data.system.changes,
-      duration: data.duration,
-      [`flags.${MODULE_ID}.aid.amount`]: amount
-    });
-  } else {
-    await createEffects(targetActor, [data]);
+  let effect = existing;
+  let confirmed = false;
+  try {
+    if (existing) {
+      const start = globalThis.CONFIG?.ActiveEffect?.documentClass?.getEffectStart?.()
+        ?? {time: globalThis.game?.time?.worldTime ?? 0};
+      await updateDocumentSafely(existing, {
+        origin: spell.uuid, disabled: false, start, duration: data.duration,
+        "system.changes": data.system.changes, [`flags.${MODULE_ID}.aid.amount`]: amount
+      });
+      if (existing.start?.time !== start.time || existing.origin !== spell.uuid) return false;
+    } else {
+      [effect] = await createEffects(targetActor, [data]);
+    }
+    const updated = targetActor.system.attributes.hp;
+    if (!activeEffect(effect) || Number(effect.flags?.[MODULE_ID]?.aid?.amount) !== amount
+      || (Number.isFinite(maximum) && updated.effectiveMax !== maximum + increase)) return false;
+    confirmed = !increase || await writeBalances(targetActor,
+      {"system.attributes.hp.value": before + increase}, {key, event: "Aid · PF"});
+    return confirmed;
+  } finally {
+    if (effect && !confirmed) {
+      if (snapshot) await updateDocumentSafely(existing, snapshot);
+      else {
+        // The deletion callback must never withdraw a credit which failed.
+        await updateDocumentSafely(effect, {[`flags.${MODULE_ID}.aid.amount`]: 0});
+        if (Number(effect.flags?.[MODULE_ID]?.aid?.amount) !== 0) throw Error("Aid · Ripristino rifiutato");
+        if (toolkit()?.utils?.documentUtils?.deleteDocument) await removeEffect(effect);
+        else await effect.delete();
+      }
+    }
+    const final = targetActor.system.attributes.hp;
+    trace(key, "Aid", confirmed ? "applicato" : "interrotto", {target, before, after: final.value, maximum: final.effectiveMax});
   }
-  const hp = targetActor.system?.attributes?.hp ?? {};
-  await updateDocumentSafely(targetActor, {
-    "system.attributes.hp.value": Math.max(0, Number(hp.value ?? 0) + increase)
-  });
-  return existing;
 }
 
 export async function applyAid({workflow, document, item}) {
   const spell = document?.documentName === "Item" ? document : item ?? workflow?.item;
-  if (!spell) return;
+  if (!spell || workflow?.aborted) return;
   const amount = 5 * Math.max(1, castLevel(workflow) - 1);
-  const actors = [...new Set(targetDocuments(workflow).slice(0, 3).map(target => target.actor))];
-  await Promise.all(actors.map(actor => withDocumentLock(actor, "aid", () => applyOrUpgradeAid(actor, spell, amount))));
+  const actors = new Map(targetDocuments(workflow).map(({actor}) => [actor.uuid ?? actor, actor]));
+  const key = executionId(workflow);
+  advise(workflow, actors.size, 3);
+  let confirmed = 0;
+  await independent([...actors.values()], async (actor, index) => {
+    if (workflow.aborted) return;
+    let applied;
+    try {
+      applied = await withDocumentLock(actor, "aid", () => workflow.aborted || applyOrUpgradeAid(actor, spell, amount, key, index + 1));
+    } catch (error) { console.error("Khuzoe | Aid", error); }
+    if (applied) confirmed++;
+    else khuzoeLog.warn(`Aid · Verifica PF ed effetto sul bersaglio ${index + 1}.`);
+  });
+  // An old Aid activity can still contain a manual marker. Only retire it
+  // once the native handler has verified both HP values for every actor.
+  if (confirmed && confirmed === actors.size && aidClaim(workflow) && workflow.itemCardId) {
+    const marker = values(workflow.activity?.applicableEffects);
+    if (marker.length === 1 && marker[0].id) await publishResolution(workflow, [marker[0].id]);
+  }
 }
 
+const removedAid = new WeakSet();
 export async function removeAidHitPoints({document, actor} = {}) {
   actor ??= document?.parent;
-  if (!actor || document?.flags?.cat?.identifier !== SPELL_2014_EFFECT_IDS.aid) return;
+  if (!actor || document?.disabled || document?.flags?.cat?.identifier !== SPELL_2014_EFFECT_IDS.aid) return;
   const amount = Number(document.flags?.[MODULE_ID]?.aid?.amount ?? 0);
-  if (amount <= 0) return;
-  const current = Number(actor.system?.attributes?.hp?.value ?? 0);
-  await updateDocumentSafely(actor, {
-    "system.attributes.hp.value": Math.max(0, current - amount)
-  });
+  if (!(amount > 0) || removedAid.has(document)) return;
+  removedAid.add(document);
+  // D&D5e clamps the prepared value immediately after deletion. The source still
+  // holds the last persisted HP, including the bonus and any intervening damage.
+  const hp = actor.system?.attributes?.hp;
+  const raw = Number(actor._source?.system?.attributes?.hp?.value ?? hp?.value);
+  const next = Math.max(0, Math.min(hp?.effectiveMax ?? Infinity, raw - amount));
+  if (!await writeBalances(actor, {"system.attributes.hp.value": next}, {event: "Aid · scadenza"})) {
+    khuzoeLog.warn("Aid · Rimozione incompleta. Verifica i PF.");
+  }
 }
 
-async function createConcentrationSourceEffect({workflow, spell, identifier, seconds, auraIdentifier, unhideActivities = []}) {
-  const actor = spell.actor ?? workflow.actor;
+import {eachPersonal} from "./engine/selection.mjs";
+async function createConcentrationSourceEffect(options) {
+  return eachPersonal(options.workflow,view=>createConcentrationAt({...options,workflow:view}));
+}
+async function createConcentrationAt({workflow, spell, identifier, seconds, auraIdentifier, unhideActivities = []}) {
+  const actor = workflow.actor ?? spell.actor;
   const existing = effectByIdentifier(actor, identifier);
   if (existing) await removeEffect(existing);
   const flags = {
@@ -555,7 +646,7 @@ async function createConcentrationSourceEffect({workflow, spell, identifier, sec
     dae: {stackable: "noneNameOnly", specialDuration: [], expiryMode: "delete"}
   };
   const created = await createEffects(actor, [{
-    name: spell.name,
+    name: auraIdentifier ? spell.name + " · Sorgente" : spell.name,
     img: spell.img,
     origin: spell.uuid,
     type: "base",
@@ -582,6 +673,13 @@ export async function activateAuraVitality({workflow, document, item}) {
   });
 }
 
+export function hasVitalitySource(spell) {
+  const source = effect => effect.flags?.cat?.identifier === SPELL_2014_EFFECT_IDS.auraVitality
+    && activeEffect(effect) && (!effect.origin || effect.origin === spell.uuid);
+  return values(spell.actor?.effects).some(source) || values(globalThis.canvas?.scene?.tokens).some(token =>
+    values(token.actor?.effects).some(effect => spell.uuid && effect.origin === spell.uuid && source(effect)));
+}
+
 export async function prepareAuraVitalityHealing({workflow, document, item}) {
   const spell = document?.documentName === "Item" ? document : item ?? workflow?.item;
   const activity = workflow?.activity;
@@ -591,19 +689,17 @@ export async function prepareAuraVitalityHealing({workflow, document, item}) {
   if (!spell || (activity?.id !== SPELL_2014_ACTIVITY_IDS.auraVitalityHeal && identifier !== AURA_VITALITY_HEAL_IDENTIFIER)) return;
 
   const selected = values(globalThis.game?.user?.targets).map(tokenDocument).filter(token => token?.actor);
-  const targets = selected.length ? selected : targetDocuments(workflow);
-  if (targets.length !== 1 || !isAuraCreature(targets[0])) {
-    globalThis.ui?.notifications?.warn?.(`${spell.name}: seleziona esattamente una creatura da curare.`);
+  const targets = (selected.length ? selected : targetDocuments(workflow)).filter(t=>isAuraCreature(t));
+  if (!targets.length) {
+    khuzoeLog.warn(`${spell.name}: seleziona le creature da curare.`);
     return true;
   }
 
-  const active = values(spell.actor?.effects).some(effect => effect.flags?.cat?.identifier === SPELL_2014_EFFECT_IDS.auraVitality
-    && effect.active !== false && !effect.disabled);
-  if (!active) {
-    globalThis.ui?.notifications?.warn?.(`${spell.name}: la cura richiede un'aura attiva.`);
+  if (!hasVitalitySource(spell)) {
+    khuzoeLog.warn(`${spell.name}: la cura richiede un'aura attiva.`);
     return true;
   }
-  await globalThis.cat.utils.workflowUtils.updateTargets(workflow, [targets[0]]);
+  await toolkit().utils.workflowUtils.updateTargets(workflow, targets);
 }
 
 const guardianLocks = new Map();
@@ -643,7 +739,7 @@ export async function summonGuardianOfFaith({workflow, document, item}) {
   if (workflow?.activity?.id !== SPELL_2014_ACTIVITY_IDS.guardianCast) return;
   const actor = spell?.actor ?? workflow?.actor;
   const sourceActor = await fromUuid(GUARDIAN_ACTOR_UUID);
-  const manager = globalThis.cat?.lib?.constants?.summons;
+  const manager = toolkit()?.lib?.constants?.summons;
   if (!spell || !actor || !sourceActor || !manager) return;
 
   const saveDC = Number(workflow?.castData?.saveDC ?? actor.system?.attributes?.spell?.dc ?? actor.system?.attributes?.spelldc ?? 10);
@@ -685,6 +781,13 @@ async function runGuardianTrigger(document, target) {
     userId: ownerUserId(spell.actor)
   });
   if (!result || result.aborted) return false;
+  return whenDamageApplied(result, target, "Guardian of Faith", applied =>
+    withDocumentLock(document, "guardian-damage", () => recordGuardianDamage(document, target, stamp, applied)));
+}
+
+async function recordGuardianDamage(document, target, stamp, result) {
+  const data = document?.flags?.[MODULE_ID]?.guardianFaith;
+  if (!data || document.deleted || data.stamp === stamp || data.stamps?.includes(stamp) || data.damage >= 60) return;
   const damage = damageDealt(result, target, "radiant");
   const total = Math.min(60, Number(data.damage ?? 0) + damage);
   await updateDocumentSafely(document, {
@@ -693,7 +796,7 @@ async function runGuardianTrigger(document, target) {
     [`flags.${MODULE_ID}.guardianFaith.stamps`]: [...(data.stamps ?? []).filter(value => value.startsWith(stamp.slice(0, stamp.lastIndexOf(":") + 1))), stamp]
   });
   if (total < 60) return;
-  const manager = globalThis.cat?.lib?.constants?.summons;
+  const manager = toolkit()?.lib?.constants?.summons;
   const summon = manager?.getSummonData(document);
   if (summon) await manager.deleteSummon(summon);
 }
@@ -779,8 +882,8 @@ export async function auraLifeTurnStart({document, actor}) {
 function negativeHpMaxChanges(changes) {
   const originals = [];
   const next = values(changes).map((change, index) => {
-    if (change?.key !== "system.attributes.hp.tempmax" || Number(change.value) >= 0) return change;
-    originals.push({index, value: change.value});
+    if (change?.key !== "system.attributes.hp.tempmax" || !Number.isFinite(Number(change.value)) || Number(change.value) >= 0) return change;
+    originals.push({index, value: change.value, key: change.key, type: change.type, priority: change.priority});
     return {...change, value: "0"};
   });
   return {next, originals};
@@ -818,7 +921,10 @@ export async function restoreAuraLifeHpMaxReductions({document, actor} = {}) {
     if (!Array.isArray(originals) || !originals.length) continue;
     const changes = values(effect.system?.changes).map(change => ({...change}));
     for (const original of originals) {
-      if (changes[original.index]) changes[original.index].value = original.value;
+      const change = changes[original.index];
+      if (change?.key !== "system.attributes.hp.tempmax" || String(change.value) !== "0") continue;
+      if (original.key && (original.key !== change.key || original.type !== change.type || original.priority !== change.priority)) continue;
+      change.value = original.value;
     }
     await updateDocumentSafely(effect, {
       "system.changes": changes,

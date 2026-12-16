@@ -1,3 +1,9 @@
+## Modifiche locali
+
+- Il controllo delle animazioni all’avvio usa l’impronta delle immagini confermata dalla wiki. Le varianti già allineate non causano un secondo invio della scheda e l’ingresso di un giocatore non riavvia i controlli già completati. Le conferme senza modifiche compaiono solo nei messaggi di debug. I salvataggi, gli avvisi e gli errori restano visibili.
+
+- Khuzoe Wiki Sync continua a sincronizzare i dati dei focus del catalogo e l’attività e il costo dell’uso leggendario dei PNG. I comandi sulla scheda, il lancio, i bonus e i tiri dalla chat sono gestiti da Khuzoe Automations. Le configurazioni esistenti restano valide.
+
 # Khuzoe Wiki Sync 0.11.39 — 7 dicembre 2026
 
 - Le armi del catalogo con un focus possono lanciare gli incantesimi del portatore con i bonus indicati nella proprietà. Il lancio usa slot, cariche e concentrazione dell’incantesimo scelto.

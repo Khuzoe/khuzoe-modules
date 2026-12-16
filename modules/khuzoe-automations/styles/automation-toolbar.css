@@ -18,8 +18,10 @@
   cursor: pointer;
 }
 .window-header > .khz-automation-control[data-khuzoe-state="missing"] { --khz-status-color: #ff7474; }
+.window-header > .khz-automation-control[data-khuzoe-state="check"],
 .window-header > .khz-automation-control[data-khuzoe-state="outdated"] { --khz-status-color: #ffd166; }
 .window-header > .khz-automation-control[data-khuzoe-state="current"] { --khz-status-color: #72dfa0; }
+.window-header > .khz-automation-control[data-khuzoe-state="preserved"] { --khz-status-color: #8bcfff; }
 .window-header > .khz-automation-control:hover:not(:disabled),
 .window-header > .khz-automation-control:focus-visible {
   background: rgba(0, 0, 0, .65);
@@ -28,6 +30,26 @@
   outline-offset: 2px;
 }
 .window-header > .khz-automation-control:disabled { cursor: default; opacity: .75; }
+.item-name > .khz-edition-warning {
+  display: inline-flex;
+  flex: 0 0 1.1rem;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin-inline: .25rem;
+  border: 1px solid #6f4310;
+  border-radius: 50%;
+  background: #ffd166;
+  color: #281905;
+  font: bold .85rem/1 sans-serif;
+  cursor: help;
+}
+.item-name > .khz-edition-warning:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 .khz-automation-control .khz-automation-status {
   position: absolute;
   right: -3px;
@@ -42,3 +64,28 @@
   color: #15191f;
   font: bold 10px/1 sans-serif;
 }
+
+.khz-legendary-shortcut + .khz-legendary-shortcut,
+.item + .khz-legendary-shortcut {
+  border-top: 1px dotted var(--color-border-light-tertiary, currentColor);
+}
+
+.khz-legendary-shortcut button {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  width: 100%;
+  min-height: 2.5rem;
+  padding: .2rem .5rem;
+  text-align: start;
+  color: inherit;
+}
+
+.khz-legendary-shortcut img {
+  width: 2rem;
+  height: 2rem;
+  object-fit: cover;
+}
+
+.khz-legendary-shortcut .name-stacked { flex: 1; }
+.khz-legendary-shortcut button > i { opacity: .7; }

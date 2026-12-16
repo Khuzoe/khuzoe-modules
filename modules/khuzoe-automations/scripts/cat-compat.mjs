@@ -1,3 +1,5 @@
+import {khuzoeLog} from "./diagnostics.mjs";
+import {toolkit} from "./runtime/provider.mjs";
 const MODULE_TITLE = "Khuzoe Automations";
 const GUARDED_HOOK = Symbol.for("khuzoe-automations.cat-damage-hook-guard");
 
@@ -25,7 +27,7 @@ const warnedHooks = new Set();
  */
 export async function updateDocumentSafely(document, updates, options = {}) {
   if (!document) return null;
-  const queryUtils = globalThis.cat?.utils?.queryUtils;
+  const queryUtils = toolkit()?.utils?.queryUtils;
   const user = globalThis.game?.user;
   let hasPermission = Boolean(document.isOwner || user?.isGM);
   if (typeof queryUtils?.hasPermission === "function" && user?.id) {
@@ -47,7 +49,7 @@ export async function updateDocumentSafely(document, updates, options = {}) {
     return document;
   }
 
-  return globalThis.cat?.utils?.documentUtils?.update?.(document, updates, options)
+  return toolkit()?.utils?.documentUtils?.update?.(document, updates, options)
     ?? document.update?.(updates, options);
 }
 
@@ -95,7 +97,7 @@ function reportIsolatedCatError(hook, error, {logger, notifications, isGm}) {
 export function installCatDamageWorkflowGuards({
   hooks = globalThis.Hooks,
   logger = globalThis.console,
-  notifications = globalThis.ui?.notifications,
+  notifications = khuzoeLog,
   isGm = Boolean(globalThis.game?.user?.isGM)
 } = {}) {
   if (!hooks?.events || typeof hooks.on !== "function" || typeof hooks.off !== "function") return 0;

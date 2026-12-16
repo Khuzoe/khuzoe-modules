@@ -5,3 +5,5 @@ import "./foundry-smoke.test.mjs";
 import "./action-service.test.mjs";
 import "./multiattack-inference.test.mjs";
 import "./hud-access.test.mjs";
+import "./action-bar.test.mjs";
+import "./shortcuts.test.mjs";

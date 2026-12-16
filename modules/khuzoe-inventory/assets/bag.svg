@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+      <linearGradient id="ki-brass" x1="0" y1="0" x2=".95" y2=".6">
+        <stop stop-color="#c7803c"/><stop offset=".25" stop-color="#ffe4a3"/><stop offset=".47" stop-color="#e2a04a"/><stop offset=".63" stop-color="#935028"/><stop offset=".88" stop-color="#efbd65"/><stop offset="1" stop-color="#795433"/>
+      </linearGradient>
+      <linearGradient id="ki-leather" x1=".36" y1="0" x2=".6" y2="1">
+        <stop stop-color="#df9d58"/><stop offset=".22" stop-color="#a8542d"/><stop offset=".67" stop-color="#76351f"/><stop offset="1" stop-color="#452131"/>
+      </linearGradient>
+      <linearGradient id="ki-ice" x1="0" y1="0" x2=".8" y2="1">
+        <stop stop-color="#ecffff"/><stop offset=".32" stop-color="#68efff"/><stop offset=".62" stop-color="#2687ce"/><stop offset="1" stop-color="#412772"/>
+      </linearGradient>
+      <radialGradient id="ki-violet" cx=".28" cy=".2" r=".92">
+        <stop stop-color="#f8d4ff"/><stop offset=".28" stop-color="#b595ec"/><stop offset=".63" stop-color="#7745be"/><stop offset="1" stop-color="#391654"/>
+      </radialGradient>
+  </defs>
+      <g>
+        <path d="M20 17Q21 3 35 5T46 19" fill="none" stroke="#865132" stroke-width="5"/><path d="M21 13Q25 1 41 9" stroke="#edb976" stroke-width="2" fill="none"/>
+        <g transform="rotate(-5 32 32)" stroke="#44232a" stroke-linejoin="round" stroke-width="1.5">
+          <path fill="url(#ki-leather)" d="M14 19 6 29 4 51 18 54M47 22 58 26 60 49 46 53"/><path fill="url(#ki-brass)" d="M5 33 16 34 15 38 4 37M50 32 59 30 59 34 50 36"/>
+          <path d="M13 21Q10 10 26 11H39Q54 11 52 28L53 50Q54 58 43 58H20Q9 58 11 46Z" fill="url(#ki-leather)"/>
+          <path d="M13 23 10 16Q12 11 32 11T53 17L50 31 33 37 15 32Z" fill="url(#ki-leather)"/>
+          <path d="M14 29 32 35 50 28M15 16Q33 10 49 16" stroke="#edbe80" stroke-dasharray="2 2" fill="none"/>
+          <path d="M17 39 47 39 46 53Q33 57 16 52Z" fill="url(#ki-leather)"/>
+          <path d="M19 11 25 10 23 45 19 47 17 42ZM40 10 45 10 47 43 44 47 41 45Z" fill="#633222"/>
+          <path d="M16 28H25V35H16ZM40 28H49V35H40Z" fill="none" stroke="url(#ki-brass)" stroke-width="2.6"/>
+          <path d="M32 22 38 29 32 35 26 29Z" fill="url(#ki-brass)"/><path d="M32 25 35 29 32 32 29 29Z" fill="url(#ki-ice)" stroke="none"/>
+          <path d="M22 51Q32 53 43 51" fill="none" stroke="#bf7c47"/>
+        </g>
+      </g>
+</svg>

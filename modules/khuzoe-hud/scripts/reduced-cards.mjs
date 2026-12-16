@@ -25,6 +25,9 @@ const pendingCovers = new WeakMap();
 // A viewer may receive both the private roll (or its blind placeholder) and
 // the HUD's public summary. Only the displayed copy counts toward a screen.
 export function isHiddenChatCopy(message) {
+  // Foundry deliberately renders a "?" roll for non-recipients. Keep the
+  // underlying message intact so revealing a roll later still works.
+  if (message.isRoll && message.isContentVisible === false && !game.user.isGM) return true;
   const flags = message.flags?.[scope];
   if (!flags) return false;
   if (!message.isContentVisible) return !!flags.reducedId;
@@ -58,7 +61,7 @@ function messageByRef(ref) {
 
 function parentOf(message) {
   if (data(message).concentrationRequest || data(message).concentrationSource) return;
-  const ref = data(message).rollParent ?? message?.flags?.dnd5e?.originatingMessage ?? message?.rolls?.[0]?.options?.midiOptions?.itemCardUuid;
+  const ref = data(message).rollParent ?? message?.flags?.["khuzoe-automations"]?.actionOrigin ?? message?.flags?.dnd5e?.originatingMessage ?? message?.rolls?.[0]?.options?.midiOptions?.itemCardUuid;
   const parent = messageByRef(ref);
   return parent !== message && isAction(parent) ? parent : undefined;
 }
@@ -488,7 +491,7 @@ function onMessage(message) {
           await current.update({ [`flags.${scope}.outcomes.${key(doc.uuid)}`]: { uuid: doc.uuid, ...save } });
         }
       }
-      if (damageChanged) await publish(current);
+      if (damageChanged || message.flags?.["khuzoe-automations"]?.attackResult) await publish(current);
     });
     return;
   }

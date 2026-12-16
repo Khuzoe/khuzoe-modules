@@ -23,6 +23,12 @@ let layoutObserver = null;
 let layoutMutationObserver = null;
 let layoutRefreshFrame = null;
 let layoutTransitionTimer = null;
+const dockSelector = "#scene-controls, #scene-navigation, #scene-navigation-expand, #navigation, #sidebar, #sidebar-content, #players, #hotbar, #camera-views, #smalltime-app";
+let layoutDocks = new Set();
+let layoutShell;
+let layoutDirty = true;
+let trackedIndex;
+const renderedBars = new WeakMap();
 const paletteCache = new Map();
 const pendingPalettes = new Set();
 const lastRenderedPct = new Map();
@@ -212,13 +218,13 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", () => {
-  ensureRoot();
   renderBossBars();
   if (game.user?.isGM && isPrimaryGM()) scheduleRefresh();
   window.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", () => renderBossBars());
   initializeLayoutTracking();
   window.addEventListener("resize", scheduleLayoutRefresh);
   document.addEventListener("click", onDocumentClick, true);
+  document.addEventListener("visibilitychange", () => syncBossPortraits(document.getElementById("khbb-root")));
 });
 
 Hooks.on("canvasReady", () => {
@@ -248,28 +254,43 @@ Hooks.on("getSceneControlButtons", controls => {
   });
 });
 
-Hooks.on("updateActor", actor => {
-  if (!game.user?.isGM || !isPrimaryGM()) return;
-  if (!trackedCreatures().some(entry => entry.actorId === actor.id)) return;
-  scheduleRefresh();
-});
+// Only the primary GM publishes changes. Index bosses and minions once per
+// world setting revision, before doing any work to elect the active GM.
+function trackedIds() {
+  if (!trackedIndex) {
+    const actors = new Set(), tokens = new Set();
+    for (const entry of trackedCreatures()) {
+      if (entry.actorId) actors.add(entry.actorId);
+      if (entry.tokenId) tokens.add(entry.sceneId + "/" + entry.tokenId);
+    }
+    trackedIndex = { actors, tokens };
+  }
+  return trackedIndex;
+}
 
-Hooks.on("updateToken", tokenDocument => {
-  if (!game.user?.isGM || !isPrimaryGM()) return;
-  if (!trackedCreatures().some(entry => entryMatchesToken(entry, tokenDocument))) return;
-  scheduleRefresh();
-});
+function refreshActor(actor) {
+  if (game.user?.isGM && trackedIds().actors.has(actor?.id) && isPrimaryGM()) scheduleRefresh();
+}
+Hooks.on("updateActor", refreshActor);
 
-Hooks.on("deleteToken", tokenDocument => {
-  if (!game.user?.isGM || !isPrimaryGM()) return;
-  if (!trackedCreatures().some(entry => entryMatchesToken(entry, tokenDocument))) return;
-  scheduleRefresh();
+function refreshToken(token) {
+  if (!game.user?.isGM) return;
+  const sceneId = token.parent?.id ?? canvas?.scene?.id;
+  if (trackedIds().tokens.has(sceneId + "/" + token.id) && isPrimaryGM()) scheduleRefresh();
+}
+const movementKeys = new Set(["_id", "x", "y", "rotation", "elevation"]);
+Hooks.on("updateToken", (token, changes) => {
+  if (!game.user?.isGM) return;
+  const fields = Object.keys(changes ?? {});
+  if (fields.some(key => key !== "_id") && fields.every(key => movementKeys.has(key))) return;
+  refreshToken(token);
 });
+Hooks.on("deleteToken", refreshToken);
 
 for (const event of ["createItem", "updateItem", "deleteItem", "createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
   Hooks.on(event, document => {
-    if (!game.user?.isGM || !isPrimaryGM()) return;
-    if (trackedCreatures().some(entry => entry.actorId === document.parent?.id)) scheduleRefresh();
+    const parent = document.parent;
+    refreshActor(parent?.documentName === "Item" ? parent.parent : parent);
   });
 }
 
@@ -281,6 +302,7 @@ function registerSettings() {
     type: Object,
     default: defaultState(),
     onChange: (value, options, userId) => {
+      trackedIndex = undefined;
       renderBossBars(value);
       if (options?.khbbIntroIds?.length) prepareBossIntros(value, options.khbbIntroIds, userId);
     }
@@ -691,11 +713,11 @@ function ensureRoot() {
     root.addEventListener("contextmenu", onRootContextMenu);
     root.addEventListener("change", onRootChange);
     root.addEventListener("pointerdown", onDragStart);
+    root.addEventListener("focusin", () => syncBossPortraits(root));
+    root.addEventListener("focusout", () => queueMicrotask(() => syncBossPortraits(root)));
     document.body.append(root);
   }
 
-  syncRootAnchor(root);
-  applyRootPosition(root);
   return root;
 }
 
@@ -718,7 +740,7 @@ function configuredEffectMode() {
 
 function syncRootAnchor(root) {
   const anchor = configuredAnchor();
-  root.dataset.khbbAnchor = anchor;
+  if (root.dataset.khbbAnchor !== anchor) root.dataset.khbbAnchor = anchor;
   root.classList.toggle("khbb-anchor-top", anchor === "top");
   root.classList.toggle("khbb-anchor-bottom", anchor === "bottom");
   return anchor;
@@ -741,35 +763,78 @@ function initializeLayoutTracking() {
   }
   if (typeof MutationObserverClass === "function") {
     layoutMutationObserver?.disconnect();
-    layoutMutationObserver = new MutationObserverClass(scheduleLayoutTransitionRefresh);
+    layoutMutationObserver = new MutationObserverClass(onLayoutMutations);
   }
 
+  layoutDocks.clear();
+  layoutShell = undefined;
+  layoutDirty = true;
   observeLayoutElements();
-  // Re-measure after the ready hook has finished laying out the interface.
   scheduleLayoutRefresh();
 }
 
-function observeLayoutElements() {
-  const selector = "#scene-controls, #scene-navigation, #navigation, #sidebar, #sidebar-content, #players, #hotbar, #camera-views, #smalltime-app";
-  const elements = document.querySelectorAll(selector);
-  elements.forEach(element => layoutObserver?.observe(element));
+function onLayoutMutations(records) {
+  let refresh = false;
+  for (const record of records) {
+    if (record.type === "attributes") {
+      refresh = true;
+      continue;
+    }
+    // Chat card markup and dice animations never replace an interface dock.
+    const target = record.target;
+    if (target.closest?.("#chat, .chat-scroll, .chat-log, .chat-message, #chat-notifications")) continue;
+    if (target.closest?.("#scene-navigation, #navigation")) refresh = true;
+    for (const nodes of [record.addedNodes, record.removedNodes]) {
+      for (const node of nodes) {
+        if (node.nodeType !== 1 || node.matches(".chat-message, .chat-scroll, .chat-log")) continue;
+        if (node.matches(dockSelector) || node.querySelector(dockSelector)) {
+          layoutDirty = true;
+          refresh = true;
+          break;
+        }
+      }
+      if (layoutDirty) break;
+    }
+    if (layoutDirty) break;
+  }
+  if (refresh) scheduleLayoutTransitionRefresh();
+}
 
+function observeLayoutElements() {
+  if (!layoutObserver && !layoutMutationObserver) return;
+  const root = document.getElementById("khbb-root");
+  if (!root || root.hidden) {
+    if (!layoutDirty || layoutDocks.size || layoutShell) {
+      layoutObserver?.disconnect();
+      layoutMutationObserver?.disconnect();
+      layoutDocks.clear();
+      layoutShell = undefined;
+    }
+    layoutDirty = true;
+    return;
+  }
+  const shell = document.getElementById("interface");
+  if (!layoutDirty && shell === layoutShell) return;
+  const elements = new Set(document.querySelectorAll(dockSelector));
+  layoutDirty = false;
+  if (layoutShell === shell && layoutDocks.size === elements.size && [...elements].every(el => layoutDocks.has(el))) return;
+  for (const dock of layoutDocks) if (!elements.has(dock)) layoutObserver?.unobserve?.(dock);
+  for (const dock of elements) if (!layoutDocks.has(dock)) layoutObserver?.observe(dock);
+  layoutDocks = elements;
+  layoutShell = shell;
   if (!layoutMutationObserver) return;
   layoutMutationObserver.disconnect();
-  const interfaceRoot = document.getElementById("interface");
-  if (interfaceRoot) {
-    layoutMutationObserver.observe(interfaceRoot, { childList: true, subtree: true });
-  }
-  elements.forEach(element => {
+  if (shell) layoutMutationObserver.observe(shell, { childList: true, subtree: true });
+  for (const element of elements) {
     layoutMutationObserver.observe(element, {
       attributes: true,
       attributeFilter: ["class", "hidden", "style"]
     });
-  });
+  }
 }
 
 function scheduleLayoutRefresh() {
-  if (layoutRefreshFrame !== null) return;
+  if (layoutRefreshFrame !== null || document.getElementById("khbb-root")?.hidden) return;
   const requestFrame = window.requestAnimationFrame?.bind(window)
     ?? ((callback) => window.setTimeout(callback, 16));
   layoutRefreshFrame = requestFrame(() => {
@@ -788,30 +853,56 @@ function scheduleLayoutTransitionRefresh() {
   }, 300);
 }
 
-function renderBossBars(state = getState()) {
+// Reuse sibling articles on health changes. Compare final markup so a change
+// of theme, palette, GM controls or animation is never hidden by an ID cache.
+function paintBars(root, entries, dismissed) {
+  const html = dismissed ? [renderRestoreButton()] : entries.map(renderBossBar);
+  const old = renderedBars.get(root);
+  const videos = old?.some(markup => markup.includes("data-token-src="))
+    ? Array.from(root.querySelectorAll?.("video.khbb-portrait-image") ?? []) : [];
+  const open = new Set(videos.map(v => v.closest(".khbb-controls-open")?.dataset.khbbEntry).filter(Boolean));
+  if (!old || old.length !== html.length || root.children.length !== html.length) {
+    root.innerHTML = html.join("");
+  } else {
+    for (let i = 0; i < html.length; i++) {
+      if (html[i] !== old[i]) root.children[i].outerHTML = html[i].trim();
+    }
+  }
+  if (videos.length || entries.some(entry => isVideoPortrait(entry.img))) restoreBossPortraits(root, videos, open);
+  renderedBars.set(root, html);
+}
+
+function renderBossBars(state) {
   const root = ensureRoot();
   if (!root) return;
 
-  const normalizedState = normalizeState(state);
+  const normalizedState = state === undefined ? getState() : normalizeState(state);
   const entries = normalizedState.entries;
   const dismissed = isStateDismissed(normalizedState);
   reconcileBossIntros(normalizedState, dismissed);
 
-  syncRootAnchor(root);
+  // A fixed top/bottom anchor does not depend on HP or the portrait.
+  // Manual placements still need clamping to the new content height.
+  const before = root.dataset.khbbAnchor;
+  const anchor = syncRootAnchor(root);
+  const positionChanged = root.hidden || before !== anchor || !renderedBars.has(root)
+    || root.classList.contains("khbb-minimized") !== dismissed
+    || (dismissed ? minimizedPosition : manualPosition)
+    || layoutDirty || !layoutObserver || !layoutMutationObserver;
   syncRootEffectMode(root);
   root.hidden = !entries.length;
   root.classList.toggle("khbb-minimized", dismissed);
   root.classList.toggle("khbb-multiple", entries.length > 1 && !dismissed);
   const renderEntries = dismissed ? [] : decorateEntriesWithHealthChange(entries);
-  root.innerHTML = dismissed ? renderRestoreButton() : renderEntries.map(renderBossBar).join("");
+  paintBars(root, renderEntries, dismissed);
   if (!entries.length) {
     manualPosition = null;
     lastRenderedPct.clear();
     lastCinematicEffect.clear();
     lastGlobalCinematicEffect = { at: 0, priority: 0 };
   }
-  applyRootPosition(root);
   observeLayoutElements();
+  if (entries.length && positionChanged) applyRootPosition(root);
   if (!dismissed) {
     hydrateEntryPalettes(entries);
     playBossBarEffects(renderEntries);
@@ -1031,6 +1122,76 @@ function renderRestoreButton() {
   `;
 }
 
+function isVideoPortrait(src) {
+  return /\.(?:webm|mp4|m4v|ogv)(?:[?#]|$)/i.test(src || "");
+}
+
+function bossPortrait(src) {
+  if (!src) return '<i class="khbb-portrait-icon fas fa-dragon" aria-hidden="true"></i>';
+  if (!isVideoPortrait(src)) return `<img class="khbb-portrait-image" src="${escapeHtml(src)}" alt="">`;
+  return `<video class="khbb-portrait-image" data-token-src="${escapeHtml(src)}" muted loop playsinline preload="none" aria-hidden="true"></video>`;
+}
+
+// The portrait is visible while the bar controls are open or focused.
+// Keep the decoder across HP changes, including two bars sharing artwork.
+function syncBossPortraits(root) {
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  for (const video of root?.querySelectorAll?.("video.khbb-portrait-image") ?? []) {
+    const active = !document.hidden && !root.hidden && video.closest(".khbb-controls-open, .khbb-boss-bar:focus-within");
+    if (!active) { if (!video.paused) video.pause(); continue; }
+    if (reduced) {
+      video.pause();
+      if (video.poster) continue;
+      video.preload = "auto";
+    }
+    if (!video.hasAttribute("src")) {
+      video.defaultMuted = video.muted = true;
+      video.src = video.dataset.tokenSrc;
+    }
+    if (!reduced && video.paused) void video.play().catch(() => {
+      if (video.isConnected && !video.poster) video.preload = "auto";
+    });
+  }
+}
+
+function restoreBossPortraits(root, previous, open) {
+  for (const placeholder of root.querySelectorAll?.("video.khbb-portrait-image") ?? []) {
+    const src = placeholder.dataset.tokenSrc;
+    const bar = placeholder.closest(".khbb-boss-bar");
+    if (open.has(bar?.dataset.khbbEntry)) bar.classList.add("khbb-controls-open");
+    const i = previous.findIndex(v => v.dataset.tokenSrc === src &&
+      v.closest(".khbb-boss-bar")?.dataset.khbbEntry === bar?.dataset.khbbEntry);
+    if (i >= 0) {
+      const [retained] = previous.splice(i, 1);
+      if (retained !== placeholder) placeholder.replaceWith(retained);
+      continue;
+    }
+    const poster = game.video?.thumbs?.get?.(src);
+    if (poster && poster !== "icons/svg/video.svg") placeholder.poster = poster;
+    placeholder.addEventListener("error", () => {
+      if (!placeholder.hasAttribute("src")) return;
+      const icon = document.createElement("i");
+      icon.className = "khbb-portrait-icon fas fa-dragon";
+      icon.setAttribute("aria-hidden", "true");
+      if (!placeholder.poster) return placeholder.replaceWith(icon);
+      const img = new Image();
+      img.className = placeholder.className;
+      img.alt = "";
+      img.onerror = () => img.replaceWith(icon);
+      img.src = placeholder.poster;
+      placeholder.replaceWith(img);
+    }, {once:true});
+  }
+  for (const stale of previous) {
+    stale.pause();
+    if (stale.hasAttribute("src")) {
+      stale.removeAttribute("src");
+      stale.load();
+    }
+  }
+  syncBossPortraits(root);
+}
+
 function renderBossBar(entry) {
   const status = healthStatus(entry.pct);
   const changeClass = entry.changeClass ? ` ${entry.changeClass}` : "";
@@ -1046,15 +1207,13 @@ function renderBossBar(entry) {
       </button>
     `
     : "";
-  const portrait = entry.img
-    ? `<img class="khbb-portrait-image" src="${escapeHtml(entry.img)}" alt="">`
-    : `<i class="khbb-portrait-icon fas fa-dragon" aria-hidden="true"></i>`;
+  const portrait = bossPortrait(entry.img);
   const minions = entry.minions.length
     ? `<div class="khbb-minions">${entry.minions.map(minion => renderMinionBar(entry.id, minion)).join("")}</div>`
     : "";
 
   return `
-    <article class="khbb-boss-bar khbb-status-${status}${entry.stale ? " khbb-stale" : ""}${changeClass}${effectClass}" data-khbb-theme="${resolvedTheme(entry)}" style="${escapeHtml(healthStyle(entry))};" aria-label="${escapeHtml(entry.name)}">
+    <article class="khbb-boss-bar khbb-status-${status}${entry.stale ? " khbb-stale" : ""}${changeClass}${effectClass}" data-khbb-entry="${escapeHtml(entry.id)}" data-khbb-theme="${resolvedTheme(entry)}" style="${escapeHtml(healthStyle(entry))};" aria-label="${escapeHtml(entry.name)}">
       <div class="khbb-portrait">${portrait}</div>
       <div class="khbb-content">
         ${renderThemeExterior(entry)}
@@ -1160,7 +1319,7 @@ function getEntryPalette(entry) {
 
 function hydrateEntryPalettes(entries) {
   for (const entry of flattenCreatures(entries)) {
-    if (!entry.img || paletteCache.has(entry.img) || pendingPalettes.has(entry.img)) continue;
+    if (!entry.img || isVideoPortrait(entry.img) || paletteCache.has(entry.img) || pendingPalettes.has(entry.img)) continue;
 
     pendingPalettes.add(entry.img);
     extractPalette(entry.img)
@@ -1428,40 +1587,40 @@ function onResizeEnd(event) {
 }
 
 function applyRootPosition(root = document.getElementById("khbb-root")) {
-  if (!root || dragState || resizeState) return;
+  if (!root || root.hidden || dragState || resizeState) return;
 
   syncRootAnchor(root);
-  applyRootWidth(root);
+  const bounds = horizontalBoundsAvoidingFoundryUi();
+  applyRootWidth(root, bounds);
   applyRootHeight(root);
 
   if (root.classList.contains("khbb-minimized")) {
     const minimized = minimizedPosition ?? { x: null, y: null };
     if (minimized.x === null || minimized.y === null) {
-      applyDefaultPosition(root);
+      applyDefaultPosition(root, bounds);
       return;
     }
 
-    applyPixelPosition(root, minimized.x, minimized.y);
+    applyPixelPosition(root, minimized.x, minimized.y, bounds);
     return;
   }
 
   const position = manualPosition ?? { x: null, y: null };
   if (position.x === null || position.y === null) {
-    applyDefaultPosition(root);
+    applyDefaultPosition(root, bounds);
     return;
   }
 
-  applyPixelPosition(root, position.x, position.y);
+  applyPixelPosition(root, position.x, position.y, bounds);
 }
 
-function applyRootWidth(root) {
+function applyRootWidth(root, bounds) {
   if (root.classList.contains("khbb-minimized")) {
     root.style.removeProperty("width");
     root.style.removeProperty("max-width");
     return;
   }
 
-  const bounds = horizontalBoundsAvoidingFoundryUi();
   const requestedWidth = manualSize?.width ?? bounds.width;
   const minimumWidth = Math.min(280, bounds.width);
   const width = clamp(requestedWidth, minimumWidth, bounds.width);
@@ -1483,12 +1642,10 @@ function applyRootHeight(root) {
   root.style.removeProperty("--khbb-scale-height");
 }
 
-function applyDefaultPosition(root) {
+function applyDefaultPosition(root, safeBounds) {
   root.classList.remove("khbb-positioned");
-  const safeBounds = horizontalBoundsAvoidingFoundryUi();
-  const rootWidth = root.getBoundingClientRect().width;
   const left = root.classList.contains("khbb-minimized")
-    ? safeBounds.left + Math.max(0, (safeBounds.width - rootWidth) / 2)
+    ? safeBounds.left + Math.max(0, (safeBounds.width - root.getBoundingClientRect().width) / 2)
     : safeBounds.left;
 
   root.style.left = `${Math.round(left)}px`;
@@ -1528,9 +1685,8 @@ function horizontalBoundsAvoidingFoundryUi() {
 
   const elements = document.querySelectorAll(selectors.join(","));
   for (const element of elements) {
-    if (!isVisibleElement(element)) continue;
-
-    const rect = element.getBoundingClientRect();
+    const rect = visibleDockRect(element);
+    if (!rect) continue;
     const isNavigation = Boolean(element.closest?.("#scene-navigation"));
     const isDockControl = rect.height > 40 || isNavigation;
     const isLeftDock = rect.right <= window.innerWidth * 0.5 && isDockControl;
@@ -1560,9 +1716,8 @@ function topOffsetAvoidingFoundryUi(rootLeft, rootRight) {
   let top = topPadding;
   const elements = document.querySelectorAll(selectors.join(","));
   for (const element of elements) {
-    if (element.id === "khbb-root" || !isVisibleElement(element)) continue;
-
-    const rect = element.getBoundingClientRect();
+    const rect = visibleDockRect(element);
+    if (!rect) continue;
     const maxHeaderBottom = Math.min(120, window.innerHeight * 0.2);
     const isTopInterface = rect.top >= 0 && rect.top < window.innerHeight * 0.15
       && rect.bottom <= maxHeaderBottom;
@@ -1584,9 +1739,8 @@ function bottomOffsetAvoidingFoundryUi(rootLeft, rootRight) {
   let bottom = bottomPadding;
   const elements = document.querySelectorAll(selectors.join(","));
   for (const element of elements) {
-    if (element.id === "khbb-root" || !isVisibleElement(element)) continue;
-
-    const rect = element.getBoundingClientRect();
+    const rect = visibleDockRect(element);
+    if (!rect) continue;
     const isBottomInterface = rect.bottom > window.innerHeight * 0.65;
     const overlapsHorizontally = rect.right > rootLeft && rect.left < rootRight;
     if (isBottomInterface && overlapsHorizontally) {
@@ -1597,20 +1751,20 @@ function bottomOffsetAvoidingFoundryUi(rootLeft, rootRight) {
   return Math.round(clamp(bottom, bottomPadding, Math.max(bottomPadding, window.innerHeight - 72)));
 }
 
-function isVisibleElement(element) {
+function visibleDockRect(element) {
+  if (element.id === "khbb-root") return;
   const rect = element.getBoundingClientRect();
   const style = window.getComputedStyle(element);
   return rect.width > 0
     && rect.height > 0
     && style.display !== "none"
     && style.visibility !== "hidden"
-    && Number(style.opacity) !== 0;
+    && Number(style.opacity) !== 0 ? rect : null;
 }
 
-function applyPixelPosition(root, x, y) {
+function applyPixelPosition(root, x, y, bounds) {
   const rect = root.getBoundingClientRect();
   const padding = 8;
-  const bounds = horizontalBoundsAvoidingFoundryUi();
   const maxX = Math.max(bounds.left, bounds.right - rect.width);
   const maxY = Math.max(padding, window.innerHeight - rect.height - padding);
   const nextX = clamp(x, bounds.left, maxX);
@@ -1702,6 +1856,7 @@ function closeOpenControls(root = document.getElementById("khbb-root")) {
   closeColorPanels(root);
   root?.querySelectorAll(".khbb-boss-bar.khbb-controls-open, .khbb-boss-bar.khbb-color-editing")
     .forEach(bar => bar.classList.remove("khbb-controls-open", "khbb-color-editing"));
+  syncBossPortraits(root);
 }
 
 function closeColorPanels(root = document.getElementById("khbb-root")) {
@@ -1754,6 +1909,7 @@ function onRootClick(event) {
 
     bossBar.classList.toggle("khbb-controls-open", shouldOpen);
     if (!shouldOpen) bossBar.classList.remove("khbb-color-editing");
+    syncBossPortraits(bossBar);
     return;
   }
 
@@ -2040,11 +2196,6 @@ function trackedCreatures() {
 
 function flattenCreatures(entries = []) {
   return entries.flatMap(entry => [entry, ...(entry.minions || [])]);
-}
-
-function entryMatchesToken(entry, tokenDocument) {
-  const sceneId = tokenDocument.parent?.id ?? canvas?.scene?.id;
-  return entry.sceneId === sceneId && entry.tokenId === tokenDocument.id;
 }
 
 function isPrimaryGM() {

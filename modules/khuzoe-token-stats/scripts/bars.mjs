@@ -1,17 +1,23 @@
-import {BarLayer} from "./bar-layer.mjs";
+import {BarLayer,barHidden} from "./bar-layer.mjs";
+import {clearEstimate,clearEstimates,estimateBottom,estimateClearance,refreshEstimate,zoomEstimates} from "./health-estimate.mjs";
 import {iconCorners} from "./effects.mjs";
 import {mapVitals} from "./party.mjs";
 import {clamp, healthBarIds, healthPaint, partyMemberUuid} from "./stats.mjs";
 
 const states = new Map(), nativeBars = new Map(), dirty = new Set();
 let frame = 0, wholeScene = false, foreground;
+let zoomTimer=0;
+const sharpen=new Set();
+const ZOOM_IDLE_MS=75, ZOOM_BUDGET_MS=2;
+const MAX_BAR_SHARE=.205;
+const barReference=token=>Math.min(token.w,token.h,canvas.dimensions.size);
 
 // Thickness follows zoom, with the same line weight for nearby small and large tokens.
-function barHeight(reference, tokenHeight) {
+function barHeight(reference) {
   const t=clamp((reference-50)/38,0,1), detail=t*t*(3-2*t);
   const thin=Math.min(reference*.15,clamp(reference*.102,2.1,6.75));
-  const full=clamp(reference*.205,16,18);
-  return Math.min(thin+(full-thin)*detail,tokenHeight*.3);
+  const limit=reference*MAX_BAR_SHARE, full=clamp(limit,16,18);
+  return Math.min(thin+(full-thin)*detail,limit);
 }
 
 // A row can gain one extra column if the icons keep at least 82% of their usual size.
@@ -31,37 +37,79 @@ function iconGrid(count,width,height,preferred) {
   return {columns,size,step:size*(1+gutter)};
 }
 
+// Foundry replaces the background when it redraws a token's effects. Key the
+// row by that graphic so a pending redraw can never move the previous icons.
+const iconRows=new WeakMap();
+function alignIcons(token,bottom) {
+  const row=iconRows.get(token.effects?.bg);
+  if (!row?.icons.length || row.plate.destroyed || row.plate.y===bottom) return;
+  row.plate.y=bottom;
+  for (let i=0;i<row.icons.length;i++) {
+    const icon=row.icons[i];
+    if (!icon.destroyed && icon.parent===token.effects) icon.y=bottom+row.offsets[i];
+  }
+}
+
 export function positionEffectIcons(token) {
   const effects=token.effects;
   if (!effects?.bg || effects.bg.destroyed) return;
-  const icons=effects.children.filter(s=>s instanceof PIXI.Sprite && s!==effects.overlay && s.visible && s.renderable);
-  const pinned=icons.filter(s=>iconCorners.has(s));
   const bg=effects.bg.clear();
-  const bottom=states.get(token)?.sprite.y ?? token.h;
-  if (!icons.length || token.w<=0 || bottom<=0) return;
-  const scale=canvas.dimensions.uiScale, inset=Math.min(1.5*scale,token.w*.04,bottom*.04);
-  const width=token.w-2*inset, height=bottom-2*inset, preferred=20*scale;
+  const previous=iconRows.get(bg);
+  if (previous) {
+    previous.icons.length=0;
+    previous.plate.y=0;
+    if (previous.plate!==bg) previous.plate.clear();
+  }
+  const icons=effects.children.filter(s=>s instanceof PIXI.Sprite && s!==effects.overlay && s.visible && s.renderable);
+  if (!icons.length || token.w<=0 || token.h<=0) return;
+  // Automations adds this transient sprite after or before our effects wrapper.
+  for (const sprite of icons) if (sprite.khuzoeReaction) iconCorners.set(sprite,"left");
+  const pinned=icons.filter(s=>iconCorners.has(s));
+  const state=states.get(token);
+  const bottom=state?.sprite.y ?? estimateBottom(token);
+  // Fit the grid once against the tallest possible bar or estimate. The same
+  // rows then fit at every zoom, including after a native refresh mid-gesture.
+  const room=token.h-(state ? barReference(token)*MAX_BAR_SHARE : estimateClearance(token));
+  const scale=canvas.dimensions.uiScale, inset=Math.min(1.5*scale,token.w*.04,room*.04);
+  const width=token.w-2*inset, height=room-2*inset, preferred=20*scale;
   const cornerSize=Math.min(preferred,(width-inset)/2,height*.45);
   const reserved=pinned.length ? cornerSize+inset : 0;
-  bg.beginFill(0x15171b,.72);
-  function place(icon,x,y,size) {
+  function place(plate,icon,x,y,size) {
     const stroke=Math.min(scale,size*.07), radius=Math.min(3*scale,size*.18);
+    const offset=y+icon.anchor.y*size;
     icon.width=icon.height=size;
-    icon.position.set(x+icon.anchor.x*size,y+icon.anchor.y*size);
-    bg.lineStyle(stroke,0x101115,.9).drawRoundedRect(x+stroke/2,y+stroke/2,size-stroke,size-stroke,radius);
+    icon.position.set(x+icon.anchor.x*size,plate.y+offset);
+    plate.lineStyle(stroke,0x101115,.9).drawRoundedRect(x+stroke/2,y+stroke/2,size-stroke,size-stroke,radius);
+    return offset;
   }
-  for (const icon of pinned) {
-    place(icon,iconCorners.get(icon)==="left" ? inset : token.w-inset-cornerSize,inset,cornerSize);
+  if (pinned.length) {
+    bg.beginFill(0x15171b,.72);
+    for (const icon of pinned) {
+      place(bg,icon,iconCorners.get(icon)==="left" ? inset : token.w-inset-cornerSize,inset,cornerSize);
+    }
+    bg.endFill();
   }
   const regular=pinned.length ? icons.filter(s=>!iconCorners.has(s)) : icons;
   if (regular.length) {
+    // Keep the native sprite list intact. Only mixed rows need a separate
+    // moving background under the fixed reaction and concentration corners.
+    let plate=previous?.plate ?? bg;
+    if (pinned.length && plate===bg) {
+      plate=bg.addChild(new PIXI.Graphics());
+      bg.once("destroyed",()=>plate.destroy());
+    }
+    plate.y=bottom;
+    plate.beginFill(0x15171b,.72);
+    const offsets=[];
     const {columns,size,step}=iconGrid(regular.length,width,height-reserved,preferred);
     for (const [i,icon] of regular.entries()) {
       const column=i%columns, row=Math.floor(i/columns);
-      place(icon,inset+column*step,bottom-inset-size-row*step,size);
+      const y=-inset-size-row*step;
+      offsets.push(place(plate,icon,inset+column*step,y,size));
     }
+    plate.endFill();
+    iconRows.set(bg,{plate,icons:regular,offsets});
   }
-  bg.endFill();
 }
 
 function paintLabel(ctx, width, height, hp, opacity) {
@@ -149,16 +197,36 @@ function removeOverlay(token,restoreIcons=true) {
 }
 
 export function removeBar(token,restoreIcons=true) {
+  clearEstimate(token);
   dirty.delete(token);
+  sharpen.delete(token);
   setHiddenBars(token,[]);
   removeOverlay(token,restoreIcons);
 }
 
 function hideNonPartyHP(token) {
-  if (game.user.isGM || partyMemberUuid(token)) return false;
+  const member=game.user.isGM || partyMemberUuid(token);
+  if (member) {
+    clearEstimate(token);
+    return false;
+  }
   setHiddenBars(token,healthBarIds(token.document,{includeHPFields:true}));
   removeOverlay(token);
+  refreshEstimate(token,member);
   return true;
+}
+
+// Geometry follows the camera immediately. Only the bitmap is deferred.
+function setHeight(state,zoom,reference) {
+  const {token,sprite}=state;
+  const height=barHeight(reference), worldH=height/zoom;
+  const top=token.h-worldH;
+  if (sprite.y!==top) {
+    sprite.position.set(0,top);
+    alignIcons(token,top);
+  }
+  if (sprite.height!==worldH) sprite.height=worldH;
+  return height;
 }
 
 function draw(token) {
@@ -169,36 +237,78 @@ function draw(token) {
   if (!(zoom>0 && width>0 && token.h>0)) { removeBar(token); return; }
   const state=states.get(token) ?? create(token);
   setHiddenBars(token,healthBarIds(token.document));
-  const screenW=width*zoom, reference=Math.min(width,token.h,canvas.dimensions.size)*zoom;
-  const height=barHeight(reference,token.h*zoom), worldH=height/zoom;
+  const screenW=width*zoom, reference=barReference(token)*zoom;
+  const height=setHeight(state,zoom,reference);
   const sprite=state.sprite;
-  const layoutChanged=sprite.width!==width || sprite.y!==token.h-worldH;
-  sprite.position.set(0,token.h-worldH);
+  const layoutChanged=state.width!==width || state.height!==token.h;
+  sprite.width=width;
   const density=Math.min(Math.max(window.devicePixelRatio || 1,2),3,1024/screenW);
   const bw=Math.max(1,Math.ceil(screenW*density)), bh=Math.max(1,Math.ceil(height*density));
   const key=[bw,bh,screenW.toFixed(2),height.toFixed(2),reference.toFixed(2),hp.current,hp.max,hp.temp].join("/");
   if (key!==state.key) {
     const surface=state.surface;
+    const resized=surface.width!==bw || surface.height!==bh;
     if (surface.width!==bw) surface.width=bw;
     if (surface.height!==bh) surface.height=bh;
     const ctx=surface.getContext("2d");
     ctx.setTransform(bw/screenW,0,0,bh/height,0,0); ctx.clearRect(0,0,screenW,height);
     state.numberPainted=paintBar(ctx,screenW,height,reference,hp);
     state.key=key;
+    if (resized) foreground.syncBitmap(sprite);
   }
-  sprite.width=width; sprite.height=worldH;
-  if (layoutChanged) positionEffectIcons(token);
+  if (layoutChanged) {
+    state.width=width;
+    state.height=token.h;
+    positionEffectIcons(token);
+  }
+}
+
+function redraw(token) {
+  try { draw(token); }
+  catch (error) { removeBar(token); console.warn("Khuzoe Token Stats | Token",token.id,error); }
+}
+
+// PIXI already scales the anchor with the token on each frame. Keep the
+// previous bitmap during the gesture, then restore exact text, size and
+// resolution. HP changes, visibility changes and new tokens always go first.
+export function scheduleZoom() {
+  clearTimeout(zoomTimer);
+  sharpen.clear();
+  const zoom=canvas.stage.scale.x;
+  if (!(zoom>0)) return;
+  zoomEstimates(zoom,alignIcons);
+  if (!states.size) return;
+  for (const state of states.values()) {
+    const {token,sprite}=state;
+    if (token.destroyed || sprite.destroyed || token.h<=0) continue;
+    setHeight(state,zoom,barReference(token)*zoom);
+  }
+  zoomTimer=setTimeout(()=>{
+    zoomTimer=0;
+    if (!globalThis.canvas?.ready) return;
+    for (const token of states.keys()) sharpen.add(token);
+    if (sharpen.size && !frame) frame=requestAnimationFrame(flush);
+  },ZOOM_IDLE_MS);
 }
 
 function flush() {
   frame=0;
   if (!canvas.ready) return;
+  if (wholeScene) sharpen.clear();
   const work=wholeScene ? canvas.tokens.placeables : [...dirty];
   dirty.clear(); wholeScene=false;
   for (const token of work) {
-    try { draw(token); }
-    catch (error) { removeBar(token); console.warn("Khuzoe Token Stats | Token",token.id,error); }
+    sharpen.delete(token);
+    redraw(token);
   }
+  if (!sharpen.size) return;
+  const deadline=performance.now()+ZOOM_BUDGET_MS;
+  for (const token of sharpen) {
+    sharpen.delete(token);
+    if (states.has(token)) redraw(token);
+    if (performance.now()>=deadline) break;
+  }
+  if (sharpen.size && !frame) frame=requestAnimationFrame(flush);
 }
 
 export function refreshBar(token) {
@@ -210,6 +320,8 @@ export function refreshBar(token) {
 }
 
 export function clearBars() {
+  clearEstimates();
+  clearTimeout(zoomTimer);zoomTimer=0;sharpen.clear();
   cancelAnimationFrame(frame); frame=0; wholeScene=false;
   for (const token of new Set([...states.keys(),...nativeBars.keys()])) removeBar(token);
   foreground?.destroy(); foreground=null;
@@ -223,7 +335,7 @@ export function readoutAt(event) {
   let hit;
   // At low zoom, extend the hover target upward within the token's footprint.
   for (const state of states.values()) {
-    if (state.surface.hidden) continue;
+    if (barHidden(state.surface)) continue;
     const {token,sprite}=state, x=p.x-token.x-sprite.x, y=p.y-token.y-sprite.y;
     const pad=Math.min(sprite.y,Math.max(0,minTarget-sprite.height));
     if (x>=0 && x<sprite.width && y>=-pad && y<sprite.height) hit=state;

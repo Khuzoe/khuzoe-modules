@@ -1,6 +1,12 @@
+import {paintTogether} from "./visual-batch.mjs";
+import {targetMedia, animatedToken, speakerVideo, upgradePortrait} from "./target-media.mjs";
+import {wrapMethod} from "./wrap-method.mjs";
+import {drawCompactAttack,nativeReport} from "./native-chat.mjs";
 import { damageTypes, hpChange, indexReceiptDamage } from "./damage.mjs";
 import { cssImageUrl } from "./artwork.mjs";
 import { registerChatComposer } from "./chat-composer.mjs";
+import { trackInlineVisibility } from "./inline-visibility.mjs";
+import { registerItemSharing } from "./share-item.mjs";
 import { registerChatStartup } from "./chat-startup.mjs";
 import { registerCheckSpeakers } from "./check-speaker.mjs";
 import { bindSaveDetails } from "./save-details.mjs";
@@ -237,7 +243,7 @@ class ReceiptSource extends HTMLElement {
 const pendingSources = new WeakMap();
 
 function receiptSourceId(message) {
-  return message.flags?.["khuzoe-hud"]?.sourceMessageId ?? message.flags?.dnd5e?.originatingMessage;
+  return nativeReport(message)?.source ?? message.flags?.["khuzoe-hud"]?.sourceMessageId ?? message.flags?.dnd5e?.originatingMessage;
 }
 
 // Midi creates the player receipt on the GM client. Publish only the image
@@ -385,6 +391,7 @@ function decorateRoll(roll) {
 
 function damageRollSelector(message) {
   if (!message.rolls?.length || !showRollDetails(message)) return;
+  if (message.flags?.["khuzoe-automations"]?.compact?.damage) return ".khhud-compact-attack .midi-damage-roll";
   if (nativeDamageMessage(message)) return ".dice-roll";
   if (message.rolls.some(roll => ["otherDamage", "bonusDamage", "defaultDamage"]
     .includes(roll.options?.["midi-qol"]?.rollType))) return midiRolls;
@@ -393,6 +400,14 @@ function damageRollSelector(message) {
 // Take the accent colors from the visible breakdown. Midi can conceal or
 // replace a roll independently of rendering the item header.
 function themeFromRolls(message, html, content) {
+  if (!html.isConnected) return readRollTheme(message, html, content)();
+  paintTogether(html, writes => {
+    if (html.contains(content) && message === game.messages.get(message.id))
+      writes.push(readRollTheme(message, html, content));
+  });
+}
+
+function readRollTheme(message, html, content) {
   const colors = [];
   let kind;
   if (message.isContentVisible && showRollDetails(message)) {
@@ -406,6 +421,10 @@ function themeFromRolls(message, html, content) {
       if (colors.length === 2 && kind) break;
     }
   }
+  return () => paintRollTheme(html, colors, kind);
+}
+
+function paintRollTheme(html, colors, kind) {
   let paletteChanged = false;
   for (const [key, value] of [["--khhud-element", colors[0]], ["--khhud-element-end", colors[1]]]) {
     if (html.style.getPropertyValue(key) === (value ?? "")) continue;
@@ -437,20 +456,26 @@ function targetPortraitLookup(targets) {
 }
 
 function addNativeTargetPortrait(row, findTarget) {
-  if (row.querySelector("img") || row.closest(`${hidden}, [data-concealed], .secret:not(.revealed)`)) return;
+  if (row.querySelector("khhud-token-video") || row.closest(`${hidden}, [data-concealed], .secret:not(.revealed)`)) return;
   const target = findTarget(row.dataset.uuid);
   if (!target?.img) return;
   if (!game.user.isGM && !globalThis.fromUuidSync(target.uuid, { strict: false })?.testUserPermission?.(game.user, "OBSERVER")) return;
-  const portrait = node("img", "khhud-target-portrait");
-  portrait.alt = "";
-  setArtwork(portrait, target.img);
-  row.prepend(portrait);
+  const image = row.querySelector("img");
+  if (image) { if (!image.closest(concealedArt)) upgradePortrait(image,target.img); }
+  else row.prepend(targetMedia(target.img,"khhud-target-portrait"));
 }
 
 const targetRow = `${nativeTarget}, ul.evaluation > li.midi-qol-target-select`;
 const targetTray = ".targets-tray:is(.collapsible, [data-khhud-empty-targets])";
 
 function syncTargetTray(tray) {
+  // The system can enrich a nested card after the initial HUD render.
+  // Leave native-only attacks, saves and other cards alone.
+  if (!tray.classList.contains("khhud-compact-targets") && tray.querySelector("ul.evaluation") &&
+      tray.closest(".chat-message")?.querySelector(".khhud-compact-attack .khhud-compact-targets")) {
+    tray.remove();
+    return;
+  }
   const label = tray.querySelector(":scope > label");
   if (!label) return;
   const empty = !tray.querySelector("li.target");
@@ -470,6 +495,8 @@ function prepareTargets(root, findTarget) {
   for (const row of rows) {
     if (!row.hasAttribute("tabindex")) row.tabIndex = 0;
     if (findTarget && row.matches(nativeTarget)) addNativeTargetPortrait(row, findTarget);
+    const img = row.querySelector(":scope > img");
+    if (img && !img.closest(game.user.isGM ? hidden + ", [data-concealed], .secret:not(.revealed)" : concealedArt)) upgradePortrait(img);
   }
 }
 
@@ -487,7 +514,7 @@ function decorateActivity(message, html, content) {
   }
   addTokenEchoes(content);
   for (const roll of content.querySelectorAll(".dice-roll")) prepareRollSummary(roll, message);
-  const selector = damageRollSelector(message);
+  let selector = damageRollSelector(message);
   const targets = message.flags?.dnd5e?.targets;
   const hasTargets = Array.isArray(targets) && targets.length > 0;
   prepareTargets(content, targetPortraitLookup(targets));
@@ -514,6 +541,9 @@ function decorateActivity(message, html, content) {
   const observer = new MutationObserver(mutations => {
     const records = filterMutations ? filterMutations(mutations) : mutations;
     if (!records.length) return;
+    // The same live usage card may acquire damage after its original render.
+    if (!selector && attack && message.flags?.["khuzoe-automations"]?.compact?.damage)
+      selector = damageRollSelector(message);
     if (attack && html.isConnected && records.some(record => {
       if (record.type === "attributes") return record.target === html || record.target.matches(targetNodes);
       if (record.type === "characterData") return record.target.parentElement?.matches(".dice-total");
@@ -688,6 +718,130 @@ function targetSummary(entry, name, state, showTypes, row) {
   return card;
 }
 
+// Match the existing ledger, but let Automations supply the permitted operations.
+// A receipt without a live, author-owned change remains readable in history.
+const receiptViews = new Map();
+class NativeControls extends HTMLElement {
+  connectedCallback() {
+    if (!this.messageId || !this.refresh) return;
+    let views = receiptViews.get(this.messageId);
+    if (!views) receiptViews.set(this.messageId, views = new Set());
+    views.add(this);
+    this.refresh();
+  }
+  disconnectedCallback() {
+    const views = receiptViews.get(this.messageId);
+    if (views?.delete(this) && !views.size) receiptViews.delete(this.messageId);
+  }
+}
+
+// One request per private report, including empty/read-only reports. Older
+// versions of Automations expose only the per-target hook.
+export function receiptPanel(message) {
+  let panel;
+  Hooks.callAll("khuzoe-automations.receiptPanel",message,lookup => {panel=lookup;});
+  if (typeof panel === "function") return panel;
+  return index => {
+    let api;
+    Hooks.callAll("khuzoe-automations.receiptControls",message,index,controls => {api=controls;});
+    return api;
+  };
+}
+
+function nativeControls(message,api,row) {
+  if (!api) return;
+  const actions=node("khhud-native-controls","midi-qol-dmg-controls khhud-native-controls");
+  actions.messageId=message.id;
+  const button=(icon,it,en)=>{
+    const b=node("button","icon");
+    b.type="button";
+    b.title=game.i18n.lang==="it"?it:en;
+    b.setAttribute("aria-label",b.title);
+    b.append(node("i","fa-solid fa-"+icon));
+    actions.append(b);
+    return b;
+  };
+  const apply=button("check","Riapplica","Reapply");
+  const undo=button("rotate-left","Annulla","Undo");
+  function paint() {
+    const {applied,busy}=api;
+    if(row.dataset.hpApplied!==String(applied))row.dataset.hpApplied=String(applied);
+    if(undo.disabled!==(busy||!applied))undo.disabled=busy||!applied;
+    if(apply.disabled!==(busy||applied))apply.disabled=busy||applied;
+    const state=row.querySelector(".khhud-state");
+    if (state) {
+      if(state.hidden!==applied)state.hidden=applied;
+      const label=tr("Reversed");
+      if(state.textContent!==label)state.textContent=label;
+    }
+  }
+  for(const [b,fn] of [[undo,api.undo],[apply,api.apply]]) b.addEventListener("click",async ev=>{
+    ev.preventDefault();ev.stopPropagation();
+    if(b.disabled)return;
+    const result=await fn();
+    paint();
+    if(!result){
+      const state=row.querySelector(".khhud-state");
+      if(state){state.hidden=false;state.textContent=game.i18n.lang==="it"?"PF invariati · verifica la scheda":"HP unchanged · check the sheet";}
+    }
+  });
+  actions.refresh=paint;
+  row.append(actions);
+}
+
+function decorateNativeReport(message,html,content,report) {
+  const section=content.querySelector(".khuzoe-combat");
+  if(!section||section.dataset.khhudControls)return;
+  const fragment=document.createDocumentFragment();
+  const controlAt=receiptPanel(message);
+  for(const [index,entry] of report.entries.entries()) {
+    if(!entry||typeof entry.name!=="string")return;
+    const row=node("div","midi-qol-dmg-row");
+    row.dataset.khhud="true";
+    const token=typeof entry.uuid==="string"&&/^Scene\.\w+\.Token\.\w+$/.test(entry.uuid)
+      ? fromUuidSync(entry.uuid,{strict:false}):null;
+    const art=token&&(game.user.isGM||!token.hidden&&token.object?.isVisible!==false)&&token.texture?.src;
+    const outcome=[typeof entry.hit==="boolean"?(entry.hit?tr("Hit"):tr("Miss")):null,
+      typeof entry.passed==="boolean"?tr(entry.passed?"SavePassed":"SaveFailed"):null].filter(Boolean).join(" · ");
+    nativeControls(message,controlAt(index),row);
+    const card=targetSummary(entry,entry.name,"Initial",true,row)??node("div","khhud-target");
+    if (!card.childElementCount) {
+      const header=node("div","khhud-summary");
+      const heading=node("span","khhud-heading");
+      const state=node("span","khhud-state"); state.hidden=true;
+      heading.append(node("strong","khhud-name",entry.name),state);
+      header.append(heading);
+      const line=node("div","khhud-record-line");
+      if(Number.isFinite(entry.delta)){
+        const value=node("strong",entry.delta<0?"khhud-loss":entry.delta>0?"khhud-gain":"khhud-unchanged",signed(entry.delta));
+        line.append(value);
+      }
+      const buttons=row.querySelector(".khhud-native-controls");
+      if(buttons)line.append(buttons);
+      card.append(header,line);
+    }
+    if(outcome)card.querySelector(".khhud-heading").append(node("small","khhud-native-outcome",outcome));
+    if(art){
+      const holder=node("span","khhud-target-art");
+      holder.append(targetMedia(art,"midi-qol-target-name"));card.prepend(holder);
+    }
+    row.append(card);
+    fragment.append(row);
+  }
+  if(!fragment.childElementCount)return;
+  html.classList.add("khhud-hp-message");
+  html.classList.toggle("khhud-player-receipt",!game.user.isGM);
+  section.classList.add("khhud-results","khhud-compact-record","khhud-native-report");
+  section.dataset.khhudControls="true";
+  section.replaceChildren(node("strong","khhud-native-title",report.title),fragment);
+  themeFromSpeaker(message,html);
+  if(receiptSourceId(message)){
+    const marker=document.createElement("khhud-receipt-source");
+    marker.render=()=>addResultSource(message,section,html).catch(error=>console.warn("Khuzoe HUD | Source",error));
+    section.prepend(marker);
+  }
+}
+
 function decorateResults(message, html, content, midi) {
   const rows = [...content.querySelectorAll(receiptRows)];
   const shell = content.querySelector(".midi-qol-damage-card, .xmidi-qol-flex-container");
@@ -718,6 +872,7 @@ function decorateResults(message, html, content, midi) {
       }
       // Classic cards keep the portrait's tooltip inside the table cell.
       art.append(row.tagName === "TR" && tooltip && row.contains(tooltip) ? tooltip : portrait);
+      upgradePortrait(portrait);
       card.prepend(art);
     }
     if (row.tagName === "TR") {
@@ -827,11 +982,7 @@ function publicTargets(reduced) {
     row.tabIndex = 0;
     const label = [target.name];
     if (target.img) {
-      const portrait = node("img", "");
-      portrait.loading = "lazy";
-      portrait.alt = "";
-      setArtwork(portrait, target.img);
-      row.append(portrait);
+      row.append(targetMedia(target.img,"khhud-target-portrait"));
     }
     row.append(node("span", "name", target.name));
     if (target.ac != null) {
@@ -887,18 +1038,21 @@ function renderReduced(message, html, content, reduced) {
   if (reduced.speaker?.img) {
     const url = URL.parse(reduced.speaker.img, document.baseURI);
     if (url) {
-      html.style.setProperty("--khhud-speaker-art", cssImageUrl(url.href));
+      speakerVideo(html,reduced.speaker.img);
+      const thumb = animatedToken(url.href) ? game.video?.thumbs?.get?.(reduced.speaker.img) : url.href;
+      html.style.setProperty("--khhud-speaker-art", cssImageUrl(thumb));
       html.classList.add("khhud-has-portrait");
     }
   }
   if (reduced.saves && !reduced.icon) {
     const avatar = wikiActor?.testUserPermission?.(game.user, "OBSERVER") && wikiActor.img;
-    const src = avatar || reduced.speaker?.img;
+    const image = avatar || reduced.speaker?.img;
+    const src = animatedToken(image) ? game.video?.thumbs?.get?.(image) : image;
     if (src && !html.querySelector(":scope > .khhud-roll-avatar")) {
       const portrait = node("img", "khhud-roll-avatar");
       portrait.alt = "";
       portrait.loading = "lazy";
-      setArtwork(portrait, src, reduced.speaker?.img);
+      setArtwork(portrait, src, animatedToken(reduced.speaker?.img) ? null : reduced.speaker?.img);
       html.append(portrait);
     }
   }
@@ -921,6 +1075,8 @@ export function renderChatCard(message, html) {
   if (!message.isContentVisible || html.closest(hidden)) return;
   const content = html.querySelector(".message-content");
   if (!content) return;
+  const report = nativeReport(message);
+  if (report) return decorateNativeReport(message,html,content,report);
   const reduced = message.flags?.["khuzoe-hud"]?.reduced;
   if (reduced && message.author?.isGM) return renderReduced(message, html, content, reduced);
   const midi = message.flags?.["midi-qol"];
@@ -935,11 +1091,12 @@ export function renderChatCard(message, html) {
 
 function markChatMessage(_message, html) {
   html.classList.add("khhud-message");
-  // Foundry may render a generic blind-roll placeholder as well as the public summary.
+  // Suppress inaccessible roll placeholders even when there is no public summary.
   if (!_message.isContentVisible && isHiddenChatCopy(_message)) html.classList.add("khhud-reduced-duplicate");
   // Foundry puts the viewer's message border color directly on the entry.
   const edge = html.style.borderLeftColor;
   if (html.style.getPropertyValue("--khhud-sender-color") !== edge) html.style.setProperty("--khhud-sender-color", edge);
+  trackInlineVisibility(html);
 }
 
 // Midi forwards flagTags to both result cards. Store only the originating message ID.
@@ -971,20 +1128,78 @@ function disableChatStyles() {
   }
 }
 
+function registerCompactCards(styled) {
+  const pending = new WeakMap();
+  const compact = message => message.flags?.["khuzoe-automations"]?.compact?.attack;
+  // UsageMessageData.getHTML starts enrichment without awaiting the artwork.
+  // Synchronize this card only, without delaying other activity or chat events.
+  Hooks.once("setup", () => {
+    const prototype = CONFIG.ChatMessage.documentClass?.prototype;
+    if (!prototype?._enrichChatCard) return;
+    wrapMethod("CONFIG.ChatMessage.documentClass.prototype",prototype,"_enrichChatCard",
+      function(next, html, ...args) {
+        const result = next(html,...args);
+        if (compact(this)) pending.set(html,result);
+        return result;
+      });
+    if (styled) Hooks.on("khuzoe-automations.compactChat", ready => ready(1));
+  });
+  Hooks.on("dnd5e.renderChatMessage", (message,html) => {
+    if (!compact(message)) {
+      if (styled) renderChatCard(message,html);
+      return;
+    }
+    const stamp = message._stats?.modifiedTime;
+    const render = () => {
+      if (!message.isContentVisible || message.visible === false || stamp !== message._stats?.modifiedTime) return;
+      drawCompactAttack(message,html,styled);
+      if (!styled) return;
+      renderChatCard(message,html);
+      if (html.isConnected) html.dispatchEvent(new Event("khhud-roll-targets-changed",{bubbles:true}));
+    };
+    const task = pending.get(html);
+    pending.delete(html);
+    if (!task?.then) return render();
+    void task.catch(error => console.warn("Khuzoe HUD | Aspetto della carta",error))
+      .then(render).catch(error => console.warn("Khuzoe HUD | Carta attacco",error));
+  });
+}
+
 Hooks.once("init", () => {
   game.settings.register("khuzoe-hud", "enabled", {
     name: "KHUZOE_HUD.EnableClient",
     hint: "KHUZOE_HUD.EnableClientHint",
     scope: "client", config: true, type: Boolean, default: true, requiresReload: true
   });
+  game.settings.register("khuzoe-hud", "virtualChat", {
+    name: game.i18n.lang === "it" ? "Alleggerisci la cronologia della chat" : "Virtualize chat history",
+    hint: game.i18n.lang === "it"
+      ? "Mantieni in memoria le carte vicine e ricarica le altre mentre scorri. La cronologia resta completa."
+      : "Render nearby cards and reload the others as you scroll. The full message history is preserved.",
+    scope:"client", config:true, type:Boolean, default:true, requiresReload:true
+  });
   if (!game.settings.get("khuzoe-hud", "enabled")) {
+    registerCompactCards(false);
+    Hooks.on("renderChatMessageHTML", (message, html) => {
+      if (message.isRoll && message.isContentVisible === false && !game.user.isGM)
+        html.style.setProperty("display", "none", "important");
+    });
     disableChatStyles();
     return;
   }
 
+  const nativeStyles = document.createElement("link");
+  nativeStyles.rel = "stylesheet";
+  nativeStyles.href = new URL("../styles/native-chat.css",import.meta.url).href;
+  document.head.append(nativeStyles);
+  customElements.define("khhud-native-controls", NativeControls);
+  Hooks.on("khuzoe-automations.receiptState", id => {
+    for (const control of receiptViews.get(id) ?? []) control.refresh();
+  });
   registerWikiBanners();
   registerChatHistory();
   registerChatComposer();
+  registerItemSharing();
   registerCheckSpeakers();
   registerConcentration();
   registerRollSummary();
@@ -993,7 +1208,7 @@ Hooks.once("init", () => {
   customElements.define("khhud-damage-types", DamageTypesElement);
   customElements.define("khhud-receipt-source", ReceiptSource);
   Hooks.on("renderChatMessageHTML", markChatMessage);
-  Hooks.on("dnd5e.renderChatMessage", renderChatCard);
+  registerCompactCards(true);
   Hooks.on("updateActor", syncReceiptState);
   Hooks.on("renderChatLog", watchReceiptGroups);
   registerChatStartup();

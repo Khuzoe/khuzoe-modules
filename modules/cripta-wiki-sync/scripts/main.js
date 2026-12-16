@@ -1,3 +1,4 @@
+import { isTokenVideo, tokenWebp } from "./services/token-webm.mjs";
 import { DEFAULT_AUTO_DEVICE_LOGIN_CODES, DEFAULT_CAMPAIGN_ID, DISCORD_WORKER_URL, FLAGS, MENUS, MODULE_ID, MODULE_TITLE, SECTIONS, SETTINGS } from "./constants.js";
 import { wikiStore } from "./services/wiki-store.js";
 import { wikiDataService } from "./services/wiki-data-service.js";
@@ -21,6 +22,7 @@ import { pullEconomyRegistry, pushEconomyRegistry, registerEconomySync, startEco
 import { canAuthenticateRemote, canPullFromWorker, canPushToWorker, canStartLiveSync, getSyncMode, getSyncPolicyStatus, registerSyncPolicySettings, SYNC_MODES } from "./services/sync-policy.js";
 import { policyFetch } from "./services/worker-gateway.js";
 import { getCalendarContext, requestCalendar } from "./services/calendar-client.js";
+import { showWikiLogin } from "./apps/wiki-login.js";
 import { normalizeActiveEffectChangesV14, normalizeActiveEffectSourceV14 } from "./services/foundry-v14.js";
 import { buildFoundrySyncContract } from "./services/sync-contract.js";
 import { applySkillTreeActorPlan, createSkillTreeSyncQueue, isArchivedSkillTree, isSharedSkillTree, isSkillTreeSyncLeader, planSkillTreeActor, summarizeSkillTreePlans, validateSkillTreeSnapshot } from "./services/skill-tree-sync.js";
@@ -28,11 +30,9 @@ import { createOverrideSummary, formatOverrideSummary, planSiteOverrideState, re
 import { readSpellPreparation, spellPreparationForWiki } from "./services/dnd5e-fields.js";
 import { isTemporaryWikiActor } from "./services/actor-sync-eligibility.mjs";
 import { createSiteIconSync, createSiteIconViews, iconEtag, siteIconPath, SITE_ICON_FLAG } from "./services/site-item-icons.mjs";
-import "./services/legendary-use.mjs";
 
 let characterSyncTimer = null;
 let suppressCharacterSync = false;
-const regenerationTurnKeys = new Set();
 const TOKENIZER_MODULE_ID = "khuzoe-tokenizer";
 const TOKENIZER_SYNC_SOURCE = MODULE_ID;
 const LEGACY_TOKEN_SWITCHER_MODULE_ID = "khuzoe-token-switcher";
@@ -541,55 +541,7 @@ async function getValidAuthSession() {
 }
 
 function promptDeviceLogin() {
-    renderDialog({
-        title: "Login wiki",
-        content: `
-            <p>Accedi con il codice personale per usare gli appunti della wiki dentro Foundry.</p>
-        `,
-        buttons: {
-            code: {
-                icon: '<i class="fas fa-user"></i>',
-                label: "Usa codice",
-                callback: () => promptDeviceCodeLogin()
-            },
-            later: {
-                icon: '<i class="fas fa-clock"></i>',
-                label: "Piu tardi"
-            }
-        },
-        default: "code"
-    });
-}
-
-function promptDeviceCodeLogin() {
-    renderDialog({
-        title: "Codice accesso",
-        content: `
-            <form>
-                <div class="form-group">
-                    <label>Codice personale</label>
-                    <input type="text" name="deviceCode" autocomplete="off" placeholder="GARUN-X7K9-Q2M4">
-                </div>
-            </form>
-        `,
-        buttons: {
-            login: {
-                icon: '<i class="fas fa-user"></i>',
-                label: "Accedi",
-                callback: (html) => {
-                    const code = html.find?.("[name='deviceCode']").val?.() || "";
-                    loginWithDeviceCode(code).catch((error) => {
-                        ui.notifications.error(error?.message || String(error || "Login non riuscito."));
-                    });
-                }
-            },
-            cancel: {
-                icon: '<i class="fas fa-xmark"></i>',
-                label: "Annulla"
-            }
-        },
-        default: "login"
-    });
+    return showWikiLogin(loginWithDeviceCode);
 }
 
 async function loginWithDeviceCode(code) {
@@ -1381,18 +1333,34 @@ async function resolveOwnerCharacterIdForCompanionMapping(mapping, companionActo
     return "";
 }
 
+// Membership is checked on every item, actor and token update. Keep IDs
+// only, invalidate on a settings edit and always consult live documents.
+const mappedActorIds = new Map();
+function matchesSyncActor(actor, companion) {
+    if (!actor?.id) return false;
+    const live = game.actors.get(actor.id);
+    if (!live || (!companion && live.type !== "character")) return false;
+    const setting = companion ? SETTINGS.COMPANION_MAPPINGS : SETTINGS.PLAYER_ACTOR_MAPPINGS;
+    const raw = String(game.settings.get(MODULE_ID, setting) || "");
+    if (!raw) return false;
+    // Legacy companion lines may resolve differently when an actor is renamed.
+    if (companion && !/^\s*[\[{]/.test(raw)) {
+        return parseCompanionMappings().some(row => getConfiguredActor(row.actorId || row.actorName)?.id === actor.id);
+    }
+    let entry = mappedActorIds.get(setting);
+    if (entry?.raw !== raw) {
+        const rows = companion ? parseCompanionMappings() : parsePlayerActorMappings();
+        const ids = new Set(rows.map(row => normalizeActorRef(companion ? row.actorId || row.actorName : row.actorRef)));
+        mappedActorIds.set(setting, entry = {raw, ids});
+    }
+    return entry.ids.has(actor.id);
+}
 function isConfiguredCompanionActor(actor) {
-    if (!actor) return false;
-    return parseCompanionMappings().some((mapping) => {
-        const mappedActor = getConfiguredActor(mapping.actorId || mapping.actorName);
-        return mappedActor?.id === actor.id;
-    });
+    return matchesSyncActor(actor, true);
 }
 
 function isConfiguredPlayerActor(actor) {
-    if (!actor) return false;
-    const configured = resolveConfiguredPlayerActors();
-    return configured.some((entry) => entry.actor?.id === actor.id);
+    return matchesSyncActor(actor, false);
 }
 
 function getPlayerActorsForWikiSync() {
@@ -1998,8 +1966,8 @@ function getLastCharacterSyncState() {
 }
 
 function canSyncCharacters() {
-    if (!canPushToWorker()) return false;
     if (!game.user?.isGM) return false;
+    if (!canPushToWorker()) return false;
     if (game.users.activeGM?.id && game.users.activeGM.id !== game.user.id) return false;
     return true;
 }
@@ -2087,18 +2055,8 @@ function scheduleCharacterSync(reason = "update") {
 }
 
 function scheduleCharacterSyncForActor(actor, reason = "update") {
-    if (suppressCharacterSync) return;
-    if (isConfiguredPlayerActor(actor) || isConfiguredCompanionActor(actor)) {
-        scheduleCharacterSync(reason);
-        return;
-    }
-    if (actor) {
-        console.debug(`${MODULE_ID} | Sync personaggi non schedulata: actor non configurato.`, {
-            reason,
-            actor: actor.name,
-            actorId: actor.id
-        });
-    }
+    if (suppressCharacterSync || !actor?.id || !game.user?.isGM || !canSyncCharacters()) return;
+    if (isConfiguredPlayerActor(actor) || isConfiguredCompanionActor(actor)) scheduleCharacterSync(reason);
 }
 
 function getCharacterSyncDebugState(actor = null) {
@@ -3572,6 +3530,7 @@ async function uploadCampaignCatalogItemImage(source, itemId) {
 async function imagePathToSquareWebpBlob(imagePath, size) {
     const source = String(imagePath || "").trim();
     if (!source) throw new Error("Immagine mancante.");
+    if (isTokenVideo(source)) return tokenWebp(source, size, { square: true });
     const image = await new Promise((resolve, reject) => {
         const element = new Image();
         if (/^https?:/i.test(source)) element.crossOrigin = "anonymous";
@@ -3609,6 +3568,7 @@ async function imagePathToSquareWebpBlob(imagePath, size) {
 async function imagePathToWebpBlobPreserveSize(imagePath, quality = 0.96) {
     const source = String(imagePath || "").trim();
     if (!source) throw new Error("Immagine mancante.");
+    if (isTokenVideo(source)) return tokenWebp(source, 1024);
     const image = await new Promise((resolve, reject) => {
         const element = new Image();
         if (/^https?:/i.test(source)) element.crossOrigin = "anonymous";
@@ -5201,6 +5161,7 @@ function canAutoApplyManagedActorMedia(actor, slot, remotePath) {
     const remote = normalizeManagedRemotePath(remotePath);
     if (!actor || !remote) return false;
     const current = getActorMediaCurrentValue(actor, slot);
+    if (slot === "token" && isTokenVideo(current)) return false;
     const currentRemote = normalizeManagedRemotePath(current);
     if (!current || currentRemote === remote) return true;
     if (currentRemote) return false;
@@ -6612,13 +6573,7 @@ function buildFoundryActorItemFromWikiAbility(ability, foundry = {}) {
         system,
         effects,
         flags: {
-            "midi-qol": {},
-            dae: {},
             dnd5e: { persistSourceMigration: true },
-            [MODULE_ID]: {
-                riders: buildWikiRiderFlags(ability),
-                passive: buildWikiPassiveFlags(ability)
-            },
             ...(ability.flags || {})
         }
     }
@@ -6628,7 +6583,7 @@ function buildFoundryActorItemFromWikiAbility(ability, foundry = {}) {
 function buildWikiAbilityDescription(ability) {
     const lines = [];
     const base = ability.description ? `<p>${escapeHtml(ability.description)}</p>` : "";
-    const passive = buildWikiPassiveFlags(ability);
+    const passive = readWikiPassiveDetails(ability);
     if (passive.enabled && passive.value && passive.valueLabel) {
         const displayValue = passive.id === "absorption"
             ? (WIKI_DAMAGE_TYPE_LABELS[passive.value] || passive.value)
@@ -6643,14 +6598,13 @@ function buildWikiAbilityDescription(ability) {
     return [base, `<hr><p><strong>Effetti passivi.</strong> ${lines.join(" ")}</p>`].filter(Boolean).join("");
 }
 
-function buildWikiPassiveFlags(ability) {
+function readWikiPassiveDetails(ability) {
     const passive = ability?.passive && typeof ability.passive === "object" ? ability.passive : {};
     const id = String(passive.id || "").trim();
     if (!id) return { enabled: false };
     return {
         enabled: true,
         id,
-        automation: passive.automation || "manual",
         value: String(ability.passiveValue || "").trim(),
         valueLabel: ability.passiveValueLabel || passive.valueLabel || "",
         breakDamageTypes: normalizeWikiDamageTypeList(ability.passiveBreakDamageTypes)
@@ -6658,7 +6612,7 @@ function buildWikiPassiveFlags(ability) {
 }
 
 function buildWikiPassiveEffects(ability, foundry = {}) {
-    const passive = buildWikiPassiveFlags(ability);
+    const passive = readWikiPassiveDetails(ability);
     if (!passive.enabled) return [];
     if (passive.id === "magic-resistance") {
         return [buildWikiTransferEffect("Magic Resistance", "icons/magic/defensive/shield-barrier-glowing-blue.webp", [
@@ -6679,9 +6633,6 @@ function buildWikiPassiveEffects(ability, foundry = {}) {
             seconds: 60,
             rounds: 10
         })];
-    }
-    if (passive.id === "absorption" && passive.value) {
-        return [];
     }
     return [];
 }
@@ -6730,54 +6681,11 @@ function buildWikiTransferEffect(name, img, changes) {
         duration: { startTime: null, seconds: null, combat: null, rounds: null, turns: null, startRound: null, startTurn: null },
         flags: {
             dae: { showIcon: true, specialDuration: [] },
-            "midi-qol": {},
             core: { overlay: false }
         },
         type: "base",
         system: { changes: normalizeActiveEffectChangesV14(changes) },
         sort: 0
-    });
-}
-
-function buildWikiRiderFlags(ability) {
-    const rider = ability.rider || {};
-    return {
-        enabled: true,
-        alwaysConditions: normalizeWikiConditionList(rider.alwaysConditions),
-        failConditions: normalizeWikiConditionList(rider.failConditions),
-        saveAbility: rider.saveAbility || "",
-        saveDc: rider.saveDc || "",
-        successMode: rider.successMode || "",
-        failDamageParts: getWikiAbilityRiderDamageParts(ability).filter((part) => part.formula),
-        advancedEffects: normalizeWikiAdvancedRiderEffects(rider.advancedEffects),
-        notes: rider.notes || ""
-    };
-}
-
-function normalizeWikiAdvancedRiderEffects(effects) {
-    return (Array.isArray(effects) ? effects : [])
-        .map((effect) => ({
-            id: slugify(effect?.id || effect?.name || "advanced-effect"),
-            name: String(effect?.name || "Effetto avanzato"),
-            timing: String(effect?.timing || "hit"),
-            kind: String(effect?.kind || "effect"),
-            iconImage: effect?.iconImage || "",
-            duration: effect?.duration || {},
-            changes: normalizeWikiAdvancedEffectChanges(effect),
-            damage: effect?.damage || null,
-            endsOnDamageType: effect?.endsOnDamageType || ""
-        }));
-}
-
-function normalizeWikiAdvancedEffectChanges(effect) {
-    const id = String(effect?.id || "");
-    return (Array.isArray(effect?.changes) ? effect.changes : []).map((change) => {
-        const normalized = { ...change };
-        const key = String(normalized.key || "");
-        if (id === "half-speed" && key.startsWith("system.attributes.movement.") && String(normalized.value) === "0.5") {
-            normalized.mode = 1;
-        }
-        return normalized;
     });
 }
 
@@ -6839,7 +6747,6 @@ function buildWikiAbilityAttackActivity(ability, effects) {
             parts: damageParts.slice(1).map((part) => wikiDamageFormulaToDnd5ePart(part.formula, part.type))
         },
         sort: 0,
-        ...wikiMidiActivityDefaults(),
         attackMode: "oneHanded",
         ammunition: "",
         otherActivityUuid: ""
@@ -6872,8 +6779,7 @@ function buildWikiAbilitySaveActivity(ability, effects, activityId = "dnd5eactiv
             ability: [ability.saveAbility || rider.saveAbility || "con"],
             dc: { calculation: "", formula: String(ability.saveDc || rider.saveDc || "") }
         },
-        sort: 0,
-        ...wikiMidiActivityDefaults()
+        sort: 0
     };
 }
 
@@ -6883,7 +6789,6 @@ function hasWikiAbilitySaveRider(ability) {
         rider.saveAbility
         || rider.saveDc
         || getWikiAbilityRiderDamageParts(ability).some((part) => part.formula)
-        || normalizeWikiConditionList(rider.failConditions).length
     );
 }
 
@@ -6901,7 +6806,6 @@ function buildWikiAbilityUtilityActivity(ability, effects) {
         uses: { spent: 0, max: "", recovery: [] },
         roll: { formula: "", name: "", prompt: false, visible: false },
         sort: 0,
-        ...wikiMidiActivityDefaults(),
         otherActivityId: "none"
     };
 }
@@ -6925,74 +6829,6 @@ function buildWikiSingleCreatureTarget() {
         prompt: true,
         override: false
     };
-}
-
-function wikiMidiActivityDefaults() {
-    return {
-        useConditionText: "",
-        useConditionReason: "",
-        effectConditionText: "",
-        macroData: { name: "", command: "" },
-        ignoreTraits: { idi: false, idr: false, idv: false, ida: false },
-        midiProperties: {
-            ignoreTraits: [],
-            triggeredActivityId: "none",
-            triggeredActivityConditionText: "",
-            triggeredActivityTargets: "targets",
-            triggeredActivityRollAs: "self",
-            forceDialog: false,
-            confirmTargets: "default",
-            autoTargetType: "any",
-            autoTargetAction: "default",
-            automationOnly: false,
-            otherActivityCompatible: true,
-            identifier: "",
-            displayActivityName: false,
-            rollMode: "default",
-            chooseEffects: false,
-            toggleEffect: false,
-            ignoreFullCover: false
-        },
-        isOverTimeFlag: false,
-        overTimeProperties: { saveRemoves: true, preRemoveConditionText: "", postRemoveConditionText: "" },
-        otherActivityId: ""
-    };
-}
-
-function buildWikiConditionEffect(name, statuses, description) {
-    return normalizeActiveEffectSourceV14({
-        name,
-        img: wikiConditionEffectIcon(statuses),
-        origin: null,
-        disabled: false,
-        transfer: false,
-        description,
-        tint: "#ffffff",
-        statuses,
-        duration: { startTime: null, seconds: null, combat: null, rounds: null, turns: null, startRound: null, startTurn: null },
-        flags: { dae: {}, "midi-qol": {} },
-        type: "base",
-        system: { changes: normalizeActiveEffectChangesV14(wikiConditionChanges(statuses)) },
-        sort: 0
-    });
-}
-
-function wikiConditionChanges(statuses) {
-    if (!statuses.includes("grappled")) return [];
-    return ["walk", "fly", "swim", "climb", "burrow"].map((movement) => ({
-        key: `system.attributes.movement.${movement}`,
-        mode: 5,
-        value: "0",
-        priority: 20
-    }));
-}
-
-function wikiConditionEffectIcon(statuses) {
-    if (statuses.includes("grappled") || statuses.includes("restrained")) return "icons/svg/net.svg";
-    if (statuses.includes("prone")) return "icons/svg/falling.svg";
-    if (statuses.includes("poisoned")) return "icons/svg/poison.svg";
-    if (statuses.includes("frightened")) return "icons/svg/terror.svg";
-    return "icons/svg/aura.svg";
 }
 
 function wikiDamageFormulaToDnd5ePart(formula, type) {
@@ -7039,33 +6875,6 @@ function getWikiAbilityRiderDamageParts(ability) {
         formula: String(part?.formula || part?.damage || "").trim(),
         type: String(part?.type || part?.damageType || "").trim()
     }));
-}
-
-function normalizeWikiConditionList(values) {
-    const aliases = {
-        accecato: "blinded",
-        affascinato: "charmed",
-        assordato: "deafened",
-        spaventato: "frightened",
-        afferrato: "grappled",
-        incapacitato: "incapacitated",
-        invisibile: "invisible",
-        paralizzato: "paralyzed",
-        pietrificato: "petrified",
-        avvelenato: "poisoned",
-        prono: "prone",
-        trattenuto: "restrained",
-        stordito: "stunned",
-        "privo-di-sensi": "unconscious",
-        indebolimento: "exhaustion"
-    };
-    return (Array.isArray(values) ? values : [])
-        .map((value) => {
-            const key = slugify(value);
-            return aliases[key] || key;
-        })
-        .filter(Boolean)
-        .filter((value, index, list) => list.indexOf(value) === index);
 }
 
 function parseWikiAbilityRangeValue(value) {
@@ -7892,6 +7701,9 @@ async function promptDeviceLoginIfNeeded() {
     if (session?.user) return;
     const didAutoLogin = await tryAutomaticDeviceLogin();
     if (didAutoLogin) return;
+    // Let players sign in from the clock instead of interrupting every connection.
+    if (!game.user.isGM && game.modules.get("khuzoe-calendar")?.active
+        && game.settings.get("khuzoe-calendar", "showClock")) return;
     promptDeviceLogin();
 }
 
@@ -8047,16 +7859,6 @@ function appendTokenHudButtons(html, token) {
         openWikiFromToken(token, "icona libro token");
     });
     html.find(".left").append(wikiButton);
-}
-
-function attachTokenQuickHudListener(token) {
-    // Foundry's native TokenHUD must keep ownership of token right-clicks.
-    // The DOM fallback below covers non-owned tokens, where Foundry does not show the HUD.
-    return token;
-}
-
-function bindCanvasTokenRightClicks() {
-    canvas?.tokens?.placeables?.forEach(attachTokenQuickHudListener);
 }
 
 function getTokenActor(tokenLike) {
@@ -8529,12 +8331,24 @@ function getTransformationTokenSize(entry) {
     return Number.isFinite(height) && height > 0 ? height : null;
 }
 
+// Several hooks may observe the same transformation, including updates from
+// the tokenizer itself. Combine local lookups, keeping explicit refreshes.
+const pendingTokenOverrides = new WeakMap();
 function scheduleTransformationTokenOverride(tokenLike, options = {}) {
-    window.setTimeout(() => {
+    const doc = getTokenDocument(tokenLike);
+    if (!doc) return;
+    const pending = pendingTokenOverrides.get(doc);
+    if (pending) {
+        window.clearTimeout(pending.timer);
+        options = { ...pending.options, ...options };
+    }
+    const timer = window.setTimeout(() => {
+        pendingTokenOverrides.delete(doc);
         applyTransformationTokenOverride(tokenLike, options).catch((error) => {
             console.warn(`${MODULE_ID} | Applicazione token trasformazione fallita.`, error);
         });
     }, options.delay ?? 250);
+    pendingTokenOverrides.set(doc, {timer, options});
 }
 
 function applyTransformationOverridesToScene(options = {}) {
@@ -8603,772 +8417,6 @@ function handleTokenQuickHudKeydown(event) {
     event.preventDefault();
     event.stopPropagation();
     showTokenQuickHud(token, event);
-}
-
-function registerMidiRiderHooks() {
-    console.warn(`${MODULE_ID} | Hook Midi registrati per rider, rigenerazione, undead fortitude e assorbimento.`);
-    Hooks.on("midi-qol.RollComplete", (workflow) => {
-        queueWikiAbsorptionApplication(workflow, "RollComplete", 1500);
-        queueWikiRiderApplication(workflow, "RollComplete", 250);
-    });
-    Hooks.on("midi-qol.DamageRollComplete", (workflow) => {
-        queueWikiAbsorptionApplication(workflow, "DamageRollComplete", 1500);
-    });
-    Hooks.on("midi-qol.WorkflowComplete", (workflow) => {
-        removeAdvancedEffectsBrokenByDamage(workflow).catch((error) => {
-            console.warn(`${MODULE_ID} | Rimozione rider wiki su danno fallita.`, error);
-        });
-        suppressRegenerationFromMidiWorkflow(workflow).catch((error) => {
-            console.warn(`${MODULE_ID} | Interruzione rigenerazione wiki fallita.`, error);
-        });
-        queueWikiAbsorptionApplication(workflow, "WorkflowComplete", 1500);
-        applyUndeadFortitudeFromMidiWorkflow(workflow).catch((error) => {
-            console.warn(`${MODULE_ID} | Undead Fortitude wiki fallita.`, error);
-        });
-        queueWikiRiderApplication(workflow, "WorkflowComplete", 0);
-    });
-    Hooks.on("updateCombat", (combat, changed) => {
-        if (!("turn" in changed) && !("round" in changed)) return;
-        queueWikiRegeneration(combat);
-    });
-}
-
-function queueWikiAbsorptionApplication(workflow, source, delayMs = 0) {
-    window.setTimeout(() => {
-        applyAbsorptionFromMidiWorkflow(workflow, source).catch((error) => {
-            console.warn(`${MODULE_ID} | Assorbimento wiki fallito da ${source}.`, error);
-        });
-    }, delayMs);
-}
-
-function queueWikiRiderApplication(workflow, source, delayMs = 0) {
-    window.setTimeout(() => {
-        applyWikiRidersFromMidiWorkflow(workflow, source).catch((error) => {
-            console.warn(`${MODULE_ID} | Applicazione rider wiki fallita (${source}).`, error);
-        });
-    }, delayMs);
-}
-
-async function removeAdvancedEffectsBrokenByDamage(workflow) {
-    const damageTypes = extractWorkflowDamageTypes(workflow);
-    if (!damageTypes.size) return;
-    const actors = getWorkflowDamageActors(workflow);
-    for (const actor of actors) {
-        const effects = actor.effects.filter((effect) => {
-            const type = effect.getFlag?.(MODULE_ID, "endsOnDamageType");
-            return type && damageTypes.has(String(type).toLowerCase());
-        });
-        if (effects.length) await actor.deleteEmbeddedDocuments("ActiveEffect", effects.map((effect) => effect.id));
-    }
-}
-
-async function suppressRegenerationFromMidiWorkflow(workflow) {
-    const events = getWorkflowDamageEvents(workflow);
-    if (!events.length) return;
-    const workflowDamageTypes = extractWorkflowDamageTypes(workflow);
-    for (const event of events) {
-        const actor = event.actor;
-        if (!actor) continue;
-        const passive = getActorWikiPassive(actor, "regeneration");
-        if (!passive?.enabled) continue;
-        const breakTypes = normalizeWikiDamageTypeList(passive.breakDamageTypes);
-        if (!breakTypes.length) continue;
-        const damageTypes = new Set([...workflowDamageTypes, ...event.damageTypes]);
-        const matched = breakTypes.filter((type) => damageTypes.has(type));
-        if (!matched.length) continue;
-        await actor.setFlag(MODULE_ID, "regenerationSuppressed", {
-            combatId: game.combat?.id || "",
-            round: game.combat?.round || 0,
-            turn: game.combat?.turn ?? null,
-            damageTypes: matched,
-            updatedAt: Date.now()
-        });
-    }
-}
-
-function queueWikiRegeneration(combat) {
-    if (!game.user?.isGM) return;
-    window.setTimeout(() => {
-        applyWikiRegenerationAtTurnStart(combat).catch((error) => {
-            console.warn(`${MODULE_ID} | Rigenerazione wiki fallita.`, error);
-        });
-    }, 100);
-}
-
-async function applyWikiRegenerationAtTurnStart(combat) {
-    const combatant = combat?.combatant;
-    const actor = combatant?.actor;
-    if (!actor) return;
-    const passive = getActorWikiPassive(actor, "regeneration");
-    if (!passive?.enabled) return;
-    const amount = Math.floor(Number(passive.value) || 0);
-    if (amount <= 0) return;
-    const key = `${combat.id || "combat"}:${combat.round || 0}:${combat.turn ?? ""}:${actor.uuid || actor.id}`;
-    if (regenerationTurnKeys.has(key)) return;
-    if (regenerationTurnKeys.size > 200) regenerationTurnKeys.clear();
-    regenerationTurnKeys.add(key);
-
-    const suppression = actor.getFlag?.(MODULE_ID, "regenerationSuppressed");
-    if (suppression) {
-        await actor.unsetFlag(MODULE_ID, "regenerationSuppressed");
-        const damageLabels = normalizeWikiDamageTypeList(suppression.damageTypes).map((type) => WIKI_DAMAGE_TYPE_LABELS[type] || type).join(", ");
-        await ChatMessage.create({
-            speaker: ChatMessage.getSpeaker({ actor }),
-            content: `<p><strong>Regeneration.</strong> ${escapeHtml(actor.name)} non rigenera${damageLabels ? ` a causa di: ${escapeHtml(damageLabels)}` : ""}.</p>`
-        });
-        return;
-    }
-
-    const hp = actor.system?.attributes?.hp || {};
-    const current = Number(hp.value ?? 0);
-    const max = Number(hp.max ?? 0);
-    if (!Number.isFinite(current) || !Number.isFinite(max) || current <= 0 || max <= 0 || current >= max) return;
-    const next = Math.min(max, current + amount);
-    await actor.update({ "system.attributes.hp.value": next });
-    await ChatMessage.create({
-        speaker: ChatMessage.getSpeaker({ actor }),
-        content: `<p><strong>Regeneration.</strong> ${escapeHtml(actor.name)} recupera ${next - current} PF.</p>`
-    });
-}
-
-function extractWorkflowDamageTypes(workflow) {
-    const values = new Set();
-    visitDamageTypeCandidate(workflow?.damageDetail, values);
-    visitDamageTypeCandidate(workflow?.damageList, values);
-    visitDamageTypeCandidate(workflow?.damageItem, values);
-    visitDamageTypeCandidate(workflow?.damageRolls, values);
-    visitDamageTypeCandidate(workflow?.item, values);
-    visitDamageTypeCandidate(workflow?.activity, values);
-    visitDamageTypeCandidate(workflow?.activity?.damage, values);
-    return values;
-}
-
-function visitDamageTypeCandidate(value, values, depth = 0, seen = new Set()) {
-    if (value == null || depth > 6) return;
-    if (typeof value === "string") {
-        addKnownDamageTypesFromString(value, values);
-        return;
-    }
-    if (typeof value !== "object") return;
-    if (seen.has(value)) return;
-    seen.add(value);
-    if (value instanceof Set || Array.isArray(value)) {
-        Array.from(value).forEach((entry) => visitDamageTypeCandidate(entry, values, depth + 1, seen));
-        return;
-    }
-    if (value instanceof Map) {
-        Array.from(value.values()).forEach((entry) => visitDamageTypeCandidate(entry, values, depth + 1, seen));
-        return;
-    }
-    ["type", "damageType", "damageTypeId", "damageTypeValue", "value"].forEach((key) => {
-        if (typeof value[key] === "string") addKnownDamageTypesFromString(value[key], values);
-    });
-    ["damage", "damageDetail", "damageDetails", "parts", "rolls", "damages", "system", "activities", "activity", "base", "custom"].forEach((key) => {
-        if (value[key] != null) visitDamageTypeCandidate(value[key], values, depth + 1, seen);
-    });
-}
-
-function addKnownDamageTypesFromString(text, values) {
-    const known = ["acid", "bludgeoning", "cold", "fire", "force", "lightning", "necrotic", "piercing", "poison", "psychic", "radiant", "slashing", "thunder"];
-    const normalized = String(text).toLowerCase();
-    known.forEach((type) => {
-        if (normalized === type || normalized.includes(type)) values.add(type);
-    });
-}
-
-async function applyAbsorptionFromMidiWorkflow(workflow, source = "") {
-    if (!workflow || typeof workflow !== "object") {
-        console.warn(`${MODULE_ID} | Assorbimento: workflow non valido da ${source}.`, workflow);
-        return;
-    }
-    let events = getWorkflowDamageEvents(workflow);
-    if (!events.length) {
-        events = getWorkflowDamageActors(workflow).map((actor) => ({
-            actor,
-            raw: null,
-            oldHp: null,
-            newHp: null,
-            damage: 0,
-            damageTypes: new Set(),
-            critical: Boolean(workflow?.isCritical || workflow?.criticalHit)
-        }));
-    }
-    const workflowDamageTypes = extractWorkflowDamageTypes(workflow);
-    const workflowAmount = getWorkflowTotalDamage(workflow);
-    if (!events.length) {
-        console.warn(`${MODULE_ID} | Assorbimento: nessun actor danneggiato trovato da ${source}.`, {
-            item: workflow?.item?.name || workflow?.damageItem?.name || "",
-            damageTypes: Array.from(workflowDamageTypes),
-            amount: workflowAmount
-        });
-        return;
-    }
-    const appliedKey = `${MODULE_ID}AbsorptionApplied`;
-    if (!workflow[appliedKey]) workflow[appliedKey] = new Set();
-    for (const event of events) {
-        const actor = event.actor;
-        if (!actor) continue;
-        const actorKey = actor.uuid || actor.id;
-        if (workflow[appliedKey].has(actorKey)) continue;
-        const absorbedTypes = getActorAbsorptionTypes(actor);
-        const damageTypes = new Set([...workflowDamageTypes, ...event.damageTypes]);
-        const matched = absorbedTypes.filter((type) => damageTypes.has(type));
-        const amount = getWorkflowAbsorbedDamageAmount(workflow, event, matched, damageTypes, workflowAmount);
-        console.debug(`${MODULE_ID} | Assorbimento check da ${source}`, {
-            actor: actor.name,
-            absorbedTypes,
-            damageTypes: Array.from(damageTypes),
-            matched,
-            amount,
-            item: workflow?.item?.name || workflow?.damageItem?.name || ""
-        });
-        if (!absorbedTypes.length) continue;
-        if (!matched.length) continue;
-        if (!amount || amount <= 0) continue;
-        workflow[appliedKey].add(actorKey);
-        await convertDamageToHealing(actor, amount, matched, event);
-    }
-}
-
-function getWorkflowAbsorbedDamageAmount(workflow, event, matchedTypes, damageTypes, workflowAmount) {
-    if (!matchedTypes.length) return 0;
-    const detailSources = [
-        event?.raw,
-        workflow?.damageDetail,
-        workflow?.damageDetails,
-        workflow?.damageItem?.damageDetail,
-        workflow?.damageItem?.damageDetails,
-        workflow?.damageItem?.damageRolls,
-        workflow?.damageRolls,
-        workflow?.damageRoll
-    ];
-    for (const source of detailSources) {
-        const directAmount = sumDamageAmountsForTypes(matchedTypes, source);
-        if (directAmount > 0) return directAmount;
-    }
-    const nonAbsorbedTypes = Array.from(damageTypes || []).filter((type) => !matchedTypes.includes(type));
-    if (!nonAbsorbedTypes.length) return event.damage > 0 ? event.damage : workflowAmount;
-    console.warn(`${MODULE_ID} | Assorbimento: danno misto senza dettaglio per tipo, cura saltata per evitare sovracura.`, {
-        matchedTypes,
-        damageTypes: Array.from(damageTypes || []),
-        workflowAmount
-    });
-    return 0;
-}
-
-function sumDamageAmountsForTypes(types, ...sources) {
-    const wanted = new Set(types);
-    let total = 0;
-    const seen = new Set();
-    const visit = (value) => {
-        if (value == null) return;
-        if (typeof value !== "object") return;
-        if (seen.has(value)) return;
-        seen.add(value);
-        if (value instanceof Set || Array.isArray(value)) {
-            Array.from(value).forEach(visit);
-            return;
-        }
-        if (value instanceof Map) {
-            Array.from(value.values()).forEach(visit);
-            return;
-        }
-        const nodeTypes = getDirectDamageTypes(value).filter((type) => wanted.has(type));
-        const amount = getDirectDamageAmount(value);
-        if (nodeTypes.length && amount > 0) {
-            total += amount;
-            return;
-        }
-        ["damage", "damageDetail", "damageDetails", "parts", "rolls", "damages", "base", "custom"].forEach((key) => {
-            if (value[key] != null) visit(value[key]);
-        });
-    };
-    sources.forEach(visit);
-    return total;
-}
-
-function getDirectDamageTypes(value) {
-    const types = new Set();
-    ["type", "damageType", "damageTypeId", "damageTypeValue"].forEach((key) => {
-        if (typeof value?.[key] === "string") addKnownDamageTypesFromString(value[key], types);
-    });
-    if (typeof value?.options?.type === "string") addKnownDamageTypesFromString(value.options.type, types);
-    if (typeof value?.options?.damageType === "string") addKnownDamageTypesFromString(value.options.damageType, types);
-    return Array.from(types);
-}
-
-function getDirectDamageAmount(value) {
-    return firstFiniteNumber(value?.damage, value?.total, value?.amount, value?.appliedDamage, value?.hpDamage, 0);
-}
-
-async function convertDamageToHealing(actor, amount, damageTypes, damageEvent = {}) {
-    const hp = actor.system?.attributes?.hp || {};
-    const current = Number(hp.value ?? 0);
-    const max = Number(hp.max ?? 0);
-    if (!Number.isFinite(current) || !Number.isFinite(max) || max <= 0) return;
-    const healing = Math.floor(Number(amount) || 0);
-    if (healing <= 0) return;
-    const next = Math.min(max, current + healing);
-    if (next <= current) return;
-    await delayedActorHpUpdate(actor, next, "Assorbimento");
-    const labels = damageTypes.map((type) => WIKI_DAMAGE_TYPE_LABELS[type] || type).join(", ");
-    await ChatMessage.create({
-        speaker: ChatMessage.getSpeaker({ actor }),
-        content: `<p><strong>Assorbimento.</strong> ${escapeHtml(actor.name)} converte ${healing} danni ${escapeHtml(labels)} in cura.</p>`
-    });
-}
-
-async function delayedActorHpUpdate(actor, hpValue, reason = "") {
-    const apply = () => {
-        actor.update({ "system.attributes.hp.value": hpValue }).catch((error) => {
-            console.warn(`${MODULE_ID} | Update PF fallito (${reason}).`, error);
-        });
-    };
-    await actor.update({ "system.attributes.hp.value": hpValue });
-    window.setTimeout(apply, 150);
-    window.setTimeout(apply, 450);
-}
-
-function getActorAbsorptionTypes(actor) {
-    const values = new Set();
-    const flagValues = actor.getFlag?.(MODULE_ID, "damageAbsorptions") || actor.flags?.[MODULE_ID]?.damageAbsorptions;
-    (Array.isArray(flagValues) ? flagValues : []).forEach((type) => {
-        const normalized = String(type || "").trim().toLowerCase();
-        if (Object.prototype.hasOwnProperty.call(WIKI_DAMAGE_TYPE_LABELS, normalized)) values.add(normalized);
-    });
-    const traitValues = actor.system?.traits?.da?.value;
-    (Array.isArray(traitValues) ? traitValues : []).forEach((type) => {
-        const normalized = String(type || "").trim().toLowerCase();
-        if (Object.prototype.hasOwnProperty.call(WIKI_DAMAGE_TYPE_LABELS, normalized)) values.add(normalized);
-    });
-    actor.items?.forEach?.((item) => {
-        const passive = item.getFlag?.(MODULE_ID, "passive") || item.flags?.[MODULE_ID]?.passive;
-        if (passive?.enabled && passive.id === "absorption") {
-            const normalized = String(passive.value || "").trim().toLowerCase();
-            if (Object.prototype.hasOwnProperty.call(WIKI_DAMAGE_TYPE_LABELS, normalized)) values.add(normalized);
-        }
-    });
-    return Array.from(values);
-}
-
-async function applyUndeadFortitudeFromMidiWorkflow(workflow) {
-    const events = getWorkflowDamageEvents(workflow);
-    if (!events.length) return;
-    const workflowDamageTypes = extractWorkflowDamageTypes(workflow);
-    const appliedKey = `${MODULE_ID}UndeadFortitudeApplied`;
-    if (!workflow[appliedKey]) workflow[appliedKey] = new Set();
-    for (const event of events) {
-        const actor = event.actor;
-        if (!actor || workflow[appliedKey].has(actor.uuid || actor.id)) continue;
-        if (!actorHasWikiPassive(actor, "undead-fortitude")) continue;
-        const hp = Number(actor.system?.attributes?.hp?.value ?? 0);
-        if (!Number.isFinite(hp) || hp > 0) continue;
-        if (event.damageTypes.has("radiant") || workflowDamageTypes.has("radiant")) continue;
-        if (event.critical) continue;
-
-        workflow[appliedKey].add(actor.uuid || actor.id);
-        const damage = event.damage > 0 ? event.damage : getWorkflowTotalDamage(workflow);
-        const dc = Math.max(5, 5 + Math.floor(Number(damage) || 0));
-        const save = await rollUndeadFortitudeSave(actor, dc);
-        if (save.total >= dc) {
-            await restoreActorToOneHp(actor, "Undead Fortitude");
-            await ChatMessage.create({
-                speaker: ChatMessage.getSpeaker({ actor }),
-                content: `<p><strong>Undead Fortitude.</strong> ${escapeHtml(actor.name)} resta a 1 PF (TS ${save.total} contro CD ${dc}).</p>`
-            });
-        } else {
-            await ChatMessage.create({
-                speaker: ChatMessage.getSpeaker({ actor }),
-                content: `<p><strong>Undead Fortitude.</strong> ${escapeHtml(actor.name)} fallisce il TS ${save.total} contro CD ${dc}.</p>`
-            });
-        }
-    }
-}
-
-async function restoreActorToOneHp(actor, reason = "") {
-    const updates = [
-        { delay: 0, hp: 1 },
-        { delay: 150, hp: 1 },
-        { delay: 450, hp: 1 }
-    ];
-    for (const update of updates) {
-        window.setTimeout(() => {
-            const current = Number(actor.system?.attributes?.hp?.value ?? 0);
-            if (Number.isFinite(current) && current <= 0) {
-                actor.update({ "system.attributes.hp.value": update.hp }).catch((error) => {
-                    console.warn(`${MODULE_ID} | Ripristino PF fallito (${reason}).`, error);
-                });
-            }
-        }, update.delay);
-    }
-    await actor.update({ "system.attributes.hp.value": 1 });
-}
-
-function getWorkflowDamageEvents(workflow) {
-    const events = [];
-    const visit = (value) => {
-        if (value == null) return;
-        if (value instanceof Set || Array.isArray(value)) {
-            Array.from(value).forEach(visit);
-            return;
-        }
-        if (value instanceof Map) {
-            Array.from(value.values()).forEach(visit);
-            return;
-        }
-        if (typeof value !== "object") return;
-        const actor = normalizeWorkflowActor(value) || normalizeWorkflowActor(value.actor) || normalizeWorkflowActor(value.token) || normalizeWorkflowActor(value.target);
-        if (!actor) return;
-        const damageTypes = new Set();
-        visitDamageTypeCandidate(value, damageTypes);
-        const oldHp = firstFiniteNumber(value.oldHP, value.oldHp, value.hpOld, value.startingHP, value.startingHp);
-        const newHp = firstFiniteNumber(value.newHP, value.newHp, value.hpNew, value.endingHP, value.endingHp);
-        const damage = firstFiniteNumber(
-            value.appliedDamage,
-            value.damageApplied,
-            value.hpDamage,
-            value.totalDamage,
-            value.damage,
-            Number.isFinite(oldHp) && Number.isFinite(newHp) ? oldHp - newHp : NaN
-        );
-        events.push({
-            actor,
-            raw: value,
-            oldHp: Number.isFinite(oldHp) ? oldHp : null,
-            newHp: Number.isFinite(newHp) ? newHp : null,
-            damage: Number.isFinite(damage) ? Math.max(0, damage) : 0,
-            damageTypes,
-            critical: Boolean(value.isCritical || value.critical || value.criticalHit || workflow?.isCritical || workflow?.criticalHit)
-        });
-    };
-    visit(workflow?.damageList);
-    visit(workflow?.damageItem?.damageList);
-    return events;
-}
-
-function getWorkflowTotalDamage(workflow) {
-    return firstFiniteNumber(workflow?.damageTotal, workflow?.damageItem?.damageTotal, workflow?.damageRoll?.total, workflow?.damageRolls?.[0]?.total, 0);
-}
-
-function firstFiniteNumber(...values) {
-    for (const value of values) {
-        const number = Number(value);
-        if (Number.isFinite(number)) return number;
-    }
-    return NaN;
-}
-
-function actorHasWikiPassive(actor, passiveId) {
-    return Boolean(getActorWikiPassive(actor, passiveId));
-}
-
-function getActorWikiPassive(actor, passiveId) {
-    return actor.items?.find?.((item) => {
-        const passive = item.getFlag?.(MODULE_ID, "passive") || item.flags?.[MODULE_ID]?.passive;
-        return passive?.enabled && passive?.id === passiveId;
-    })?.getFlag?.(MODULE_ID, "passive")
-        || actor.items?.find?.((item) => {
-            const passive = item.flags?.[MODULE_ID]?.passive;
-            return passive?.enabled && passive?.id === passiveId;
-        })?.flags?.[MODULE_ID]?.passive
-        || null;
-}
-
-async function rollUndeadFortitudeSave(actor, dc) {
-    const flavor = `Undead Fortitude CD ${dc}`;
-    try {
-        if (typeof actor.rollAbilitySave === "function") {
-            const result = await actor.rollAbilitySave("con", { dc, flavor, fastForward: true });
-            const total = extractRollTotal(result);
-            if (Number.isFinite(total)) return { total };
-        }
-    } catch (error) {
-        console.debug(`${MODULE_ID} | rollAbilitySave non disponibile per Undead Fortitude.`, error);
-    }
-    const roll = await new Roll("1d20 + @abilities.con.save", actor.getRollData?.() || {}).evaluate({ async: true });
-    await roll.toMessage({
-        speaker: ChatMessage.getSpeaker({ actor }),
-        flavor
-    });
-    return { total: roll.total };
-}
-
-function extractRollTotal(result) {
-    if (Number.isFinite(Number(result?.total))) return Number(result.total);
-    if (Number.isFinite(Number(result?.roll?.total))) return Number(result.roll.total);
-    if (Array.isArray(result?.rolls)) {
-        const roll = result.rolls.find((entry) => Number.isFinite(Number(entry?.total)));
-        if (roll) return Number(roll.total);
-    }
-    if (Array.isArray(result)) {
-        const roll = result.find((entry) => Number.isFinite(Number(entry?.total || entry?.roll?.total)));
-        if (roll) return Number(roll.total || roll.roll.total);
-    }
-    return NaN;
-}
-
-function getWorkflowDamageActors(workflow) {
-    return collectWorkflowActors(
-        workflow?.hitTargets,
-        workflow?.targets,
-        workflow?.damageList,
-        workflow?.damageItem?.hitTargets,
-        workflow?.damageItem?.targets
-    );
-}
-
-async function applyWikiRidersFromMidiWorkflow(workflow, source = "") {
-    const item = workflow?.item;
-    const riders = item?.getFlag?.(MODULE_ID, "riders") || item?.flags?.[MODULE_ID]?.riders;
-    if (!riders?.enabled) return;
-
-    const targets = getWorkflowHitTargets(workflow);
-    if (targets.length && !workflow?.[`${MODULE_ID}HitRidersApplied`]) {
-        workflow[`${MODULE_ID}HitRidersApplied`] = true;
-        await applyConditionsToTargets(targets, normalizeWikiConditionList(riders.alwaysConditions), item, "hit");
-        await applyAdvancedEffectsToTargets(targets, getAdvancedEffectsForTiming(riders, "hit"), item, "hit");
-    }
-
-    const failedTargets = getWorkflowFailedSaveTargets(workflow);
-    if (failedTargets.length && !workflow?.[`${MODULE_ID}FailedSaveRidersApplied`]) {
-        workflow[`${MODULE_ID}FailedSaveRidersApplied`] = true;
-        await applyConditionsToTargets(failedTargets, normalizeWikiConditionList(riders.failConditions), item, "failed-save");
-        await applyAdvancedEffectsToTargets(failedTargets, getAdvancedEffectsForTiming(riders, "failed-save"), item, "failed-save");
-    }
-}
-
-function getWorkflowHitTargets(workflow) {
-    const candidates = workflow?.hitTargets?.size ? workflow.hitTargets : workflow?.targets;
-    return Array.from(candidates || [])
-        .map((target) => target?.actor ? target : target?.document?.object)
-        .filter((target) => target?.actor);
-}
-
-function getWorkflowFailedSaveTargets(workflow) {
-    const failed = collectWorkflowTargets(
-        workflow?.failedSaves,
-        workflow?.failedSaveTargets,
-        workflow?.saves?.failed,
-        workflow?.saveResults?.failed,
-        workflow?.saveResult?.failed
-    );
-    const succeeded = collectWorkflowTargets(
-        workflow?.succeededSaves,
-        workflow?.successfulSaves,
-        workflow?.saves?.succeeded,
-        workflow?.saves?.success,
-        workflow?.saveResults?.succeeded,
-        workflow?.saveResults?.success,
-        workflow?.saveResult?.succeeded,
-        workflow?.saveResult?.success
-    );
-    if (!failed.length) return [];
-    if (!succeeded.length) return failed;
-    const succeededIds = new Set(succeeded.map(getWorkflowTargetIdentity).filter(Boolean));
-    return failed.filter((target) => !succeededIds.has(getWorkflowTargetIdentity(target)));
-}
-
-function collectWorkflowTargets(...candidates) {
-    const targets = [];
-    const seen = new Set();
-    const visit = (value) => {
-        if (value == null) return;
-        const target = normalizeWorkflowTarget(value);
-        if (target) {
-            const id = getWorkflowTargetIdentity(target);
-            if (!seen.has(id)) {
-                seen.add(id);
-                targets.push(target);
-            }
-            return;
-        }
-        if (value instanceof Set || Array.isArray(value)) {
-            Array.from(value).forEach(visit);
-            return;
-        }
-        if (value instanceof Map) {
-            Array.from(value.values()).forEach(visit);
-        }
-    };
-    candidates.forEach(visit);
-    return targets;
-}
-
-function normalizeWorkflowTarget(value) {
-    if (!value) return null;
-    if (value.actor) return value;
-    if (value.document?.object?.actor) return value.document.object;
-    if (value.object?.actor) return value.object;
-    if (value.token?.actor) return value.token;
-    if (value.target?.actor) return value.target;
-    if (value.target?.document?.object?.actor) return value.target.document.object;
-    return null;
-}
-
-function getWorkflowTargetIdentity(target) {
-    return target?.document?.uuid || target?.uuid || target?.id || target?.actor?.uuid || target?.actor?.id || "";
-}
-
-function collectWorkflowActors(...candidates) {
-    const actors = [];
-    const seen = new Set();
-    const visit = (value) => {
-        if (value == null) return;
-        const actor = normalizeWorkflowActor(value);
-        if (actor) {
-            const id = actor.uuid || actor.id;
-            if (!seen.has(id)) {
-                seen.add(id);
-                actors.push(actor);
-            }
-            return;
-        }
-        if (value instanceof Set || Array.isArray(value)) {
-            Array.from(value).forEach(visit);
-            return;
-        }
-        if (value instanceof Map) {
-            Array.from(value.values()).forEach(visit);
-        }
-    };
-    candidates.forEach(visit);
-    return actors;
-}
-
-function normalizeWorkflowActor(value) {
-    if (!value) return null;
-    if (value.effects && value.createEmbeddedDocuments) return value;
-    if (value.actor?.effects) return value.actor;
-    if (value.document?.actor?.effects) return value.document.actor;
-    if (value.document?.object?.actor?.effects) return value.document.object.actor;
-    if (value.object?.actor?.effects) return value.object.actor;
-    if (value.token?.actor?.effects) return value.token.actor;
-    if (value.target?.actor?.effects) return value.target.actor;
-    if (value.target?.document?.object?.actor?.effects) return value.target.document.object.actor;
-    return null;
-}
-
-async function applyConditionsToTargets(targets, conditions, item, reason) {
-    if (!conditions.length) return;
-    for (const target of targets) {
-        const actor = target.actor;
-        for (const condition of conditions) {
-            if (hasActorStatus(actor, condition)) continue;
-            await actor.toggleStatusEffect(condition, { active: true, overlay: false });
-        }
-    }
-}
-
-function getAdvancedEffectsForTiming(riders, timing) {
-    return (Array.isArray(riders?.advancedEffects) ? riders.advancedEffects : []).filter((effect) => (effect.timing || "hit") === timing);
-}
-
-async function applyAdvancedEffectsToTargets(targets, effects, item, reason) {
-    if (!effects.length) return;
-    for (const target of targets) {
-        const actor = target.actor;
-        const toCreate = [];
-        for (const effect of effects) {
-            const existing = getRuntimeAdvancedEffect(actor, item, effect);
-            if (existing) {
-                await ensureRuntimeAdvancedEffectVisible(actor, existing, effect);
-                continue;
-            }
-            toCreate.push(buildRuntimeAdvancedEffect(effect, item, reason));
-        }
-        if (toCreate.length) await actor.createEmbeddedDocuments("ActiveEffect", toCreate);
-        await refreshTokenEffectIcons(target);
-    }
-}
-
-function hasRuntimeAdvancedEffect(actor, item, effect) {
-    return Boolean(getRuntimeAdvancedEffect(actor, item, effect));
-}
-
-function getRuntimeAdvancedEffect(actor, item, effect) {
-    const key = runtimeAdvancedEffectKey(item, effect);
-    return actor.effects.find((activeEffect) => activeEffect.getFlag?.(MODULE_ID, "advancedKey") === key) || null;
-}
-
-async function ensureRuntimeAdvancedEffectVisible(actor, effect, sourceEffect = null) {
-    const updates = {};
-    const img = sourceEffect ? runtimeAdvancedEffectImage(sourceEffect) : "";
-    if (img && effect.img !== img) updates.img = img;
-    const always = globalThis.CONST?.ACTIVE_EFFECT_SHOW_ICON?.ALWAYS ?? 2;
-    if (effect.showIcon !== always) updates.showIcon = always;
-    if (!Array.isArray(effect.getFlag?.("dae", "specialDuration"))) updates["flags.dae.specialDuration"] = [];
-    if (effect.getFlag?.("core", "overlay") !== false) updates["flags.core.overlay"] = false;
-    if (Object.keys(updates).length) await actor.updateEmbeddedDocuments("ActiveEffect", [{ _id: effect.id, ...updates }]);
-}
-
-async function refreshTokenEffectIcons(target) {
-    const token = target?.document?.object || target;
-    try {
-        if (typeof token?.drawEffects === "function") await token.drawEffects();
-        else token?.renderFlags?.set?.({ refreshEffects: true });
-    } catch (error) {
-        console.debug(`${MODULE_ID} | Refresh icone effetti token non riuscito.`, error);
-    }
-}
-
-function runtimeAdvancedEffectKey(item, effect) {
-    return `${item?.uuid || item?.id || "item"}:${effect.id || slugify(effect.name)}`;
-}
-
-function buildRuntimeAdvancedEffect(effect, item, reason) {
-    const isOverTime = effect.kind === "startTurnDamage";
-    const changes = (Array.isArray(effect.changes) ? effect.changes : []).map((change) => ({ ...change }));
-    if (isOverTime && effect.damage?.formula) {
-        changes.push({
-            key: "flags.midi-qol.OverTime",
-            mode: 0,
-            value: `turn=start,damageRoll=${effect.damage.formula},damageType=${effect.damage.type || "cold"},label=${effect.name || "Effetto"}`,
-            priority: 20
-        });
-    }
-    return normalizeActiveEffectSourceV14({
-        name: effect.name || "Effetto avanzato",
-        img: runtimeAdvancedEffectImage(effect),
-        origin: item?.uuid || null,
-        disabled: false,
-        transfer: false,
-        description: `Applicato dal modulo ${MODULE_TITLE}: ${reason}.`,
-        duration: effect.duration || {},
-        flags: {
-            [MODULE_ID]: {
-                runtimeRider: true,
-                reason,
-                advancedKey: runtimeAdvancedEffectKey(item, effect),
-                endsOnDamageType: effect.endsOnDamageType || ""
-            },
-            dae: {
-                specialDuration: [],
-                enableCondition: "",
-                disableCondition: "",
-                disableIncapacitated: false,
-                showIcon: true,
-                macroRepeat: "none"
-            },
-            dnd5e: {
-                riders: { statuses: [] }
-            },
-            core: {
-                overlay: false
-            }
-        },
-        statuses: [],
-        tint: "#ffffff",
-        type: "base",
-        system: { changes: normalizeActiveEffectChangesV14(changes) }
-    });
-}
-
-function runtimeAdvancedEffectImage(effect) {
-    return resolveWikiAssetUrl(effect?.iconImage) || (effect?.kind === "startTurnDamage" ? "icons/magic/water/snowflake-ice-blue.webp" : "icons/svg/aura.svg");
-}
-
-function hasActorStatus(actor, condition) {
-    return actor.effects.some((effect) => effect.statuses?.has?.(condition) || Array.from(effect.statuses || []).includes(condition));
 }
 
 Hooks.once("init", () => {
@@ -9482,7 +8530,6 @@ Hooks.once("ready", () => {
     });
     document.addEventListener("keydown", handleTokenQuickHudKeydown);
     document.addEventListener("pointermove", rememberCanvasPointerPosition, true);
-    registerMidiRiderHooks();
     window.setTimeout(() => {
         const syncMode = getSyncMode();
         if (syncMode === SYNC_MODES.DIAGNOSTIC) {
@@ -9560,48 +8607,51 @@ Hooks.on("getSceneControlButtons", controls => {
 });
 
 Hooks.on("canvasReady", () => {
-    bindCanvasTokenRightClicks();
     sanitizeCurrentSceneTokenImages().catch((error) => {
         console.warn(`${MODULE_ID} | Bonifica texture token scena fallita.`, error);
     });
     applyTransformationOverridesToScene();
 });
-Hooks.on("refreshToken", (token) => {
-    attachTokenQuickHudListener(token);
-});
 Hooks.on("createToken", (tokenDocument) => {
-    window.setTimeout(bindCanvasTokenRightClicks, 50);
     sanitizeTokenImageIfMissing(tokenDocument).catch((error) => {
         console.warn(`${MODULE_ID} | Bonifica texture token creato fallita.`, error);
     });
     scheduleTransformationTokenOverride(tokenDocument, { delay: 500 });
 });
+// Changes can be dotted paths or nested objects. Skip large HP, embedded
+// item and movement patches without recursively flattening the document.
+function transformationChanged(changes, token = false) {
+    for (const [field, value] of Object.entries(changes ?? {})) {
+        const key = field.replace(/(^|\.)-=/g, "$1");
+        if (key === "name" || key === "actorId" || key === "actorLink" || key === "ownership" ||
+            key.startsWith("ownership.") || key === "flags.dnd5e" || key.startsWith("flags.dnd5e.") ||
+            key === "system.details.type" || key.startsWith("system.details.type.") ||
+            key === "prototypeToken.name" || key === "prototypeToken.actorId") return true;
+        if (["flags","system","system.details","prototypeToken"].includes(key) && value && typeof value === "object") {
+            for (const sub of Object.keys(value)) {
+                if (transformationChanged({[key + "." + sub]: value[sub]})) return true;
+            }
+        }
+        if (token && /^(delta|actorData)(\.|$)/.test(key)) {
+            const path = key.split(".").slice(1).join(".");
+            if (!path && (value == null || field.startsWith("-="))) return true;
+            if (transformationChanged(path ? {[path]:value} : value)) return true;
+        }
+    }
+    return false;
+}
 Hooks.on("updateToken", (tokenDocument, changes, options = {}) => {
-    sanitizeTokenImageIfMissing(tokenDocument).catch((error) => {
+    if (!tokenDocument.texture?.src?.trim?.()) sanitizeTokenImageIfMissing(tokenDocument).catch((error) => {
         console.warn(`${MODULE_ID} | Bonifica texture token aggiornato fallita.`, error);
     });
     if (options.khuzoeTokenizer) return;
-    const changedKeys = Object.keys(foundry.utils.flattenObject(changes || {}));
-    const transformationChanged = changedKeys.some((key) =>
-        key === "actorId"
-        || key === "name"
-        || key.startsWith("delta.")
-        || key.startsWith("actorData.")
-        || key.startsWith("flags.dnd5e.")
-    );
-    if (transformationChanged) scheduleTransformationTokenOverride(tokenDocument, { delay: 150 });
+    if (transformationChanged(changes, true)) scheduleTransformationTokenOverride(tokenDocument, { delay: 150 });
 });
 
 Hooks.on("updateActor", (actor, changes, options = {}) => {
     if (suppressCharacterSync || options.khuzoeTokenizer || options.criptaWikiSyncCommand) return;
     scheduleCharacterSyncForActor(actor, "updateActor");
-    const changedKeys = Object.keys(foundry.utils.flattenObject(changes || {}));
-    const transformationChanged = changedKeys.some((key) =>
-        key === "name"
-        || key.startsWith("system.details.type")
-        || key.startsWith("flags.dnd5e.")
-    );
-    if (!transformationChanged) return;
+    if (!transformationChanged(changes)) return;
     window.setTimeout(() => {
         canvas?.tokens?.placeables
             ?.filter((token) => token.actor?.id === actor?.id || token.document?.actor?.id === actor?.id)
@@ -9628,7 +8678,7 @@ Hooks.on("createItem", (item, options = {}, userId = "") => {
 });
 
 Hooks.on("preUpdateItem", (item, changes, options = {}) => {
-    if (suppressCharacterSync || isInternalCriptaItemUpdate(options)) return;
+    if (suppressCharacterSync || !game.user?.isGM || isInternalCriptaItemUpdate(options)) return;
     const changedKeys = Object.keys(foundry.utils.flattenObject(changes || {}));
     const relevant = changedKeys.some((key) =>
         key === "system.quantity"

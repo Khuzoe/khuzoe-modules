@@ -1,12 +1,8 @@
 import {RELEASE_VERSION} from "./release.mjs";
 import {SUMMONS, VERSION as SUMMON_VERSION} from "./summon-profiles.mjs";
 import {VERDICT_ID, VERDICT_VERSION} from "./radiant-verdict.mjs";
-export const FOLLOW_UP_ACTIVITIES = new Set([
-  "farStepTeleport", "fireShieldDismiss", "flameBladeScimitar", "flameBladeEvoke",
-  "hexMove", "huntersMarkMove", "investitureOfFlameFire", "investitureOfIceCone",
-  "investitureOfStoneEarthquake", "wardingBondDismiss", "auraOfVitalityHeal",
-  "heatMetalPulse", "holyWeaponDismiss", "vampiricTouchAttack", "crownOfStarsMote"
-]);
+import {FOLLOW_UP_ACTIVITIES} from "./activity-keys.mjs";
+export {FOLLOW_UP_ACTIVITIES};
 
 /** Applied to generated data only; no migration of world Items. */
 export function normalizeAutomationData(item) {

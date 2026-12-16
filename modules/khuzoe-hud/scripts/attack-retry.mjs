@@ -1,13 +1,16 @@
+import {attackResult} from "./native-chat.mjs";
 const scope = "khuzoe-hud";
 const pending = new Map();
 
 function rolledWithoutHit(message) {
+  if (attackResult(message)?.missed === true) return true;
   const midi = message?.flags?.["midi-qol"];
   return Number.isFinite(midi?.attackRoll?.total) && midi.isHit === false && !midi.isHitEC
     && !midi.hitTargetUuids?.length && !midi.hitECTargetUuids?.length;
 }
 
 export function missedAttack(message) {
+  if (attackResult(message)?.missed === true) return true;
   // With automatic hit checks off, an evaluated attack can still be undecided.
   // Keep it on retry, but only report zero applied damage for a confirmed miss.
   return rolledWithoutHit(message) && (message.flags["midi-qol"].isFumble === true
@@ -18,7 +21,7 @@ function repeatTargets(message) {
   if (game.user.targets?.size) return new Set(game.user.targets);
   const live = globalThis.MidiQOL?.Workflow?.getWorkflow(message.uuid)?.targets;
   if (live?.size) return new Set(live);
-  const midi = message.flags["midi-qol"];
+  const midi = message.flags["midi-qol"] ?? {targets:attackResult(message)?.hits};
   const targets = midi.targets?.length ? midi.targets : midi.targetUuids ?? [];
   const uuids = targets.map(t => typeof t === "string" ? t : t?.uuid).filter(Boolean);
   return new Set(uuids.map(uuid => fromUuidSync(uuid, { strict: false })?.object).filter(Boolean));
@@ -28,13 +31,15 @@ function repeatTargets(message) {
 // and handles the button's busy state. Damage buttons retain their native handler.
 export function registerAttackRetries() {
   Hooks.once("ready", () => {
-    if (!game.modules.get("midi-qol")?.active) return;
+    if (!game.modules.get("midi-qol")?.active && !game.modules.get("khuzoe-automations")?.active) return;
     const types = CONFIG.DND5E?.activityTypes;
     const handlers = new Set([types?.attack, types?.midiAttack].map(t => t?.documentClass?.metadata?.usage?.actions).filter(Boolean));
     const busy = new Set();
     for (const actions of handlers) for (const name of ["rollAttack", "rollAttackAdvantage", "rollAttackDisadvantage"]) {
       const original = actions[name];
-      if (!original) continue;
+      // The native engine owns both hits and misses, including hidden results.
+      // Keep the previous retry handler for Midi and older Automations builds.
+      if (!original || actions[Symbol.for("khuzoe-automations.repeatAttack")]) continue;
       actions[name] = async function(event, button, source) {
         if (!source?.isContentVisible || !rolledWithoutHit(source) || !this.item.isOwner) return original.call(this, event, button, source);
         if (busy.has(source.id)) return;

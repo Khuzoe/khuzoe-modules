@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {khuzoeLog} from "../scripts/diagnostics.mjs";
 import {readFile} from "node:fs/promises";
 import * as ginevra from "../scripts/ginevra.mjs";
 
@@ -13,6 +14,7 @@ assert.equal(source.system.activities.KhzGinDeath00001.activation.type, "action"
 assert.ok(source.effects[0].system.changes.some(change => change.key === "system.traits.dr.value" && change.value === "radiant"));
 
 const notifications = [], synthetic = [], bonuses = [], macros = [], damageOnly = [];
+khuzoeLog.warn = message => notifications.push(message);
 globalThis.game = {user: {id: "gm", isGM: true}, users: [{id: "gm", isGM: true, active: true}]};
 globalThis.ui = {notifications: {warn: message => notifications.push(message)}};
 globalThis.cat = {utils: {

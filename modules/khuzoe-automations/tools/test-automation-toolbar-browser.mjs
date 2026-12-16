@@ -102,6 +102,52 @@ try {
   });
   assert.equal(await buttons.first().getAttribute("data-khuzoe-state"), "missing", "Item changes refresh the existing header");
   assert.equal(await buttons.count(), 5);
+  const history = await page.evaluate(async () => {
+    const runtime = await import("/modules/khuzoe-automations/scripts/automation-runtime.mjs");
+    let Menu, saved;
+    foundry.applications.api = {ApplicationV2: class {render() {}}};
+    foundry.utils = {saveDataToFile(data) { saved = data; }};
+    window.game = {user: {isGM: true}, settings: {
+      registerMenu(_scope, _key, menu) { Menu = menu.type; }, register() {}, get: () => true
+    }};
+    runtime.registerDiagnostics();
+    runtime.trace("Actor.private", "Aid", "applicato", {before: 22, after: 27, maximum: 45, target: 2});
+    const app = new Menu(), content = document.createElement("section");
+    app._replaceHTML(await app._renderHTML(), content);
+    document.body.append(content);
+    const buttons = content.querySelectorAll("button");
+    buttons[1].click();
+    buttons[2].click();
+    return {row: [...content.querySelectorAll("td")].map(cell => cell.textContent),
+      anonymous: !saved.includes("Actor.private"), count: runtime.diagnostics.read().length};
+  });
+  assert.deepEqual(history, {row: ["Aid", "applicato", "2", "22", "27", "45", "—"], anonymous: true, count: 0});
+  await page.evaluate(async () => {
+    const {registerRuleMenu} = await import("/modules/khuzoe-automations/scripts/engine/menu.mjs");
+    const {pilotRules} = await import("/modules/khuzoe-automations/scripts/engine/catalog.mjs");
+    let Menu;
+    game.settings.registerMenu = (_scope, _key, menu) => { if (menu.restricted) Menu = menu.type; };
+    registerRuleMenu("khuzoe-automations", () => ({
+      active: true, rules: pilotRules.map(rule => ({...rule, selected: true}))
+    }), changes => { window.savedRules = changes; });
+    const panel = document.createElement("section");
+    panel.className = "application preview";
+    panel.style.cssText = "width:570px;height:525px;position:relative";
+    const content = document.createElement("section");
+    content.className = "window-content";
+    panel.append(content);
+    document.querySelector("main").replaceChildren(panel);
+    const menu = new Menu();
+    menu.close = () => panel.remove();
+    menu._replaceHTML(await menu._renderHTML(), content);
+  });
+  assert.equal(await page.locator("main input:checked").count(), 15);
+  await page.locator('input[name="aid"]').uncheck();
+  await page.getByText("Seleziona tutte", {exact: true}).click();
+  assert.equal(await page.locator("main input:checked").count(), 15);
+  await page.locator('input[name="fly"]').uncheck();
+  await page.getByText("Salva scelte", {exact: true}).click();
+  assert.deepEqual(await page.evaluate(() => window.savedRules), [{identifier: "fly", rules: "2014", enabled: false}]);
   console.log("Browser toolbar: native Foundry/D&D5e styles, visible header placement, colors, rerenders, live refresh, permissions and duplicate clicks OK");
   console.log(fileURLToPath(new URL("actor-headers.png", output)));
 } finally {

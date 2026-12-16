@@ -1,0 +1,125 @@
+// Reviewed legacy inputs and their D&D5e 5.3.3 projections. No campaign data.
+export const portable=Object.freeze({
+  "2024:spell:protection-from-evil-and-good": [
+    "30bb56c71c7e4b47d2aff93846ffdda1eb4c9f06fdfe52abd1accab2ce4af4f0",
+    "eb6a48f68861c2bf37071089d3941cb3faad9f6abcf2a4688fbf52016825ec16"
+  ],
+  "2024:spell:sanctuary": [
+    "0d7c15ac1362985f41ac54212d2ba6bad72e8a7196e7f365a0493090f87e5f21",
+    "95b26740b41dc09d4c23056d374c876e973df2f228f655feaf73e3f2170ad696"
+  ],
+  "2024:spell:misty-step": [
+    "8e036456d8fa5320d79b566b0def61823dfd234faf003d9fee4e8fe74279ecd1",
+    "9ec365326671f5f7ea8626f76b7eef4cf30bebe337387b5984559ddc12d6d604"
+  ],
+  "2024:spell:detect-magic": [
+    "41771ac1ece3822bb3d06084956d3eae9f6622f26123ecf912a1852792aaa815",
+    "803215e26b713f26a2bccd33628f14136a4ad86210ee4c83f8584bc3427f4c65"
+  ],
+  "2024:spell:magic-missile": [
+    "ba9c657718cf7dcb6395b1ac02ca92901c71c26fc3c9d941c8eed9e8f5c0057a",
+    "c7333ca65a8779b76d6edb9a7d995bcd04f3cc7e8c073597c4b61cd403461cbf"
+  ],
+  "2014:spell:light": [
+    "99bee0a340f0ba037ec0efc3a498ccfb247a7567b632834d8d370a212bc8369b",
+    "24dd8d027818820bec46a43afd450ef4436f98f2f7fb6b305259edf4b9990a30",
+    "ac65123cd75716347e8f3b6c974e7eafdd84dab5780e1ad6dd71aac96b07ac57",
+    "6427941ffa4e6cb1a7b8fc4bcc89c3efad4bd7a0d956ef8ce862a74c5e54c86b"
+  ],
+  "2014:spell:detect-magic": [
+    "3a91f6ce7df54bb16f5b6bc759685384b82aba5192cfe22747011bd7c4a1a014",
+    "8022806aabb75aea40c70725e160b7b63f4f509365de0469eb531647fe5bd006",
+    "4caa072bc7e88cda3ba4673e4e0b4832108e1882de57e3e306874206d192dfe3",
+    "f816c191db44bb84a677740d4048c4d4e9954d1ec5d2133d669bd329fa7d646d"
+  ],
+  "2014:spell:bless": [
+    "77ac68cc9aee505c44739979b40c12127ad21a75492325d4f56408144bf9fcbd",
+    "ed356f827bc4f37d0a573069c553760995b7c5d0e5952378aad948eca03cd3a7"
+  ],
+  "2014:spell:guiding-bolt": [
+    "8e8ceb72a3fe1eba778d2de5a53f055dca76341471b753c4654193eaece2a527",
+    "1b10fac2f238b04788e7a61f8c66cab4ee7529773f10f6d2957d23a74ac1bf62"
+  ],
+  "2014:spell:protection-from-evil-and-good": [
+    "8f22aa94e33db62cf2ed6cfbf35e704d7953e12d23b334d9040c77832c95f4df",
+    "326f15a10fca8733296edc9a44dd3af353fb80d8fb1c7ca7ff1ee790566e6d10"
+  ],
+  "2014:spell:sanctuary": [
+    "361aabec2353ed92c02865fd01ae8f452cb1e3ace74dcaaef4bb3c130fb18f1b",
+    "c4ab17165aba1eff68f6f6ef5a6dc4ad64e29ade427e04d2f2c95787219b2187"
+  ],
+  "2014:spell:shield-of-faith": [
+    "6fc137dcc939a16340440f03c0e58687ee5ca2b0873a061fc306fbde431bfae3",
+    "9350af17412952b4091e2d3f4674bf6e961d46ce2055e932a12759a8e8e1d234"
+  ],
+  "2014:spell:aid": [
+    "7f55748438dbf636bc37e5f01326bfe067ef167e27ac6b39e9bbf7d63dcfc96b",
+    "8047910bea133640a62d93d574024952e24bc6ed2921b7b5b5d7de8351b7cf36"
+  ],
+  "2014:spell:hold-person": [
+    "999d954e8a855a0b05155a095fc3b1b1ac7c493af080b40d0aa61b821293448d",
+    "0235eddc18b88edce41d077c2b672e5ee3d42f48a3d5cf3ded59a1bb6f75d4ff"
+  ],
+  "2014:spell:silence": [
+    "72164d62ef2433fa3186de3d88ef5fbdbf2171d3254aca504db2c34db64570ad",
+    "05a02785a94b30e4e0e653c84c8a404fb73dd38fb20ffaba3bda9cbc1ee3bcd5"
+  ],
+  "2014:spell:warding-bond": [
+    "18805d63315978a7b422d1f0a9215c746b1aec5f833f67f9c4f57c17ecbdb04c",
+    "862644a2849521af07e971fd9a7716421521eb195b38310b6e4830d068acede2"
+  ],
+  "2014:spell:borrowed-knowledge": [
+    "c85087d98731814b7ca2994b3a8df932dd176141d74cbe6713633334a269a64d",
+    "1559088cb68dc4a4d98799a1a128eabb9bc287c2cd22e645f103572bfd42c032"
+  ],
+  "2014:spell:beacon-of-hope": [
+    "89cddb2c72ade7c2ceac533c7d2675a99bd8c589e426832eae0f666d73d1804b",
+    "c27b5b66b459935938506d010d3660c30d1cad5e8af4623ff04f3744ce6dbd2c"
+  ],
+  "2014:spell:life-transference": [
+    "e2848bd6afc764c5df05c37c49af04c5893eb5261e44897feee51b24e17d10a5",
+    "3a27e17147592c34e882df0416ea35fd86c1fa370dd3bc7c22a60a0d91a986d4"
+  ],
+  "2014:spell:guidance": [
+    "2e54f65904c2a5994162d689d40a6948387752595946e2c206a2c51a9854a14d",
+    "6762556f0cac5eeb761b20f8afab464f5369d5dff6ac25b9defb2339cf8bb96c"
+  ],
+  "2014:spell:resistance": [
+    "61a14743be6ffa6c6e7b0dcbde1e11d7dd9a993857091019ea6fae7767794c3c",
+    "aa68de009d381bf1af93dfd1a932bcfee65337ccc5e490234a89e4e1d852bd71"
+  ],
+  "2014:spell:toll-the-dead": [
+    "3dc8016128791ce2224da55c865f82509d6421e9223f10ac88ff0af0c01ac76a",
+    "127aeec03f91ebd39c00d1ad0cf7d9b22fc22dacad1de2a6209e4c7836c59b19"
+  ],
+  "2014:spell:death-ward": [
+    "cc44c64f958241d23a075ff9e0e99b1a03ad1942d6de95ee258e490775aa80e8",
+    "86802c5dac0fadb01c57390ed5ebb26b45a18b0dcaa84e9d2d432b71a2f39f0f"
+  ],
+  "2014:spell:guardian-of-faith": [
+    "06f26646175b24799166d3704f712b951cd2a903187ec3cb2336669a110606ac",
+    "cac9aa58a7e3aff88d603e43a6a0704949257baea0d7b5ec6830ad62c1e4b1a7"
+  ]
+});
+export const loadedModels=Object.freeze({
+  "2024:spell:protection-from-evil-and-good": "371b754576c47ee5bef829658328eb14f54713ab064b03c85c0db61ea490f3cc",
+  "2024:spell:sanctuary": "22c47dcbaba1584eec902fcd259be74938e5eaa15dd3f1a5639f0345aec02b55",
+  "2024:spell:misty-step": "2b235654a688e74aed02c92e5d3c3e178d3b9ffd84e64fb02ae478b698fa091c",
+  "2024:spell:detect-magic": "99254474d4fdea984a5564ee0da1fa9d5e46f88abfadab13be2973527608e7d3",
+  "2024:spell:magic-missile": "b801711382e1590bd67169d0a33e773d3dc813b503c22a542121c4864eec3d78",
+  "2014:spell:detect-magic": "99254474d4fdea984a5564ee0da1fa9d5e46f88abfadab13be2973527608e7d3",
+  "2014:spell:bless": "a262b2eee84eb0b28f203763dacd3b436ab9359c7e55a689fb76a13924cffc04",
+  "2014:spell:guiding-bolt": "0d59835a6cec95bb119d53323694d459e4c39293344db3bd861d9a5fcd984815",
+  "2014:spell:protection-from-evil-and-good": "371b754576c47ee5bef829658328eb14f54713ab064b03c85c0db61ea490f3cc",
+  "2014:spell:sanctuary": "22c47dcbaba1584eec902fcd259be74938e5eaa15dd3f1a5639f0345aec02b55",
+  "2014:spell:shield-of-faith": "5e11d8eeb8dfb4ddf3a27186661a8240006f83d7b2c18b5408ec5349eee24e62",
+  "2014:spell:aid": "e257c8d0682569f8298f35ad57c3a30229434037e3535639e43f3242d023a3f7",
+  "2014:spell:hold-person": "22b0cb2ebce008be063f7887f81119d25cd87d2740746e2030a37819929be218",
+  "2014:spell:warding-bond": "49357c2a329fe1c5233d73573e0078558e3bc601ffb9eafd3081a0c2e5f9c2e1",
+  "2014:spell:borrowed-knowledge": "aa7f7b9e70b6637a783d3e2c81804d4541c974d5adb96a41f75596c2d8e91154",
+  "2014:spell:beacon-of-hope": "a0cf896b06f4dbdac25413d23f6da9f20bfa7a406b803cbf5512ad4dd6651d03",
+  "2014:spell:life-transference": "8d726f5e14e41b051f91205668a12f785ff879e24285f20e99db5940448a152b",
+  "2014:spell:toll-the-dead": "832fbb4ed6db48b06393bf3ab8de0e960a8331f4bd5e9046d16edfd3bce409ec",
+  "2014:spell:death-ward": "308a6b484e104952650f777a535f5d966015e261fb8077ab65a8cb9ef3928676",
+  "2014:spell:guardian-of-faith": "647bb05db1fd2a305c58bd5a1b80f470f28e1129a2f7e73132d71bb77681719b"
+});

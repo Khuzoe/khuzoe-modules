@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+
+globalThis.Hooks = {on(){},once(){},callAll(){}};
+globalThis.game = {modules:new Map(),user:{id:"owner"},system:{id:"dnd5e"},i18n:{lang:"it"},
+  settings:{register(){},registerMenu(){},get:(_module,k)=>k==="extendActivities"},actors:[]};
+globalThis.CONFIG={DND5E:{}};
+globalThis.foundry={utils:{deepClone:structuredClone,randomID:()=>"id"}};
+const {useRuntime}=await import("../scripts/runtime/provider.mjs");
+await import("../scripts/main.mjs");
+const {registerExtensions,useBasicAction}=await import("../scripts/engine/extension.mjs");
+const effects=[];
+useRuntime({utils:{effectUtils:{async createEffects(actor,list){effects.push(...list);return list}}}});
+let enabled=true;
+registerExtensions(()=>enabled);
+const actor={name:"Test",isOwner:true,uuid:"Actor.bardo",items:new Map(),effects:[],system:{attributes:{movement:{walk:30}}}};
+const token={actor};
+assert.equal(await useBasicAction(token,"dodge"),true);
+assert.deepEqual(effects[0].system.changes.map(c=>c.key),["flags.midi-qol.advantage.ability.save.dex","flags.midi-qol.grants.disadvantage.attack.all"]);
+assert.deepEqual(effects[0].flags.dae.specialDuration,["turnStartSource"]);
+assert.equal(effects[0].origin,actor.uuid);
+assert.equal(await useBasicAction(token,"dash"),true);
+assert.equal(effects[1].system.changes[0].key,"system.attributes.movement.walk");
+assert.equal(await useBasicAction(token,"disengage"),true);
+assert.deepEqual(effects[2].flags.dae.specialDuration,["turnEnd"]);
+assert.equal(await useBasicAction(token,"help"),false);
+actor.isOwner=false;
+assert.equal(await useBasicAction(token,"dash"),false);
+actor.isOwner=true;
+enabled=false;
+assert.equal(await useBasicAction(token,"dodge"),false);
+assert.equal(effects.length,3);
+assert.equal(actor.items.size,0);
+console.log("Action bar · basic effects, permissions and expiry OK");

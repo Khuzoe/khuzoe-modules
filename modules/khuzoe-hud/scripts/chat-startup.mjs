@@ -16,6 +16,89 @@ function openingPage(scroll, size) {
   return { first, remaining: total - first };
 }
 
+// A reveal and a native post often request the same scroll. A separate
+// queue per ChatLog lets a reader keep their place in either sidebar/popout.
+function registerScroll(prototype) {
+  if (typeof prototype.scrollBottom !== "function") return;
+  const jobs = new WeakMap();
+  let revealing = false;
+  Hooks.on("diceSoNiceRollComplete", () => {
+    revealing = true;
+    queueMicrotask(() => { revealing = false; });
+  });
+  async function bottom(next, options = {}) {
+    const scroll = this.rendered && this.element?.querySelector(".chat-scroll");
+    if (!scroll || !scroll.querySelector(":scope > khhud-chat-history")) return next(options);
+    const auto = revealing || options.waitImages === true;
+    if (options.popout && auto) {
+      // The popout follows its own bottom even when this reader scrolls up.
+      if (this.popout?.rendered) void this.popout.scrollBottom({...options,popout:false});
+      options = {...options,popout:false};
+    }
+    if (auto && !scroll.hasAttribute("data-khhud-follow-bottom")) return;
+    // The managed log already follows late image loads via ResizeObserver.
+    // Avoid visiting every image and overwriting unrelated onload callbacks.
+    if (options.waitImages && scroll.hasAttribute("data-khhud-follow-bottom")) {
+      options = {...options, waitImages:false};
+    }
+    let job = jobs.get(scroll);
+    if (job) {
+      job.explicit ||= !auto;
+      job.options.popout ||= options.popout;
+      job.options.waitImages ||= options.waitImages;
+      if (options.scrollOptions) job.options.scrollOptions = options.scrollOptions;
+      return job.promise;
+    }
+    const doc = scroll.ownerDocument, win = doc.defaultView;
+    job = {explicit:!auto, options:{...options}};
+    jobs.set(scroll, job);
+    job.promise = (async () => {
+      // A minimized window can stop receiving animation frames.
+      await new Promise(resolve => {
+        let frame, timer;
+        const run = () => { win.cancelAnimationFrame(frame); win.clearTimeout(timer); resolve(); };
+        frame = win.requestAnimationFrame(run);
+        timer = win.setTimeout(run, doc.hidden ? 0 : 80);
+      });
+      jobs.delete(scroll);
+      if (!scroll.isConnected || !this.rendered) return;
+      if (job.options.waitImages && typeof this.constructor.waitForImages === "function") {
+        await this.constructor.waitForImages(scroll);
+        job.options.waitImages = false;
+      }
+      if (!scroll.isConnected || !this.rendered || this.element.querySelector(".chat-scroll") !== scroll) return;
+      if (!job.explicit && !scroll.hasAttribute("data-khhud-follow-bottom")) return;
+      // The history ResizeObserver may already have followed an image resize.
+      if (!job.explicit && !job.options.popout && scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 1) return;
+      return next(job.options);
+    })();
+    return job.promise;
+  }
+  if (globalThis.libWrapper?.register) {
+    libWrapper.register("khuzoe-hud", "CONFIG.ui.chat.prototype.scrollBottom", bottom, "MIXED");
+  } else {
+    const native = prototype.scrollBottom;
+    prototype.scrollBottom = function(...args) { return bottom.call(this, native.bind(this), ...args); };
+  }
+}
+
+// In v14 the native scroll handler requests a page anywhere in the first
+// percent of the log, then unconditionally sets scrollTop to the old first
+// row's offset. A small downward wheel step can therefore loop back to zero.
+// Let the browser scroll normally and skip that handler only on the way out.
+function guardHistoryStart(scroll) {
+  let previous = scroll.scrollTop;
+  const onScroll = event => {
+    const top = scroll.scrollTop, down = top > previous;
+    previous = top;
+    if (down && top > 0 && top < .01 * (scroll.scrollHeight - scroll.clientHeight)) {
+      event.stopImmediatePropagation();
+    }
+  };
+  scroll.addEventListener("scroll", onScroll, {capture:true, passive:true});
+  return () => scroll.removeEventListener("scroll", onScroll, true);
+}
+
 export function registerChatStartup() {
   const openings = new WeakMap();
   const views = new WeakMap();
@@ -23,7 +106,10 @@ export function registerChatStartup() {
   Hooks.on("preRenderChatLog", (app, _context, options) => {
     if (options.isFirstRender) openings.set(app, {});
   });
-  Hooks.on("closeChatLog", app => { openings.delete(app); views.delete(app); });
+  Hooks.on("closeChatLog", app => {
+    views.get(app)?.unguard?.();
+    openings.delete(app); views.delete(app);
+  });
 
   function historyPage(app, next, size, args) {
     const view = views.get(app);
@@ -119,6 +205,7 @@ export function registerChatStartup() {
     finally { state.inFlight = null; }
   }
   const prototype = CONFIG.ui.chat.prototype;
+  registerScroll(prototype);
   if (globalThis.libWrapper?.register) {
     libWrapper.register("khuzoe-hud", "CONFIG.ui.chat.prototype.renderBatch", renderBatch, "MIXED");
   } else {
@@ -128,7 +215,11 @@ export function registerChatStartup() {
 
   Hooks.on("renderChatLog", (app, _root, _context, options) => {
     const log = app.element?.querySelector(".chat-scroll > .chat-log");
-    if (log && log !== views.get(app)?.log) views.set(app, { log });
+    if (log && log !== views.get(app)?.log) {
+      views.get(app)?.unguard?.();
+      const scroller = log.parentElement;
+      views.set(app, { log, unguard: scroller?.addEventListener ? guardHistoryStart(scroller) : null });
+    }
     const state = openings.get(app);
     if (!options.isFirstRender || !state?.log) return;
     const scroll = state.log.parentElement;

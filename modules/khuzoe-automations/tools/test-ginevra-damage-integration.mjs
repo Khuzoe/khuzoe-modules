@@ -147,7 +147,10 @@ class WorkflowAdapter {
   async checkHits() {}
   async displayHits() {}
   async displayDamageRolls() {}
-  async callDamageHooksAndMacros() {}
+  async callDamageHooksAndMacros(damageItem, token) {
+    const {rememberDamagePhase} = await import("../scripts/damage-adjustment.mjs");
+    rememberDamagePhase(token, {workflow: this, damageItem});
+  }
   async WorkflowState_AllRollsComplete() {
     if (this.aborted || omitDamage) return;
     await processDamageRoll(this, 'radiant');
