@@ -1,4 +1,5 @@
 import {passiveChange} from "./compatibility.mjs";
+import {prepareSkills,prepareTraits,preparedChange} from "./prepared-stats.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
 import {customFlag,bindHold,holdTemplate} from "./combat-flags.mjs";
 import {scope,values,primary,gm} from "./provider.mjs";
@@ -201,9 +202,22 @@ export function installEffects(){
  if(globalThis.libWrapper?.register&&globalThis.CONFIG?.ActiveEffect?.documentClass?.applyChange){
    try{
      libWrapper.register(scope,"CONFIG.ActiveEffect.documentClass.applyChange",function(wrapped,model,c,...rest){
-       return wrapped(model,c?.effect?.transfer&&model?.documentName==="Actor"?passiveChange(c):c,...rest);
+       if(model?.documentName==="Actor"){
+         c=c?.type==="custom"?preparedChange(model,c):c?.effect?.transfer?passiveChange(c):c;
+       }
+       return wrapped(model,c,...rest);
      },"WRAPPER");
    }catch(error){console.warn("Khuzoe | Modificatori dei passivi importati",error);}
+ }
+ if(globalThis.libWrapper?.register){
+   for(const [present,method,handler]of [
+     [globalThis.CONFIG?.Actor?.documentClass?.prototype?.prepareData,"CONFIG.Actor.documentClass.prototype.prepareData",prepareTraits],
+     [globalThis.dnd5e?.dataModels?.actor?.CreatureTemplate?.prototype?.prepareSkills,"dnd5e.dataModels.actor.CreatureTemplate.prototype.prepareSkills",prepareSkills]
+   ]){
+     if(typeof present!=="function")continue;
+     try{libWrapper.register(scope,method,handler,"WRAPPER");}
+     catch(error){console.warn("Khuzoe | Preparazione scheda",method,error);}
+   }
  }
  for(const action of ["create","update","delete"]){
    Hooks.on(action+"Item",invalidate);

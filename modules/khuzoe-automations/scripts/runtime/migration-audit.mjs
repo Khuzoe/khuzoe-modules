@@ -4,6 +4,7 @@ import {scope,values} from "./provider.mjs";
 import {requireGM} from "./migration-world.mjs";
 import {describe,mechanical,displayValues,differences,advice,impact,MODIFIERS,TRAITS} from "./migration-values.mjs";
 import {environment,traceActor,cleanName} from "./migration-context.mjs";
+import {skillFlags,physicalValues} from "./prepared-stats.mjs";
 
 export const labels={change:"Valori diversi",check:"Da verificare",record:"Schede",state:"Stato e risorse"};
 const hash=value=>typeof value==="string"&&/^[a-f0-9]{64}$/.test(value);
@@ -61,9 +62,12 @@ export async function scanStats(signal){
 // hypotheses never run macros or change a document, even in the backup.
 function effectCandidates(actor,group,current){
  const options=[];
+ const traits=new Map(),checks={};
  const effects=[...values(actor.effects),...values(actor.items).flatMap(i=>values(i.effects).filter(e=>e.transfer))];
  for(const effect of effects)for(const c of values(effect.system?.changes??effect.changes)){
   if(options.length>=48)return options;
+  const check=/^flags\.midi-qol\.advantage\.ability\.check\.([a-z]{3})$/.exec(c.key);
+  if(group===MODIFIERS&&check&&/^(?:true|1)$/.test(String(c.value)))checks[check[1]]=1;
   const flag=/^flags\.(midi-qol|khuzoe-automations)\.(advantage|disadvantage|magicResistance|superSaver)\.(skill\.)?([a-z]{3})$/.exec(c.key);
   if(group===MODIFIERS&&flag&&/^(?:true|1)$/.test(String(c.value))){
    const [,ns,type,skill,key]=flag,i=ns==="midi-qol"?0:1;
@@ -76,20 +80,54 @@ function effectCandidates(actor,group,current){
   }
   const trait=/^system\.traits\.(dr|di|dv|ci|idr|idi|idv)\.value$/.exec(c.key);
   if(group===TRAITS&&trait&&typeof c.value==="string"&&/^[a-z-]{2,28}$/.test(c.value)){
+   if(c.type==="custom"){
+    if(!traits.has(trait[1]))traits.set(trait[1],new Set());
+    traits.get(trait[1]).add(c.value);
+   }
    options.push(current.map(([key,list,custom])=>key!==trait[1]?[key,list,custom]:
     [key,list.includes(c.value)?list.filter(x=>x!==c.value):[...list,c.value].sort(),custom]));
   }
  }
+ if(traits.size)options.push(current.map(([k,list,custom])=>
+  [k,[...new Set([...list,...(traits.get(k)??[])])].sort(),custom]));
+ if(Object.keys(checks).length){
+  const block=current[0].slice(),entry=block[0]??{},ability=entry.ability??{};
+  block[0]={...entry,ability:{...ability,check:{...ability.check,...checks}}};
+  options.push([block,...current.slice(1)]);
+ }
  return options;
+}
+// An old local reference still contains the digest of the actual effect IDs.
+// Check a bounded set of status changes against that digest, never the short
+// display codes. Missing or edited effects may still require an older copy.
+function stateCandidates(rows,transfer){
+ if(rows.length>24||JSON.stringify(rows).length>24576)return [];
+ const result=[[]],offset=transfer?2:1;
+ const toggle=(test,j)=>rows.map((r,i)=>{
+  if(!test(r,i))return r;
+  const copy=r.slice();copy[j]=!r[j];return copy;
+ });
+ rows.forEach((_,i)=>{
+  for(let j=offset;j<=3;j++)result.push(toggle((_,n)=>n===i,j));
+  if(!transfer)result.push(rows.filter((_,n)=>n!==i));
+ });
+ if(transfer)for(const id of new Set(rows.map(r=>r[0])))result.push(toggle(r=>r[0]===id,3));
+ result.push(toggle(()=>true,offset+1),rows.map(r=>r.map((v,j)=>j===offset+1?false:v)));
+ return result;
 }
 // For an old reference, a candidate is evidence only when the SHA-256
 // of the ENTIRE original group agrees. Never present a plausible delta as fact.
 async function legacyMatch(actor,group,expected,rawCache){
- if(!actor||!["Abilità",MODIFIERS,TRAITS].includes(group))return;
+ if(!actor||!["Abilità",MODIFIERS,TRAITS,"Velocità","Effetti attivi","Effetti trasferiti"].includes(group))return;
  let fields=rawCache.get(actor);
  if(!fields){fields=groups(actor);rawCache.set(actor,fields);}
  const current=fields[group],candidates=[];
  if(group==="Abilità"){
+  candidates.push(current.map(row=>{
+   const next=row.slice(),{advantage,disadvantage}=skillFlags(actor.flags,row[0],row[5]);
+   if(Number.isFinite(row[4]))next[4]+=5*(Number(advantage)-Number(disadvantage));
+   return next;
+  }));
   for(const delta of [-5,5]){
    const edit=r=>r.map((v,k)=>k===4&&Number.isFinite(v)?v+delta:v);
    candidates.push(current.map(edit));
@@ -97,12 +135,21 @@ async function legacyMatch(actor,group,expected,rawCache){
     if(Number.isFinite(r[4]))candidates.push(current.map((x,j)=>j===i?edit(r):x));
    });
   }
+ }else if(group==="Velocità"){
+  if(current[6]==="ft")for(const sign of [-10,10])candidates.push(current.map((v,i)=>i<5&&v>0?v+sign:v));
+ }else if(group==="Effetti attivi"||group==="Effetti trasferiti"){
+  candidates.push(...stateCandidates(current,group==="Effetti trasferiti"));
  }else{
   candidates.push(groups({})[group]);
+  if(group===TRAITS)candidates.push(current.map(([key,list,custom])=>
+   [key,list.includes("physical")?physicalValues(list).sort():list,custom]));
   candidates.push(...effectCandidates(actor,group,current));
   if(actor._source?.system)candidates.push(groups({system:actor._source.system,flags:actor._source.flags})[group]);
   if(group===MODIFIERS){
    const [midi,khuzoe,cpr]=current;
+   const armored=midi.slice(),penalty=midi[1]??{};
+   armored[1]={...penalty,skill:{...penalty.skill,ste:1}};
+   candidates.push([armored,khuzoe,cpr]);
    candidates.push([khuzoe,midi,cpr]);
    for(const drop of [0,1,2])candidates.push(current.map((row,i)=>i===drop?row.map(()=>null):row));
   }
@@ -178,6 +225,11 @@ export async function buildReport(before,now,{logs,signal}={}){
    if(prior){
     row.lines=differences(prior,row.current);
     row.impact=impact(group,prior,row.current,row.impact);
+    const stealth="Svantaggio (midi-qol) · abilità · Furtività";
+    if(group===MODIFIERS&&row.lines.length===1&&prior[stealth]==="attivo"&&row.current[stealth]==null&&
+       actor?.system?.skills?.ste?.roll?.mode===-1){
+     row.impact="Manca il flag Midi. D&D 5e registra già lo svantaggio in Furtività. Eventuali vantaggi possono compensarlo.";
+    }
     if(!row.lines.length)row.note="Impronta diversa, stessi valori esposti. Controlla impostazioni, formule ed effetti personalizzati.";
    }else{
     row.note="Valori precedenti non disponibili. Sono mostrati solo i dati attuali.";

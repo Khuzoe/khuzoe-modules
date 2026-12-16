@@ -2,7 +2,7 @@
   "id": "khuzoe-automations",
   "title": "Khuzoe Automations",
   "description": "Automazioni, combattimento ed effetti Khuzoe per D&D5e. Midi-QOL e DAE sono opzionali.",
-  "version": "0.52.1",
+  "version": "0.52.2",
   "library": false,
   "socket": true,
   "compatibility": {

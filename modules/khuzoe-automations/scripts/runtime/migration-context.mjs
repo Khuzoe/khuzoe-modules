@@ -45,6 +45,11 @@ function itemLabel(item,names){
  }
  if(item.flags?.[scope]?.manualOnly)fields.push("solo manuale");
  for(const k of ["equipped","attuned","attunement","prepared","quantity"])if(s[k]!=null)fields.push(k+"="+scalar(s[k]));
+ if(s.equipped&&s.properties?.has?.("stealthDisadvantage"))fields.push("svantaggio Furtività");
+ if(item.type==="equipment"&&s.equipped){
+  if(code(s.type?.value))fields.push("tipo="+s.type.value);
+  if(Number.isFinite(s.armor?.value))fields.push("CA="+s.armor.value);
+ }
  const flags=marks(item);
  if(flags)fields.push("tracce "+flags);
  return fields.join(" · ");
@@ -60,7 +65,8 @@ function effectLines(e,names,owner,applied){
  for(const c of changes){
   const key=effectPath(c.key);
   const type=code(c.type)??scalar(c.mode)??"?";
-  const v=key.startsWith("system.traits.")&&code(c.value)||scalar(c.value);
+  const signed=key==="system.attributes.movement.all"&&typeof c.value==="string"&&/^[+*/-]\d{1,3}(?:\.\d{1,3})?$/.test(c.value);
+  const v=signed?c.value:key.startsWith("system.traits.")&&code(c.value)||scalar(c.value);
   lines.push("    "+key+" · tipo "+type+" · valore "+asText(v)+(Number.isFinite(c.priority)?" · priorità "+c.priority:""));
  }
  return lines;
@@ -87,6 +93,16 @@ export function traceActor(actor,changed,names=false){
   lines.push("Dati attuali · livello "+asText(scalar(s.details?.level))+" · GS "+asText(scalar(s.details?.cr))+
    " · competenza "+asText(scalar(a.prof))+" · CA "+asText(scalar(a.ac?.value))+" · PF max "+asText(scalar(a.hp?.effectiveMax??a.hp?.max)));
   const statuses=values(actor.statuses).map(code).filter(Boolean);
+  if(changed.has("CA")){
+   const ac=a.ac??{},source=actor._source?.system?.attributes?.ac??{};
+   const describeAC=entry=>["calc","flat","base","dex","shield","bonus","cover","value"].map(k=>
+    k+"="+(k==="calc"?code(entry[k])??"—":asText(scalar(entry[k])))).join(" · ");
+   lines.push("CA di base · "+describeAC(source),"CA calcolata · "+describeAC(ac));
+  }
+  if(changed.has(TRAITS))for(const k of ["dr","di","dv"]){
+   const bypass=values(s.traits?.[k]?.bypasses).map(code).filter(Boolean);
+   if(bypass.length)lines.push("Eccezioni "+k+" · "+bypass.join(", "));
+  }
   lines.push("Condizioni · "+(statuses.join(", ")||"nessuna")+" · osservatore "+asText(scalar(f.observantFeat))+" · tuttofare "+asText(scalar(f.jackOfAllTrades)));
   if(changed.has("Abilità")||changed.has("Strumenti")||changed.has(MODIFIERS)){
    for(const [k,v]of Object.entries(s.skills??{})){
@@ -95,7 +111,8 @@ export function traceActor(actor,changed,names=false){
     lines.push("  "+k+" · "+(code(v.ability)??"?")+" "+asText(scalar(ability?.value))+
      " · grado base "+asText(scalar(source?.value))+" · grado "+asText(scalar(v.value))+" · mod "+asText(scalar(v.mod))+
      " · competenza "+asText(scalar(v.prof?.flat))+" · bonus "+asText(scalar(v.bonus))+
-     " · totale "+asText(scalar(v.total))+" · passiva "+asText(scalar(v.passive))+" · modalità "+asText(scalar(v.roll?.mode)));
+     " · totale "+asText(scalar(v.total))+" · passiva "+asText(scalar(v.passive))+" · modalità "+asText(scalar(v.roll?.mode))+
+     " · modalità caratteristica "+asText(scalar(ability?.check?.roll?.mode)));
    }
   }
   const prepared=groups(actor);
