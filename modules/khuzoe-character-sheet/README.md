@@ -8,6 +8,8 @@ Schede selezionabili per personaggi giocanti, PNG e mostri in **Foundry VTT 14.3
 2. Entra nel mondo come GM e abilita **Khuzoe Character Sheet** in **Gestisci moduli**. Khuzoe UI viene importato direttamente. Non occorre attivarlo separatamente.
 3. Apri un PG o un PNG nella scheda D&D 5e e scegli **⋮ → Apri scheda Khuzoe**. La nuova finestra usa lo stesso personaggio e lascia invariata la scelta della scheda. Le modifiche ai dati dell’attore sono reali anche in questa finestra.
 
+Con **Khuzoe Action Bar** puoi anche cliccare sull’icona dorata con lo scudo a sinistra della barra, sopra il volume. Apre la scheda del personaggio o mostro mostrato nella barra, anche se hai fissato un token con la puntina. Se la finestra è già aperta, la riporta in primo piano nella sezione che stavi consultando.
+
 Per aprirla ogni volta, anche dal ritratto di Action Bar, usa **⋮ → Configura scheda**. Scegli **Khuzoe Character Sheet** per un PG o **Khuzoe NPC Sheet** per un PNG nel campo per questa scheda e salva. Per tornare alla scheda precedente usa lo stesso menu. La scelta sul personaggio vale per tutti i giocatori che lo aprono. Il GM può scegliere un valore predefinito per ciascun tipo di attore. L’installazione lascia invariate le scelte esistenti.
 
 ## Durante la partita

@@ -6,6 +6,8 @@ Barra per PG e PNG in Foundry VTT 14.367 con D&D 5e 5.3.3. Conserva l'ID `khuzoe
 
 Seleziona un token di cui sei proprietario. La puntina lo mantiene nella barra anche quando cambi selezione. Il ritratto apre la scheda. Senza una selezione il giocatore ritrova il personaggio assegnato al proprio utente, anche fuori scena. Per le funzioni che operano su un token serve il token in scena. Il GM mantiene le impostazioni di inseguimento del turno.
 
+Con **Khuzoe Character Sheet** attivo, l’icona dorata con lo scudo sopra il volume apre la scheda Khuzoe del PG o PNG mostrato nella barra. Se è già aperta la riporta in primo piano, mantenendo la sezione corrente. Nell’overlay mobile l’icona è a sinistra del ritratto. Il clic sul ritratto della barra integrata continua ad aprire la scheda predefinita.
+
 In **Azioni** le tre icone a sinistra filtrano per azione, azione bonus e reazione. Un secondo clic sul filtro attivo mostra di nuovo tutto. Anche il grimorio, le azioni aggiuntive e i numeri seguono il filtro.
 
 Con l’ingranaggio puoi cercare per nome, categoria e attivazione, oppure vedere soltanto le scelte **In barra**. Le caselle numerate mostrano l’ordine delle scorciatoie. Trascinale o usa le frecce. Con **Svuota** prepari una barra manuale vuota e con **Automatico** ripristini i suggerimenti. Le puntine dell’inventario sono personali e precedono le scelte salvate sulla scheda. Le modifiche si applicano con **Salva configurazione**.

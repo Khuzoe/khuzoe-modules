@@ -17,7 +17,7 @@ import {
 } from "./action-service.js";
 import { MonsterHudConfig } from "./config-app.js";
 import {actionList, consumeOne, filteredActions, inspectItem, inventoryItems, runStandard, simpleStack, timings} from "./bar-model.js";
-import {actionPanel, barFooter, inventoryPanel, legendaryControls, standardPanel, timingRail, VIEWS} from "./bar-view.js";
+import {actionPanel, barFooter, inventoryPanel, legendaryControls, sheetButton, standardPanel, timingRail, VIEWS} from "./bar-view.js";
 import { normalizeConfig, referencesMatch } from "./model.js";
 import {
   getTurnUsage,
@@ -240,7 +240,7 @@ export class MonsterHudController {
     const scale = String(configuredSetting(SETTINGS.SCALE,1));
     if (style.getPropertyValue("--khmh-scale") !== scale) style.setProperty("--khmh-scale",scale);
     const content=`<div class="khmh-panel">${panel}</div>`;
-    const markup = (view === "macros" ? "" : view==="actions"
+    const markup = sheetButton(actor) + (view === "macros" ? "" : view==="actions"
       ? `<div class="khmh-stage">${timingRail(timing)}${content}</div>` : content) + footer + counters;
     // Keep fresh action references even when all rendered text and icons match.
     const sameView = root.dataset.view === view && root.dataset.menu === menu && !root.hidden;
@@ -405,6 +405,7 @@ export class MonsterHudController {
     return `
       <header class="khmh-header">
         <i class="khmh-drag-handle fa-solid fa-grip-lines" data-tooltip="KHMH.HUD.Drag"></i>
+        ${sheetButton(context.actor)}
         ${tokenPortrait(portrait, context.actor.img)}
         <div class="khmh-identity">
           <strong>${escapeHtml(context.tokenDocument.name || context.actor.name)}</strong>
@@ -583,6 +584,8 @@ export class MonsterHudController {
         return this.render();
       case "sheet":
         return actor.sheet.render({force:true});
+      case "khuzoeSheet":
+        return game.khuzoeCharacterSheet?.open(actor);
       case "openInventory":
         return game.khuzoeInventory?.open(tokenDocument);
       case "pick": {

@@ -110,6 +110,37 @@
 #hotbar:has(> #khuzoe-monster-hud:not([hidden])) button:focus-visible {outline: 2px solid var(--khmh-gold-bright); outline-offset: -2px}
 #hotbar > #khuzoe-monster-hud button:disabled {opacity: .5; cursor: default; pointer-events: auto}
 #hotbar > #khuzoe-monster-hud button i {margin: 0}
+/* Above Foundry's volume and menu controls, outside the ten numbered slots. */
+#hotbar:has(> #khuzoe-monster-hud:not([hidden]) > .khmh-open-sheet) > #hotbar-controls-left button {
+  width: 1.5rem;
+}
+#khuzoe-monster-hud button.khmh-open-sheet {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--khmh-gold-bright);
+  font-size: 14px;
+}
+#khuzoe-monster-hud button.khmh-open-sheet i {margin: 0}
+#khuzoe-monster-hud button.khmh-open-sheet:is(:hover, :focus-visible) {
+  border-color: var(--khmh-line, var(--khmh-border));
+  background: #edbf6f20;
+}
+#hotbar > #khuzoe-monster-hud > .khmh-open-sheet {
+  position: absolute;
+  right: calc(100% + 19px);
+  bottom: 63px;
+}
 #khuzoe-monster-hud .khmh-panel {
   display: flex;
   flex-direction: column;

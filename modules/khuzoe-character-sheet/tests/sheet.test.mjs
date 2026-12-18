@@ -72,11 +72,19 @@ test("character and NPC sheets keep their native classes, permissions and both i
   init();
   const [Doc, name, Sheet, options] = registrations.get("character");
   const [, , NPC, npcOptions] = registrations.get("npc");
+  const api = game.khuzoeCharacterSheet;
+  assert.equal(api.canOpen(null),false);
+  assert.equal(api.canOpen({type:"vehicle",isOwner:true}),false);
+  assert.equal(api.canOpen({type:"npc",limited:true,isOwner:true}),false);
+  assert.equal(await api.open({type:"character",testUserPermission:()=>false}),undefined);
   assert.ok(NPC.prototype instanceof Monster);
   assert.equal(npcOptions.makeDefault,false);
   const npcControls = [];
-  getControls({actor:{type:"npc",apps:{}},isVisible:true}, npcControls);
-  const npc = npcControls[0].onClick();
+  const monster = {type:"npc",isOwner:true,apps:{}};
+  getControls({actor:monster,isVisible:true}, npcControls);
+  const fromBar = api.open(monster);
+  const npc = await npcControls[0].onClick();
+  assert.equal(await fromBar,npc,"two clicks before the first render share one window");
   assert.ok(npc instanceof NPC);
   assert.deepEqual(Object.keys(npc._configureRenderParts({mode:Native.MODES.EDIT})),["warnings","tabs","khuzoe"]);
   assert.equal(Doc, Actor);
@@ -87,13 +95,13 @@ test("character and NPC sheets keep their native classes, permissions and both i
   assert.deepEqual(Object.keys(Sheet.PARTS), [...Object.keys(Native.PARTS),"khuzoe"]);
   assert.ok(read(Sheet.PARTS.khuzoe.template.split(ID + "/")[1]));
   for (const template of Sheet.PARTS.khuzoe.templates) assert.ok(read(template.split(ID + "/")[1]));
-  const controls = [], actor = {type:"character",apps:{}};
+  const controls = [], actor = {type:"character",apps:{},testUserPermission:(_,level)=>level==="OBSERVER"};
   getControls({actor:{type:"npc",limited:true}}, controls);
   getControls({actor:{type:"group"}}, controls);
   getControls({actor:{type:"character",limited:true}}, controls);
   assert.equal(controls.length, 0);
   getControls({actor,isVisible:true}, controls);
-  const instance = controls[0].onClick();
+  const instance = await controls[0].onClick();
   assert.ok(instance instanceof Sheet);
   assert.equal(instance.actor, actor);
   instance.isEditMode = true;
@@ -115,9 +123,23 @@ test("character and NPC sheets keep their native classes, permissions and both i
   assert.deepEqual(parts({renderContext:"createItem",mode:Native.MODES.PLAY}), ["warnings","tabs","khuzoe"]);
   actor.limited = true;
   assert.deepEqual(parts({}), ["header","biography"]);
+  assert.equal(await controls[0].onClick(),undefined);
   actor.limited = false;
   actor.apps.open = instance;
-  assert.equal(controls[0].onClick(), instance);
+  assert.equal(await controls[0].onClick(), instance);
+  let front = 0;
+  Object.assign(instance, {
+    rendered:true, minimized:true,
+    bringToFront() { front++; },
+    maximize() { this.minimized = false; },
+    render() { assert.fail("focusing an open sheet should not reset its active tab"); }
+  });
+  assert.equal(await api.open(actor),instance);
+  assert.equal(front,1);
+  assert.equal(instance.minimized,false);
+  const standard = {type:"character",apps:{},isOwner:true,_getSheetClass:()=>Sheet};
+  standard.sheet = new Sheet({document:standard});
+  assert.equal(await api.open(standard),standard.sheet);
   getControls(instance, controls);
   assert.equal(controls.length, 1);
 });

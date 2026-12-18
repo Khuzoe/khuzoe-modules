@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {actionList,consumeOne,inspectItem,inventoryItems,modifier,runStandard,simpleStack} from "../scripts/bar-model.js";
-import {actionPanel, barFooter, legendaryControls, standardPanel, inventoryPanel} from "../scripts/bar-view.js";
+import {actionPanel, barFooter, legendaryControls, sheetButton, standardPanel, inventoryPanel} from "../scripts/bar-view.js";
 
 function fixture() {
   const items = [];
@@ -40,6 +40,22 @@ test("inventory pins precede suggestions, preserve manual shortcuts and skip dep
   assert.deepEqual((await actionList(actor,saved)).quick.map(o=>o.item.id),["Tool","Item"]);
   delete game.khuzoeInventory;
   assert.deepEqual((await actionList(actor,saved)).quick.map(o=>o.item.id),["Item"]);
+});
+
+test("the optional Khuzoe sheet shortcut leaves the portrait and number keys alone",t=>{
+  const prior=foundry.utils, api=game.khuzoeCharacterSheet;
+  t.after(()=>{foundry.utils=prior;game.khuzoeCharacterSheet=api;});
+  foundry.utils={...prior,escapeHTML:s=>s};
+  const {actor}=fixture();
+  delete game.khuzoeCharacterSheet;
+  assert.equal(sheetButton(actor),"");
+  game.khuzoeCharacterSheet={canOpen:subject=>subject===actor};
+  assert.equal(sheetButton({type:"vehicle"}),"");
+  const button=sheetButton(actor);
+  assert.match(button,/data-action="khuzoeSheet"/);
+  assert.match(button,/aria-label="KCS.OpenSheet"/);
+  assert.match(button,/data-tooltip-text="KCS.OpenSheet"/);
+  assert.doesNotMatch(button,/data-shortcut|data-action="sheet"/);
 });
 
 test("tab and token names remain accessible without repeated hover labels",t=>{

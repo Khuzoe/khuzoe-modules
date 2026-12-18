@@ -19,6 +19,13 @@ export function timingRail(active){
   }).join("")}</nav>`;
 }
 
+export function sheetButton(actor) {
+  if (!game.khuzoeCharacterSheet?.canOpen(actor)) return "";
+  const label = esc(game.i18n.localize("KCS.OpenSheet"));
+  return `<button type="button" class="khmh-open-sheet" data-action="khuzoeSheet"
+    data-tooltip-text="${label}" aria-label="${label}">${fa("user-shield")}</button>`;
+}
+
 export function barFooter({token, portrait, view, hasMore, pinned, reveal, nameRevealed}) {
   const name = esc(token.name || token.actor.name);
   const nav = VIEWS.map((id,i)=>`<button type="button" data-action="view" data-view="${id}"

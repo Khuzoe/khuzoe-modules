@@ -460,20 +460,37 @@ Hooks.once("init", () => {
   Hooks.on("updateSetting", refreshGenie);
   Hooks.on("deleteSetting", refreshGenie);
 
-  // Open the same Actor from its current sheet without changing the saved
-  // sheet selection for the rest of the table.
+  // The sheet menu and Action Bar share the same window, including while
+  // Foundry is still rendering it and it hasn't entered actor.apps yet.
+  const opening = new WeakMap();
+  const canOpen = actor => sheets.has(actor?.type) && !actor.limited
+    && (actor.isOwner || actor.testUserPermission(game.user, "OBSERVER"));
+  async function open(actor) {
+    if (!canOpen(actor)) return;
+    if (opening.has(actor)) return opening.get(actor);
+    const Sheet = sheets.get(actor.type);
+    const existing = Object.values(actor.apps).find(app => app instanceof Sheet);
+    if (existing?.rendered) {
+      existing.bringToFront();
+      if (existing.minimized) await existing.maximize();
+      return existing;
+    }
+    // Reuse Foundry's default instance only when that is already Khuzoe.
+    const app = existing ?? (actor._getSheetClass?.() === Sheet ? actor.sheet : new Sheet({document:actor}));
+    const rendering = app.render({ force:true });
+    opening.set(actor, rendering);
+    try { return await rendering; }
+    finally { opening.delete(actor); }
+  }
+  game.khuzoeCharacterSheet = Object.freeze({ canOpen, open });
+
   Hooks.on("getHeaderControlsActorSheetV2", (sheet, controls) => {
     const actor = sheet.actor;
     const Sheet = sheets.get(actor?.type);
     if (!Sheet || sheet instanceof Sheet || actor.limited) return;
     controls.unshift({
       action: ID, label: "KCS.OpenSheet", icon: "fa-solid fa-user-shield",
-      onClick: () => {
-        if (actor.limited || !sheet.isVisible) return;
-        const existing = Object.values(actor.apps).find(app => app instanceof Sheet);
-        const app = existing ?? new Sheet({ document: actor });
-        return app.render({ force: true });
-      }
+      onClick: () => { if (sheet.isVisible) return open(actor); }
     });
   });
 });
