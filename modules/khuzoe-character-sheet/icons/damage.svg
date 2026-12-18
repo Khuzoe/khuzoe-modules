@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Khuzoe. Each symbol shares a transparent 64-unit canvas. -->
+  <defs>
+    <linearGradient id="ember" x2=".22" y2="1">
+      <stop stop-color="#ffce55"/><stop offset=".48" stop-color="#ff7226"/><stop offset="1" stop-color="#ce2038"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".33" y2="1">
+      <stop stop-color="#fff"/><stop offset=".41" stop-color="#92efff"/><stop offset="1" stop-color="#4093f6"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".25" y2="1">
+      <stop stop-color="#fffcd5"/><stop offset=".47" stop-color="#ffda71"/><stop offset="1" stop-color="#e78227"/>
+    </linearGradient>
+    <linearGradient id="mist" x2=".12" y2="1">
+      <stop stop-color="#f8e9ff"/><stop offset=".44" stop-color="#c891fc"/><stop offset="1" stop-color="#7853df"/>
+    </linearGradient>
+    <linearGradient id="acidic" x2=".24" y2="1">
+      <stop stop-color="#ffffbe"/><stop offset=".49" stop-color="#ddfa55"/><stop offset="1" stop-color="#79bc22"/>
+    </linearGradient>
+    <linearGradient id="jade" x2=".2" y2="1">
+      <stop stop-color="#d0ffc4"/><stop offset=".49" stop-color="#60f597"/><stop offset="1" stop-color="#0d9986"/>
+    </linearGradient>
+    <linearGradient id="silver" x2=".93" y2=".46">
+      <stop stop-color="#a3b2cc"/><stop offset=".5" stop-color="#f5f8ff"/><stop offset=".51" stop-color="#819fc6"/><stop offset="1" stop-color="#52627d"/>
+    </linearGradient>
+    <linearGradient id="rose" x2=".47" y2="1">
+      <stop stop-color="#ffe8ec"/><stop offset=".45" stop-color="#ff9ace"/><stop offset="1" stop-color="#df3aa8"/>
+    </linearGradient>
+    <linearGradient id="spirit" x2=".13" y2="1">
+      <stop stop-color="#c0fff7"/><stop offset=".56" stop-color="#69d0be"/><stop offset="1" stop-color="#37849f"/>
+    </linearGradient>
+    <path id="crystal" d="M32 2l4 7-2 2v5l8-5-1 6-7 5v9h-4v-9l-7-5-1-6 8 5v-5l-2-2Z"/>
+    <path id="sunray" d="M32 1l4 15h-8Z"/>
+  </defs>
+
+  <symbol id="fire" viewBox="0 0 64 64">
+    <path fill="url(#ember)" d="M30 3c14 8 17 20 14 28 5-2 7-9 7-9 13 24-2 38-20 38C15 60 2 46 12 25c1 6 3 8 6 10-3-15 17-17 12-32Z"/>
+    <path fill="#ffb629" d="M34 16c7 15-7 18 2 24 6 0 9-4 9-4 4 10-1 21-14 24C15 55 15 43 20 36l4 5c0-11 13-14 10-25Z"/>
+    <path fill="#fff3ac" d="M32 35c1 11 11 12 3 23l-4 2c-10-6-4-15 1-25Z"/>
+    <path fill="#ffbc5f" d="M19 11l1 7-5 5-1-6Zm29-5l4 6-2 5-4-6Z"/>
+  </symbol>
+
+  <symbol id="cold" viewBox="0 0 64 64">
+    <g fill="url(#ice)">
+      <use href="#crystal"/><use href="#crystal" transform="rotate(60 32 32)"/><use href="#crystal" transform="rotate(120 32 32)"/>
+      <use href="#crystal" transform="rotate(180 32 32)"/><use href="#crystal" transform="rotate(240 32 32)"/><use href="#crystal" transform="rotate(300 32 32)"/>
+    </g>
+    <path d="M32 19l11 6v14l-11 6-11-6V25Z" fill="#58b9f4" stroke="#dcfdff" stroke-width="2.5"/>
+    <path d="M32 22l6 10-6 10-6-10Z" fill="white"/><path d="M32 22v20l6-10Z" fill="#8feaff"/>
+  </symbol>
+
+  <symbol id="lightning" viewBox="0 0 64 64">
+    <path fill="#ee7e23" d="M28 6h22L36 24h18L15 62l10-25H10Z"/>
+    <path fill="url(#gold)" d="M26 4h22L31 23h21L15 59l13-25H9Z"/>
+    <path fill="#fffbd0" d="M26 4h13L19 30H9Zm5 19h21l-8 5H26Z"/>
+    <path fill="#ffb645" d="M15 59l20-28-7 3ZM8 12l6 1-1 6Zm39 32 9-6-5 12Z"/>
+  </symbol>
+
+  <symbol id="thunder" viewBox="0 0 64 64">
+    <path d="M14 11Q-5 32 14 53M50 11q19 21 0 42" stroke="#8495fb" fill="none" stroke-width="5" stroke-linecap="round"/>
+    <path d="M21 19q-12 13 0 26m22-26q12 13 0 26" stroke="#c7cbff" fill="none" stroke-width="5" stroke-linecap="round"/>
+    <path fill="#7e6dee" d="M32 4l9 28-9 28-9-28Z"/>
+    <path fill="#e2e8ff" d="M32 4v56l-9-28Z"/><path fill="#bba8ff" d="M32 4l9 28h-9Z"/>
+    <path fill="#fff" d="M32 20l5 12-5 12-5-12Z"/>
+  </symbol>
+
+  <symbol id="acid" viewBox="0 0 64 64">
+    <path fill="url(#acidic)" d="M29 3C25 14 10 24 10 36a19 18 0 1 0 38 0C48 25 36 16 29 3Z"/>
+    <path fill="#ffffcd" d="M29 13C27 20 14 26 15 36c1 6 6 5 7 0 0-8 7-16 7-23Z"/>
+    <path fill="#659423" d="M44 34q1 14-14 15 10-5 14-15Z"/>
+    <path fill="#d9f758" d="M6 48Q26 62 57 45l3 5-11 4v4a3 3 0 0 1-6 0v-2l-21 1v3h-5v-4L4 53Z"/>
+    <circle cx="50" cy="14" r="4" fill="none" stroke="#cbf353" stroke-width="3"/><circle cx="56" cy="27" r="3" fill="#ffff9c"/>
+  </symbol>
+
+  <symbol id="poison" viewBox="0 0 64 64">
+    <path fill="#bf8141" d="M22 4h20l-3 10H25Z"/>
+    <path d="M24 13v9C1 31 9 60 32 60s31-29 8-38v-9Z" fill="#113b3a" stroke="#a9e3ce" stroke-width="3"/>
+    <path fill="url(#jade)" d="M15 36c13-9 20 8 34-1 4 26-38 28-34 1Z"/>
+    <path stroke="#d4fff3" stroke-width="4" stroke-linecap="round" fill="none" d="M21 13h22M19 31l6-5"/>
+    <path d="M29 51v-4c-9-8 11-13 9-3l-3 3v4Z" fill="#164740"/>
+    <circle fill="#98ffbe" cx="30" cy="42.7" r="1.6"/><circle fill="#98ffbe" cx="35" cy="42.7" r="1.6"/>
+    <circle fill="#69ef93" cx="50" cy="18" r="3"/>
+  </symbol>
+
+  <symbol id="force" viewBox="0 0 64 64">
+    <path fill="#9c5ddb" d="M32 1l6 14 17-6-6 17 14 6-14 6 6 17-17-6-6 14-6-14-17 6 6-17-14-6 14-6L9 9l17 6Z"/>
+    <path fill="#301f50" stroke="#e9b9ff" stroke-width="2" d="M32 10l21 22-21 22-21-22Z"/>
+    <path fill="url(#mist)" d="M32 13l6 13 12 6-12 6-6 13-6-13-12-6 12-6Z"/>
+    <path fill="#fff" d="M32 21l5 11-5 11-5-11Z"/>
+  </symbol>
+
+  <symbol id="bludgeoning" viewBox="0 0 64 64">
+    <g transform="rotate(42 32 32)">
+      <path d="M27 21h10v39l-5 3-5-3Z" fill="#c37841"/><path fill="#7c4126" d="M32 28h5v31h-5Z"/>
+      <path stroke="#ffdc96" stroke-width="3" d="M25 35h14M25 57h14M27 44l10-4m-10 12 10-4"/>
+      <path fill="#ae6840" d="M5 10l8-4 6 4h26l6-4 8 4v17l-8 5-6-4H19l-6 4-8-5Z"/>
+      <path fill="#ffda99" d="M5 10l8-4 6 4h26l6-4 8 4-6 5H11Z"/>
+      <path d="M11 15h42v9H11Z" fill="#d69564"/><path fill="#ffe1a0" d="M11 14h5v14l-5 2Zm37 0h5v16l-5-2Z"/>
+      <path fill="#6a3d2c" d="M32 9l10 10-10 10-10-10Z"/><path fill="#ffd47f" d="M32 13l6 6-6 6-6-6Z"/>
+    </g>
+  </symbol>
+
+  <symbol id="piercing" viewBox="0 0 64 64">
+    <path stroke="#d6a165" stroke-width="7" d="M6 58l30-30"/>
+    <path fill="#83accc" d="M60 4 43 44 31 33 20 21Z"/>
+    <path fill="#f3fcff" d="M60 4 31 33 20 21Z"/>
+    <path fill="#557395" d="M60 4 37 39l-6-6Z"/>
+    <path fill="#bfeeff" d="M60 4 31 33l-6-6Z"/>
+    <path fill="url(#gold)" d="M27 27l11 11-10 2-4-4Z"/>
+    <path stroke="#fff1bc" stroke-width="3" d="M16 36l12 12M11 41l12 12"/>
+  </symbol>
+
+  <symbol id="slashing" viewBox="0 0 64 64">
+    <path fill="#ff807c" d="M5 41Q9 11 51 3 23 14 5 41Zm18 20q11-24 39-35Q46 48 23 61Z"/>
+    <path fill="url(#silver)" d="M9 55Q17 18 61 8 46 36 9 55Z"/>
+    <path fill="#fcdeb8" d="M9 55Q17 18 61 8 31 22 9 55Z"/>
+    <path fill="#df4959" d="M9 55Q27 33 61 8 46 36 9 55Z"/>
+    <path fill="#ffb29c" d="M9 55Q25 37 61 8 40 33 9 55Z"/>
+  </symbol>
+
+  <symbol id="psychic" viewBox="0 0 64 64">
+    <path fill="#cf468f" d="M4 23q28-37 56 0L45 14Q32 5 19 14ZM6 43q26 35 52 0L44 51q-12 6-24 0Z"/>
+    <path fill="url(#rose)" d="M2 32Q32-4 62 32 32 68 2 32Z"/>
+    <path fill="#541858" d="M9 32Q32 7 55 32 32 57 9 32Z"/>
+    <circle cx="32" cy="32" r="12" fill="url(#rose)"/>
+    <path d="M32 21l5 11-5 11-5-11Z" fill="#491244"/>
+    <circle cx="37" cy="27" r="4" fill="#ffeeff"/>
+  </symbol>
+
+  <symbol id="necrotic" viewBox="0 0 64 64">
+    <path fill="#327c78" d="M9 47Q-2 13 25 4L17 16 38 2l-3 11 19-4-5 10q16 4 6 32Z"/>
+    <path fill="url(#spirit)" d="M11 31C10 8 54 7 53 31l-2 7v7l-9 4-2 10H24l-2-10-9-4v-7Z"/>
+    <path fill="#163249" d="M17 29l13 6c-2 12-16 7-13-6Zm30 0-13 6c2 12 16 7 13-6ZM32 40l4 8h-8Zm-5 12h3v7h-3Zm7 0h3v7h-3Z"/>
+    <path fill="#e4fff7" d="M17 25q3-8 14-7l-7 4Zm6 8 4 3-6-1Zm18 0-4 3 6-1Z"/>
+  </symbol>
+
+  <symbol id="radiant" viewBox="0 0 64 64">
+    <g fill="url(#gold)">
+      <use href="#sunray"/><use href="#sunray" transform="rotate(45 32 32)"/><use href="#sunray" transform="rotate(90 32 32)"/><use href="#sunray" transform="rotate(135 32 32)"/>
+      <use href="#sunray" transform="rotate(180 32 32)"/><use href="#sunray" transform="rotate(225 32 32)"/><use href="#sunray" transform="rotate(270 32 32)"/><use href="#sunray" transform="rotate(315 32 32)"/>
+      <circle cx="32" cy="32" r="15"/>
+    </g>
+    <circle cx="32" cy="32" r="10" fill="#fff5c3"/>
+    <path fill="white" d="M32 11l4 17 17 4-17 4-4 17-4-17-17-4 17-4Z"/>
+  </symbol>
+
+  <symbol id="genie" viewBox="0 0 64 64">
+    <path fill="url(#mist)" d="M18 36C-5 19 38 20 28 8 40 9 38 17 34 21 48 19 43 10 48 6 61 31 18 20 18 36Z"/>
+    <path fill="#f5deff" d="M17 32q-6-8 13-10-13 4-13 10Z"/>
+    <path fill="#ffe89a" d="M15 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2Zm39 20 2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/>
+    <path stroke="#ffc863" stroke-width="4" fill="none" d="M45 42c8-13 19-3 10 6q-5 5-13 2"/>
+    <path fill="url(#gold)" d="M2 31q9 0 19 9 16-2 29-1-3 14-18 15Q19 54 14 42Zm23 23h14l6 6H19Z"/>
+    <path fill="#9b51dc" d="M18 42l29-1-4 6-19 1Z"/>
+    <path fill="url(#gold)" d="M21 37q12-12 23 0Z"/>
+    <path fill="#fff4c4" d="M32 25l4 5-4 4-4-4Zm0 14 5 5-5 6-5-6Z"/>
+  </symbol>
+</svg>

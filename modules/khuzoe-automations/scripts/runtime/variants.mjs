@@ -67,6 +67,13 @@ export function aidVariant(item,a){
  }
  return a.type+(effects.length?"-marker":"");
 }
+// Automatic prompts use the same incapacitation checks as defensive feats.
+// Manual uses remain under the control of the table.
+const incapacitating=new Set(["dead","incapacitated","paralyzed","petrified","stunned","unconscious"]);
+export function reactionReady(actor){
+ return !!actor&&Number(actor.system?.attributes?.hp?.value??1)>0&&
+   !entries(actor.statuses).some(status=>incapacitating.has(status));
+}
 export function reactionKind(item,a){
  const act=a?.activation?.type??item?.system?.activation?.type??"";
  const id=item?.type==="spell"?item.system?.identifier:"";
@@ -81,7 +88,7 @@ export const reactionCandidate=(item,a,id)=>{
    custom(item)||custom(a)||a.flags?.cat?.hidden||a.flags?.[ns]?.payment||a.flags?.[ns]?.saveOnly||
    a.type!=="utility"||a.roll?.formula||a.damage?.includeBase||entries(a.damage?.parts).length||
    a.healing?.formula||a.healing?.custom?.enabled||a.healing?.number||customCost(a)||
-   !a.consumption?.spellSlot||item.system.uses?.max||item.system.uses?.spent)return false;
+   a.canUse===false||a.requiresSpellSlot===false||!a.consumption?.spellSlot||item.system.uses?.max||item.system.uses?.spent)return false;
  return reactionKind(item,a)===(id==="counterspell"?"counter":"absorb");
 };
 export const mergePreference=i=>i?.flags?.[ns]?.wildShape?.mergeWear??i?.flags?.["chris-premades"]?.wildShape?.mergeWear;

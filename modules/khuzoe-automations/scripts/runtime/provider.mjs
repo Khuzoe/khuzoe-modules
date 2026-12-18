@@ -20,5 +20,15 @@ export const primary=()=>game.user?.isGM&&(!game.users?.activeGM||game.user.id==
 export const escape=s=>foundry.utils.escapeHTML(String(s??""));
 export const copy=x=>foundry.utils.deepClone(x);
 export const gm=()=>game.users?.activeGM??values(game.users).find(u=>u.active&&u.isGM);
-export const owner=(a,fallback=true)=>values(game.users).find(u=>u.active&&!u.isGM&&a?.testUserPermission?.(u,"OWNER"))?.id??(fallback?gm()?.id:undefined);
+export function owner(a,fallback=true){
+ // Sharing a sheet with another player should not move the character's
+ // reactions and saving throws to whoever happens to be first in the list.
+ let other;
+ for(const u of values(game.users)){
+   if(!u.active||u.isGM||!a?.testUserPermission?.(u,"OWNER"))continue;
+   if(u.character&&(u.character===a||a.id&&u.character.id===a.id||a.uuid&&u.character.uuid===a.uuid))return u.id;
+   other??=u.id;
+ }
+ return other??(fallback?gm()?.id:undefined);
+}
 export const actorToken=a=>doc(a?.token??a?.getActiveTokens?.(false,true)?.[0]);

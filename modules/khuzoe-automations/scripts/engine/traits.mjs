@@ -28,9 +28,12 @@ export function featureSet(actor){
  }
  return active;
 }
-export function abjurationCheck(actor,ability){
+export function abjurationCheck(actor,ability,target){
  const bonus=Number(actor.system?.attributes?.prof);
- return {ability,...(featureSet(actor).has("improved-abjuration")&&bonus>0?{parts:[String(bonus)]}:{})};
+ // D&D5e merges the first roll's parts with the actor's ability modifier.
+ const config={ability,target};
+ if(featureSet(actor).has("improved-abjuration")&&bonus>0)config.rolls=[{parts:[String(bonus)]}];
+ return config;
 }
 const spellLevel=(item,w)=>Number(w?.castData?.castLevel??item.flags?.dnd5e?.spellLevel??item.system.level??0);
 const onSpell=(item)=>item?.type==="spell"&&(engineEdition(item)==="2014"||appliedRules(item)==="2014")&&!item.flags?.[scope]?.manualOnly;

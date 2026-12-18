@@ -1,0 +1,8 @@
+{
+  "name": "khuzoe-character-sheet",
+  "version": "0.6.6",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}

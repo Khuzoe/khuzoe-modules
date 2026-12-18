@@ -199,6 +199,18 @@ export async function prepare({ root = projectRoot, previous = null, output = pa
       await writeFile(path.join(releaseDir, 'module.json'), files.get('module.json'));
       releases.push({ id, version: manifest.version, tag, sha256: entry.sha256, directory: `packages/${id}` });
     }
+    // Some modules import a sibling library without requiring it to be enabled in Foundry.
+    const libraries = config.updaterRequires?.[id] ?? [];
+    if (!Array.isArray(libraries) || libraries.some(lib => lib === id || !config.modules.includes(lib)))
+      throw new Error(`${id}: dipendenza Updater non valida`);
+    if (libraries.length) {
+      const relationships = structuredClone(manifest.relationships ?? {});
+      const required = relationships.requires ??= [];
+      for (const lib of libraries) {
+        if (!required.some(r => r.id === lib)) required.push({ id: lib, type: 'module' });
+      }
+      entry = { ...entry, relationships };
+    }
     catalog.modules.push(entry);
     const dir = path.join(site, 'modules', id);
     await mkdir(dir, { recursive: true });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import {khuzoeLog} from "../scripts/diagnostics.mjs";
 import {readFile} from "node:fs/promises";
 import * as ginevra from "../scripts/ginevra.mjs";
+import {khuzoeLog} from "../scripts/diagnostics.mjs";
 
 const MODULE = "khuzoe-automations";
 const source = JSON.parse(await readFile(new URL("../packData/khuzoe-class-features-2014/Abbraccio_di_Ginevra_KhzGinevraEmbr01.json", import.meta.url), "utf8"));
@@ -14,9 +14,8 @@ assert.equal(source.system.activities.KhzGinDeath00001.activation.type, "action"
 assert.ok(source.effects[0].system.changes.some(change => change.key === "system.traits.dr.value" && change.value === "radiant"));
 
 const notifications = [], synthetic = [], bonuses = [], macros = [], damageOnly = [];
-khuzoeLog.warn = message => notifications.push(message);
 globalThis.game = {user: {id: "gm", isGM: true}, users: [{id: "gm", isGM: true, active: true}]};
-globalThis.ui = {notifications: {warn: message => notifications.push(message)}};
+khuzoeLog.warn = message => notifications.push(message);
 globalThis.cat = {utils: {
   queryUtils: {isTheGM: () => true, firstOwner: () => game.user.id},
   actorUtils: {getFirstToken: actor => actor.token},
@@ -138,5 +137,5 @@ assert.equal(damageOnly.at(-1).amount, 12, "TS riuscito dimezza per difetto");
 assert.equal(enemy.system.attributes.hp.value, 8, "Il danno viene applicato al bersaglio");
 assert.equal(garun.effects[0].flags[MODULE].charges, 0);
 assert.ok(damageOnly.at(-1).workflow.workflowOptions.khuzoeGinevraSpending);
-assert.ok(notifications.length >= 1);
+assert.ok(notifications.some(text => text.includes("cariche ripristinate")));
 console.log("Abbraccio di Ginevra: resistenze, danni, cariche e spesa verificati.");

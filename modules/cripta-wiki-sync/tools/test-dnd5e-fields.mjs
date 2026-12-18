@@ -202,6 +202,17 @@ function liveSenses(ranges = { darkvision: 60, blindsight: 0, tremorsense: null,
     }
     return senses;
 }
+test("wiki sense summary ignores live aliases, units and special text, and keeps positive ranges", () => {
+    const main = fs.readFileSync(new URL("../scripts/main.js", import.meta.url), "utf8");
+    const fn = main.match(/^function getActorSensesData\([^\n]*\) \{[\s\S]*?^\}/m)[0];
+    const ctx = vm.createContext({ ...fields });
+    vm.runInContext(fn, ctx);
+    const summarize = senses => copy(ctx.getActorSensesData(actor([], senses)));
+    assert.deepEqual(summarize(liveSenses({ darkvision: 0, blindsight: 15, echo: { value: 30 } })), { blindsight: 15, echo: 30 });
+    assert.deepEqual(summarize({ darkvision: 60, truesight: 0 }), { darkvision: 60 });
+    assert.deepEqual(summarize({ ranges: new Map([["tremorsense", 20]]), special: "123" }), { tremorsense: 20 });
+    assert.deepEqual(summarize(undefined), {});
+});
 test("senses normalization ignores enumerable aliases and retains zero, null, custom senses and metadata", () => {
     const senses = liveSenses(), before = copy(senses.ranges);
     senses.ranges.customSense = 30;

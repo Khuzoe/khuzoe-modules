@@ -2,7 +2,8 @@ import {digest} from "./migration.mjs";
 import {previous,saveSnapshot,snapshot,compare,groups,temporary} from "./migration-stats.mjs";
 import {scope,values} from "./provider.mjs";
 import {requireGM} from "./migration-world.mjs";
-import {describe,mechanical,displayValues,differences,advice,impact,MODIFIERS,TRAITS} from "./migration-values.mjs";
+import {describe,mechanical,displayValues,differenceEntries,advice,impact,MODIFIERS,TRAITS} from "./migration-values.mjs";
+import {classifyRow,views} from "./migration-impact.mjs";
 import {environment,traceActor,cleanName} from "./migration-context.mjs";
 import {skillFlags,physicalValues} from "./prepared-stats.mjs";
 
@@ -204,6 +205,7 @@ export async function buildReport(before,now,{logs,signal}={}){
   }
   const group=d.group,x=previousRows.get(d.id),y=latest.get(d.id);
   const old=x?.fields?.[group],current=y?.fields?.[group];
+  let entries=[];
   const row={...d,lines:[],impact:advice[group]??(temporary.has(group)?
    "Controlla consumi, riposi e durata degli effetti al momento delle due letture.":"Controlla la scheda.")};
   if(!x?.fields||!y?.fields)row.record=true;
@@ -223,23 +225,21 @@ export async function buildReport(before,now,{logs,signal}={}){
     if(prior){row.origin="impronta precedente verificata";verified++;}
    }
    if(prior){
-    row.lines=differences(prior,row.current);
+    entries=differenceEntries(prior,row.current);
     row.impact=impact(group,prior,row.current,row.impact);
-    const stealth="Svantaggio (midi-qol) · abilità · Furtività";
-    if(group===MODIFIERS&&row.lines.length===1&&prior[stealth]==="attivo"&&row.current[stealth]==null&&
-       actor?.system?.skills?.ste?.roll?.mode===-1){
-     row.impact="Manca il flag Midi. D&D 5e registra già lo svantaggio in Furtività. Eventuali vantaggi possono compensarlo.";
-    }
-    if(!row.lines.length)row.note="Impronta diversa, stessi valori esposti. Controlla impostazioni, formule ed effetti personalizzati.";
+    if(!entries.length)row.note="Impronta diversa, stessi valori esposti. Controlla impostazioni, formule ed effetti personalizzati.";
    }else{
     row.note="Valori precedenti non disponibili. Sono mostrati solo i dati attuali.";
     row.missing=true;missing++;
    }
   }else{
    row.origin="valori salvati";
-   row.lines=differences({[group]:old},{[group]:current});
+   entries=differenceEntries({[group]:old},{[group]:current});
    row.impact=impact(group,{[group]:old},{[group]:current},row.impact);
   }
+  row.lines=entries.map(e=>e.text);
+  row.parts=classifyRow(row,entries,actor);
+  if(row.parts.length===1)row.impact=row.parts[0].impact;
   row.state=stateOf(row);
   totals.set(group,(totals.get(group)??0)+1);
   actors.get(d.id).rows.push(row);
@@ -283,7 +283,7 @@ export async function exportText(report,names=false,signal){
   for(const r of card.rows){
    out.push("","["+labels[r.state]+"] "+r.group+(r.origin?" · "+r.origin:""));
    if(r.note)out.push(r.note);
-   out.push(...r.lines.map(x=>"  "+x),"Controllo · "+r.impact);
+   for(const part of r.parts)out.push("Vista · "+views[part.kind],...part.lines.map(x=>"  "+x),"Controllo · "+part.impact);
    if(r.current){
     const lines=displayValues(r.current);
     out.push("Valori attuali",...(lines.length?lines.map(x=>"  "+x):["  Nessuna voce standard."]));

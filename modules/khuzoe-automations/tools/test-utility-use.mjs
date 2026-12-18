@@ -199,12 +199,31 @@ const npcItem = {actor: npc, id: "ability", isOwner: true, flags: {[wiki]: {lege
     return {system: {activities: new Map([["base", {async use() {rolls++;}}]])}};
   }};
 npc.items.set(npcItem.id, npcItem);
+const shortcuts = game.modules.get(scope).api.legendaryUses;
+const source = npcItem.system.activities.contents[0];
+assert.deepEqual(shortcuts.get(npcItem), {activity: source, cost: 2});
+assert.ok(shortcuts.canConfigure(npcItem));
+assert.equal(typeof shortcuts.configure, "function");
+assert.equal(shortcuts.get({...npcItem, isOwner: false}), null);
+assert.equal(shortcuts.get({...npcItem, pack: "monsters"}), null);
+assert.equal(shortcuts.get({...npcItem, flags: {}}), null);
+const flaggedItem = (activityId, cost) => ({...npcItem, flags: {[wiki]: {legendaryUse: {activityId, cost}}}});
+assert.equal(shortcuts.get(flaggedItem("missing", 2)), null);
+assert.equal(shortcuts.get(flaggedItem("base", 0)), null);
+assert.equal(shortcuts.get(flaggedItem("base", 1.5)), null);
+for (const patch of [{isRider:true}, {canUse:false}, {type:"cast"}, {type:"forward"},
+    {activation:{type:"legendary"}}, {activation:{type:"mythic"}}]) {
+  const activities = new Map([["base", {...source, ...patch}]]);
+  assert.equal(shortcuts.get({...npcItem, system:{activities}}), null);
+}
 const menu = [];
 Hooks.callAll("dnd5e.getItemContextOptions", npcItem, menu);
 assert.equal(menu.length, 2);
 assert.match(menu[0].name, /2 azioni leggendarie/);
-await Promise.all([menu[0].callback(), menu[0].callback()]);
+await Promise.all([menu[0].callback(), menu[0].callback(), shortcuts.use(npcItem)]);
 assert.equal(rolls, 1);
+await shortcuts.use(npcItem);
+assert.equal(rolls, 2);
 assert.equal(original.activation.type, "action");
 assert.equal(original.consumption.targets.length, 2);
 console.log("Misty Step, catalog focus, chat bonuses and legendary actions without Wiki Sync OK");

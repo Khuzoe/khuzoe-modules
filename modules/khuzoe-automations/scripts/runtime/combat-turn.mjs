@@ -1,8 +1,8 @@
-import {reactionKind,offering,offerOnce} from "./variants.mjs";
+import {reactionKind,reactionReady,offering,offerOnce} from "./variants.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
 import {decide} from "./decision.mjs";
 import {enabledFlag,appliesProtection,attackAbility,checkMinimum,rollBonus,darknessModifiers} from "./combat-flags.mjs";
-import {values,doc,scope,toolkit} from "./provider.mjs";
+import {values,doc,scope,toolkit,escape} from "./provider.mjs";
 import {mark,used,askReaction} from "./combat-bridge.mjs";
 const usable=x=>!x.flags?.[scope]?.saveOnly&&!x.flags?.[scope]?.payment;
 // A merged import may retain the stock +5 Cast next to the Khuzoe cast.
@@ -26,14 +26,14 @@ function shieldCasts(source){
 }
 export function candidates(a){
  const out=[];
- if(!a?.isOwner||used(a,"reaction")||offering(a))return out;
+ if(!a?.isOwner||used(a,"reaction")||offering(a)||!reactionReady(a))return out;
  for(const i of a.items?.values?.()??values(a.items)){
    const source=i.system?.activities;
    if(!source||source.size===0||i.flags?.[scope]?.manualOnly)continue;
    const shield=i.type==="spell"&&i.system.identifier==="shield";
    const activities=shield?shieldCasts(source):source.values?.()??values(source);
    for(const activity of activities){
-     if((!shield&&!usable(activity))||activity.flags?.cat?.hidden||activity.midiProperties?.automationOnly)continue;
+     if((!shield&&!usable(activity))||activity.flags?.cat?.hidden||activity.midiProperties?.automationOnly||activity.canUse===false)continue;
      if(reactionKind(i,activity)!=="hit")continue;
      if(shield&&activities.length>1&&!activity.activation?.type?.startsWith("reaction"))continue;
      if(["attack","save","damage","heal"].includes(activity.type)||activity.damage?.parts?.length)continue;
@@ -45,30 +45,62 @@ export function candidates(a){
  }
  return out;
 }
-function choose(a,total,options){
- return decide({heading:a.name+" · Colpito con "+total,entries:options});
+const shieldMarker=e=>e?.flags?.cat?.identifier==="khuzoe-shield-active"&&!e.disabled&&!e.isSuppressed&&!e.duration?.expired;
+const protectedFromMissiles=a=>values(a.effects).some(e=>e.active!==false&&shieldMarker(e));
+function missileShield({activity}){
+ // Only offer a Shield that can actually block the darts, never an unrelated
+ // on-hit reaction or a plain AC-only variant.
+ return activity.item?.type==="spell"&&activity.item.system.identifier==="shield"&&
+   values(activity.applicableEffects).some(shieldMarker);
 }
-export async function react(a,{total,tokenId}){
- const options=candidates(a);
- if(!options.length||!Number.isFinite(total))return false;
+export async function react(a,{total,tokenId,trigger}){
+ const missile=trigger==="magic-missile";
+ if(missile&&protectedFromMissiles(a))return true;
+ const options=missile?candidates(a).filter(missileShield):candidates(a);
+ if(!options.length||(!missile&&!Number.isFinite(total)))return false;
  return offerOnce([a],async()=>{
-   const request={actor:a,total,options:[...options],selected:null};
+   const request={actor:a,total,trigger,options:[...options],selected:null};
    Hooks.callAll(scope+".reactionOptions",request);
-   const choice=options.includes(request.selected)?request.selected:await choose(a,total,options);
-   if(!choice||used(a,"reaction"))return false;
+   const heading=a.name+(missile?" · Bersaglio di Magic Missile":" · Colpito con "+total);
+   const choice=options.includes(request.selected)?request.selected:await decide({heading,entries:options});
+   if(missile&&protectedFromMissiles(a))return true;
+   if(!choice||!a.isOwner||!reactionReady(a)||used(a,"reaction"))return false;
    const {activity,slot}=choice,token=canvas.tokens.get(tokenId);
    const item=a.items.get(activity.item?.id);
-   if(!token||token.actor?.uuid!==a.uuid||!item||!values(item.system?.activities).includes(activity)||
+   if(!token||token.actor?.uuid!==a.uuid||!item||activity.canUse===false||!values(item.system?.activities).includes(activity)||
       item.flags?.[scope]?.manualOnly||reactionKind(item,activity)!=="hit"||slot&&!(a.system.spells[slot]?.value>0))return false;
    const result=await activity.use({...(slot?{spell:{slot}}:{}),midiOptions:{targetsToUse:new Set([token]),
       workflowOptions:{isReaction:true,autoRollDamage:"always",autoRollAttack:true}}},{configure:false},{});
-   return !!result&&!result.khuzoeFlow?.aborted;
+   return !!result&&!result.khuzoeFlow?.aborted&&(!missile||protectedFromMissiles(a));
  });
 }
+export async function missileResponse(token){
+ const a=token.actor;
+ if(protectedFromMissiles(a))return true;
+ if(used(a,"reaction"))return false;
+ // Do not wait on a remote client for a spell absent from a sheet we own.
+ if(a.isOwner&&!values(a.items).some(i=>i.type==="spell"&&i.system?.identifier==="shield"))return false;
+ try{
+   const reply=await askReaction(a,{trigger:"magic-missile",tokenId:token.id},react);
+   if(typeof reply!=="boolean")throw Error("Risposta alla reazione assente");
+   return reply;
+ }catch(error){
+   // The owner could have spent a slot before losing the connection.
+   console.warn("Khuzoe | Magic Missile",error);
+   const warning="Shield non confermato per "+token.name+". Verifica i dardi su questo bersaglio a mano.";
+   khuzoeLog.warn(warning);
+   globalThis.ui?.notifications?.warn?.(escape(warning));
+   return null;
+ }
+}
 export async function hitResponses(w){
- if(w.workflowOptions.isReaction||w.workflowOptions.khuzoeInternalActivity||w.isFumble)return;
+ if(w.workflowOptions.isReaction||w.isFumble)return;
+ if(w.workflowOptions.khuzoeInternalActivity&&!w.workflowOptions.khuzoeProjectile)return;
+ const seen=new Set();
  for(const t of [...w.hitTargets]){
-   if(w.aborted||used(t.actor,"reaction"))continue;
+   const key=t.actor?.uuid??t.actor;
+   if(w.aborted||!t.actor||seen.has(key)||used(t.actor,"reaction"))continue;
+   seen.add(key);
    try{
      const response=await askReaction(t.actor,{total:w.attackTotal,tokenId:t.id},react);
      if(typeof response!=="boolean")throw Error("Risposta alla reazione assente");

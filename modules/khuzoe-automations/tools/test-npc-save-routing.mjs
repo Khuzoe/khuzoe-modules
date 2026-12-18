@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import {khuzoeLog} from "../scripts/diagnostics.mjs";
 import {readFile} from "node:fs/promises";
 import {rollTargetSavingThrow} from "../scripts/target-saves.mjs";
+import {khuzoeLog} from "../scripts/diagnostics.mjs";
 import {NPC_IDS, registerHomebrewNpcs} from "../scripts/homebrew-npcs.mjs";
 
 // Run the installed Midi handler, including its real argument-to-native-roll
@@ -23,10 +23,9 @@ const offline = {id: "offline-owner", active: false};
 const users = new Map([gm, initiator, otherOwner, owner, offline].map(user => [user.id, user]));
 users.activeGM = gm;
 const warnings = [], calls = [], rolls = [], effects = [];
-khuzoeLog.warn = text => warnings.push(text);
 let result = [{total: 12}];
 globalThis.game = {user: gm, users, combat: {id: "combat", started: true, round: 1, turn: 0}};
-globalThis.ui = {notifications: {warn: text => warnings.push(text)}};
+khuzoeLog.warn = text => warnings.push(text);
 globalThis.foundry = {utils: {logCompatibilityWarning: assert.fail}};
 function update(data) {
   for (const [path, value] of Object.entries(data)) {

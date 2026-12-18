@@ -1,4 +1,4 @@
-import {escape as escapeHtml} from "./runtime/provider.mjs";
+import {escape as escapeHtml, scope} from "./runtime/provider.mjs";
 
 // This field is part of the NPC export format. Keep the same data path for
 // existing sheets, including worlds where the sync module isn't running.
@@ -10,20 +10,29 @@ function ownedNpcItem(item) {
     return item?.actor?.type === "npc" && item.isOwner && !item.actor.pack && !item.pack;
 }
 
-function sourceActivities(item) {
-    return (item.system.activities?.contents ?? []).filter(activity => {
-        // Cast and Forward delegate use to a different activity with its own activation.
-        return !activity.isRider && !["cast", "forward"].includes(activity.type)
-            && !["legendary", "mythic"].includes(activity.activation.type)
-            && !CONFIG.DND5E.activityActivationTypes[activity.activation.type]?.passive;
-    });
+function isSourceActivity(activity) {
+    // Cast and Forward delegate use to a different activity with its own activation.
+    const type = activity.activation.type;
+    return !activity.isRider && !["cast", "forward"].includes(activity.type)
+        && !["legendary", "mythic"].includes(type)
+        && !CONFIG.DND5E.activityActivationTypes[type]?.passive;
 }
 
-function configuredUse(item) {
+function sourceActivities(item) {
+    return (item.system.activities?.contents ?? []).filter(isSourceActivity);
+}
+
+function availableUse(item) {
     const flag = legendaryUse(item);
-    if (!Number.isSafeInteger(flag?.cost) || flag.cost < 1) return null;
-    const activity = sourceActivities(item).find(activity => activity.id === flag.activityId);
-    return activity ? { activity, cost: flag.cost } : null;
+    if (!Number.isSafeInteger(flag?.cost) || flag.cost < 1 || !ownedNpcItem(item)) return null;
+    const activities = item.system.activities;
+    const activity = activities?.get ? activities.get(flag.activityId)
+        : activities?.contents?.find(a => a.id === flag.activityId);
+    return activity?.canUse && isSourceActivity(activity) ? { activity, cost: flag.cost } : null;
+}
+
+function canConfigure(item) {
+    return ownedNpcItem(item) && Boolean(legendaryUse(item) || item.system.activities?.contents?.some(isSourceActivity));
 }
 
 function costLabel(cost) {
@@ -32,7 +41,7 @@ function costLabel(cost) {
 
 export async function useLegendaryActivity(item, { event, sheet } = {}) {
     if (!ownedNpcItem(item)) return;
-    const use = configuredUse(item);
+    const use = availableUse(item);
     if (!use) {
         ui.notifications.warn("Scegli di nuovo l’attività da usare come azione leggendaria.");
         return;
@@ -63,6 +72,7 @@ export async function useLegendaryActivity(item, { event, sheet } = {}) {
 }
 
 async function configureLegendaryUse(item) {
+    if (!ownedNpcItem(item)) return;
     const choices = sourceActivities(item);
     const previous = legendaryUse(item);
     const buttons = [];
@@ -105,9 +115,9 @@ async function configureLegendaryUse(item) {
 }
 
 function addMenuOptions(item, options) {
-    if (!ownedNpcItem(item) || (!legendaryUse(item) && !sourceActivities(item).length)) return;
-    const use = configuredUse(item);
-    if (use?.activity.canUse) options.push({
+    if (!canConfigure(item)) return;
+    const use = availableUse(item);
+    if (use) options.push({
         name: `Usa come azione leggendaria (${costLabel(use.cost)})`,
         icon: '<i class="fa-solid fa-dice-d20 fa-fw"></i>',
         callback: () => useLegendaryActivity(item, { sheet: item.actor.sheet })
@@ -153,9 +163,8 @@ function renderLegendaryUses(sheet, element) {
     previousRows.forEach(row => row.remove());
     const rows = new Map();
     for (const item of sheet.actor.items) {
-        if (!ownedNpcItem(item) || !legendaryUse(item)) continue;
-        const use = configuredUse(item);
-        if (use?.activity.canUse) rows.set(addShortcut(list, sheet, item, use.cost), item);
+        const use = availableUse(item);
+        if (use) rows.set(addShortcut(list, sheet, item, use.cost), item);
     }
     const controls = element.querySelector('item-list-controls[for="features"]');
     const syncFilters = () => {
@@ -184,6 +193,12 @@ function renderLegendaryUses(sheet, element) {
 }
 
 export function registerLegendaryUses() {
+    // Alternative sheets render their own rows. Share validation, the editor
+    // and the guarded roll with the native shortcuts, without relying on DOM hooks.
+    const module = game.modules.get(scope);
+    if (module) module.api = { ...module.api, legendaryUses: {
+        get: availableUse, canConfigure, configure: configureLegendaryUse, use: useLegendaryActivity
+    }};
     Hooks.on("dnd5e.getItemContextOptions", addMenuOptions);
     Hooks.on("renderActorSheetV2", renderLegendaryUses);
     Hooks.on("closeActorSheetV2", disconnectFilters);

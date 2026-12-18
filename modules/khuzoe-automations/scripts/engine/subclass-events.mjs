@@ -19,6 +19,7 @@ export function prepareSubclass(a){
  const f=feats(a);
  if(!f.size)return;
  const s=a.system,{movement:m,ac,init,hp,senses}=s.attributes??{};
+ const ranges=senses?.ranges;
  const armor=values(a.itemTypes?.equipment??a.items).filter(it=>it.type==="equipment"&&it.system.equipped).map(it=>it.system.type?.value);
  const heavy=armor.includes("heavy"),bare=!armor.some(k=>["heavy","light","medium"].includes(k));
  const stat=k=>Math.floor((Number(s.abilities?.[k]?.value??10)-10)/2);
@@ -59,14 +60,14 @@ export function prepareSubclass(a){
     case "spellresist":trait("dr","spell");break;
     case "initiative":add(init,"bonus",v==="B"?prof(a):stat(({H:"cha",I:"int",W:"wis"})[v]));break;
     case "initadv":floor(init?.roll,"mode",1);break;
-    case "blind":floor(senses,"blindsight",feet(+v,senses));break;
-    case "dark":floor(senses,"darkvision",feet(+v,senses));break;
+    case "blind":floor(ranges,"blindsight",feet(+v,senses));break;
+    case "dark":floor(ranges,"darkvision",feet(+v,senses));break;
     case "walk":case "speed":if(m?.walk>0)m.walk=Number(m.walk)+feet(+v);break;
     case "fly":case "swim":case "climb":floor(m,key,v?feet(+v):Number(m?.walk));break;
     
    }
  }
- if(f.has(143)&&senses)floor(senses,"darkvision",senses.darkvision>0?Number(senses.darkvision)+feet(30,senses):feet(60,senses));
+ if(f.has(143)&&ranges)floor(ranges,"darkvision",ranges.darkvision>0?Number(ranges.darkvision)+feet(30,senses):feet(60,senses));
  if(f.has(503)&&heavy)add(ac,"bonus",1);
  if(f.has(502)&&heavy){for(const k of ["bludgeoning","piercing","slashing"])trait("dr",k);s.traits?.dr?.bypasses?.add?.("mgc");}
  if(f.has(122)&&concentration(a).length)add(ac,"bonus",2);

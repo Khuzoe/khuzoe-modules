@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {readFile, readdir} from "node:fs/promises";
+import {castOptions} from "../scripts/runtime/midi.mjs";
 import {SPECIAL_SPELL_CATALOG, SPECIAL_EFFECT} from "../scripts/special-spell-catalog.mjs";
 import {
   registerSpecialSpells2014, prepareSpecialUse, prepareSpecialSpell, finishSpecialSpell,
@@ -252,6 +253,11 @@ assert.equal(await prepareSpecialUse({item: breathItem, activity: breathAction})
 const heat = await makeSpell("heat-metal");
 await concentrate(heat);
 const heatCast = workflow(heat, "heatMetal", [enemyT], 4);
+const firstDialog = {};
+await prepareSpecialUse({item: heat, activity: heatCast.activity, config: {}, dialog: firstDialog});
+assert.notEqual(firstDialog.configure, false, "The caster still chooses the slot and concentration");
+assert.equal(enemy.items.size, 0, "The table decides whether the target touches metal");
+const heatStart = calls.rolls.length;
 syntheticHandler = async (data, item, targets) => data.type === "damage"
   ? damageResult(targets[0], 12, "fire") : {failedSaves: new Set()};
 selections.push("unable");
@@ -259,6 +265,17 @@ const previousCombat = game.combat;
 game.combat = {started:true,id:"combat",round:3,turn:2,combatant:{actor:caster}};
 await finishSpecialSpell({workflow: heatCast});
 const heatRoot = effectFor(caster, "heat-metal");
+const heatSteps = calls.rolls.slice(heatStart);
+assert.deepEqual(heatSteps.map(r => r.data.midiProperties.identifier), ["heatMetalDamage", "heatMetalHeld"]);
+for (const {data, targets, options} of heatSteps) {
+  const {usage, dialog} = castOptions(targets, options);
+  assert.equal(dialog.configure, false, data.name + " must not reopen Cast at Level");
+  assert.equal(usage.consume.spellSlot, false);
+  assert.equal(usage.consume.resources, false);
+  assert.equal(usage.midiOptions.workflowOptions.khuzoeSpecial.castLevel, 4);
+  assert.equal(usage.midiOptions.workflowOptions.khuzoeInternalActivity, true);
+  assert.ok(!usage.midiOptions.fastForward && !usage.midiOptions.workflowOptions.autoFastDamage);
+}
 assert.equal(heatRoot.flags[MODULE].specialSpell.lastPulseTurn,"combat:3:2");
 game.combat = previousCombat;
 const held = effectFor(enemy, "heat-metal-held");
@@ -269,7 +286,13 @@ assert.equal(calls.rolls.find(call => call.data.midiProperties.identifier === "h
 assert.equal(activity(heat, "heatMetalDamage").damage.parts[0].number, 2, "Never edit the saved activity while scaling a pulse");
 assert.equal(calls.dialogs.find(call => call.prompt?.includes("Enemy: l'oggetto")).config.userId, "other-owner");
 selections.push("drop");
+const pulseConfig = {}, pulseDialog = {};
+await prepareSpecialUse({item: heat, activity: activity(heat, "heatMetalPulse"), config: pulseConfig, dialog: pulseDialog});
+assert.equal(pulseDialog.configure, false);
+assert.equal(pulseConfig.consume.spellSlot, false);
 await pulseHeatMetal(workflow(heat, "heatMetalPulse"), heatRoot);
+assert.equal(calls.rolls.at(-1).data.damage.parts[0].number, 4);
+assert.equal(calls.rolls.at(-1).options.dialog.configure, false);
 assert.equal(effectFor(enemy, "heat-metal-held"), undefined);
 assert.equal(heatRoot.flags[MODULE].specialSpell.contacts[0].contact, false);
 const rollCount = calls.rolls.length;
@@ -352,6 +375,8 @@ tokenSelections.push([allyT]);
 syntheticHandler = async (data, item, targets, options) => {
   assert.equal(options.workflowOptions, undefined);
   assert.equal(options.options.workflowOptions.khuzoeSpecial.castLevel, 3);
+  assert.equal(options.dialog.configure, false);
+  assert.ok(!options.options.workflowOptions.khuzoeInternalActivity, "Chaos Bolt must retain its bounce hooks");
   assert.deepEqual(options.options.workflowOptions.khuzoeSpecial.chain.visited, [enemyT.uuid]);
   assert.equal(data.damage.parts[0].number, 2);
   assert.equal(data.damage.parts[1].number, 3);

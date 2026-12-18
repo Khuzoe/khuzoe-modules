@@ -38,10 +38,9 @@ for (const invalid of [
 assert.throws(() => prepareNpcRules({rules, activities, effects, itemName: "Test", statusEffects: []})); checks++;
 
 let applied = [], warnings = [];
-khuzoeLog.warn = text => warnings.push(text);
 let mode = "yesCard";
 globalThis.MidiQOL = {configSettings: () => ({autoApplyDamage: mode}), applyTokenDamage: async (...args) => {applied.push(args);}};
-globalThis.ui = {notifications: {warn: text => warnings.push(text)}};
+khuzoeLog.warn = text => warnings.push(text);
 const workflow = (fraction = 0.5, entries = [{tokenUuid: "Scene.x.Token.target", damageDetail: [{type: "necrotic", value: 13}, {type: "none", value: -2}], hpDamage: 4}]) => ({
   userId: "owner", item: {name: "Morso", flags: {"khuzoe-automations": {npcRules: {version: 1, activities: {attack: {healing: fraction}}}}}},
   activity: {id: "attack"}, token: {actor: {id: "source"}}, damageList: entries

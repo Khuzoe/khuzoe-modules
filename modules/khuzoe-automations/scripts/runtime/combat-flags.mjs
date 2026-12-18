@@ -68,10 +68,9 @@ export function darknessModifiers(source,defender,feet,adv,dis){
  const scene=source.document?.parent??source.parent;
  if(!scene?.regions?.size)return;
  const sees=(actor,magical)=>{
-   const senses=actor?.system?.attributes?.senses;
-   const sense=senses?.ranges??senses;
+   const ranges=actor?.system?.attributes?.senses?.ranges;
    const n=magical?Number(actor?.flags?.[cpr]?.senses?.magicalDarkness):0;
-   return [n,sense?.blindsight,sense?.tremorsense,sense?.truesight].some(x=>Number(x)>0&&Number(x)>=feet);
+   return [n,ranges?.blindsight,ranges?.tremorsense,ranges?.truesight].some(x=>Number(x)>0&&Number(x)>=feet);
  };
  for(const t of list(scene.regions)){
    const vis=t.flags?.[cpr]?.template?.visibility??t.flags?.[own]?.visibility;

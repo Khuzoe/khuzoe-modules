@@ -52,6 +52,7 @@ export function prepareTalents(a){
  const feats=activeTalents(a);
  if(!feats.size)return;
  const s=a.system,{movement:m,ac,hp,senses}=s.attributes??{};
+ const ranges=senses?.ranges;
  const armor=equipped(a,"equipment").map(t=>t.system.type?.value);
  const bare=!armor.some(k=>["heavy","light","medium"].includes(k));
  const feet=(v,obj=m)=>v*(obj?.units==="m"?0.3:1);
@@ -88,9 +89,9 @@ export function prepareTalents(a){
      }
      case "walk":if(m?.walk>0)m.walk=Number(m.walk)+feet(+v);break;
      case "climb":floor(m,"climb",Number(m?.walk??0));break;
-     case "blind":floor(senses,"blindsight",feet(+v,senses));break;
-     case "true":floor(senses,"truesight",feet(+v,senses));break;
-     case "darkPlus":if(senses)senses.darkvision=Number(senses.darkvision??0)+feet(60,senses);break;
+     case "blind":floor(ranges,"blindsight",feet(+v,senses));break;
+     case "true":floor(ranges,"truesight",feet(+v,senses));break;
+     case "darkPlus":if(ranges)ranges.darkvision=Number(ranges.darkvision??0)+feet(60,senses);break;
      case "hp":addMaximumHP(hp,+v);break;
      case "desperate":if(bloodied(a))for(const t of types)if(t!=="force")trait("dr",t);break;
      case "tempest":if(bloodied(a)){trait("di","thunder");trait("di","lightning");}break;

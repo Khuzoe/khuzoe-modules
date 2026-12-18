@@ -1,4 +1,6 @@
 import {publishResolution,markResolvedEffects} from "./card-resolution.mjs";
+import {fixedSpellSlot,isSpellFollowUp} from "../activity-keys.mjs";
+import {prepareRollSenses} from "../sense-ranges.mjs";
 import {installAttackRepeats, rememberAttack} from "./attack-repeat.mjs";
 import {runtimeActivity} from "./compat-cast.mjs";
 import {isCatalogFocus,useCatalogFocus} from "../catalog-spell-focus.mjs";
@@ -21,7 +23,7 @@ import {activateCombat,signal} from "./combat-provider.mjs";
 import {critical,checkHits,actionQueue,uuid,hasDamage,factor,uniqueActors} from "./combat-core.mjs";
 import {remote,installBridge,requestRoll,used,mark} from "./combat-bridge.mjs";
 import {damageParts,applyDamage,modifyDamageBy,applyEffects,summary,installReceipts} from "./combat-damage.mjs";
-import {spendAction,hitResponses,react,flagBonus,attackModifiers} from "./combat-turn.mjs";
+import {spendAction,hitResponses,missileResponse,react,flagBonus,attackModifiers} from "./combat-turn.mjs";
 import {classEvasion} from "../engine/class-events.mjs";
 import {intelligenceEvasion,cancelCampaignAttack} from "../campaign-features.mjs";
 const notice=msg=>khuzoeLog.info("Khuzoe · "+msg);
@@ -205,7 +207,10 @@ async function attack(w,roll,config){
  }catch(e){await problem(w,e);return [];}
 }
 function damageNow(w){
- return w.activity.rollDamage({workflow:w},{configure:!w.fast},{create:true,data:{"flags.dnd5e.originatingMessage":w.itemCardId}});
+ // A roll started by the workflow has no chat click to anchor it. Let Foundry
+ // center the dialog using its actual size and scale instead of D&D5e's offset.
+ const dialog={configure:!w.fast,options:{position:{left:null,top:null}}};
+ return w.activity.rollDamage({workflow:w},dialog,{create:true,data:{"flags.dnd5e.originatingMessage":w.itemCardId}});
 }
 async function damage(w,roll,config){
  if(w.phase==="attack")return roll(); // free roll before an attack
@@ -245,11 +250,28 @@ async function use(w,wrapped,usage,dialog,message){
  if(await prepareStepTeleport(w)===false){await abort(w);return;}
  const a=w.activity,options=w.workflowOptions;
  const main=["attack","save","damage","heal"].includes(a.type);
+ const followUp=isSpellFollowUp(w.item,a,options);
  if(main)usage.subsequentActions=false;
  if(options.khuzoeInternalActivity){
    usage.khuzoeInternalActivity=true;
    usage.create??={};if(usage.create)usage.create.measuredTemplate=false;
    usage.concentration={begin:false,end:null};
+   // D&D5e still offers scaling on a spell with no slot cost. Keep explicit
+   // scaling and other resource choices, but do not ask for a new spell level.
+   if(w.item.type==="spell"&&(usage.consume===false||usage.consume?.spellSlot===false))usage.scaling||=false;
+ }else if(followUp){
+   // A granted action can cost a bonus action or a charge (Crown of Stars).
+   // Keep those choices, but do not offer to cast its parent spell again.
+   if(usage.consume!==false)usage.consume={...usage.consume,spellSlot:false};
+   usage.scaling||=false;
+   // The chat card rebuilds Flame Blade's attack from the spell. Give it
+   // the level of the active blade before D&D5e prepares the damage dice.
+   if(w.item.system.identifier==="flame-blade"&&a.type==="attack"){
+     const blade=values(w.actor.effects).find(e=>e.origin===w.item.uuid&&!e.disabled&&!e.isSuppressed&&
+       !e.duration?.expired&&e.flags?.[scope]?.expandedSpell?.identifier==="flame-blade");
+     const level=blade?.flags[scope].expandedSpell.castLevel;
+     if(level)usage.spell={...usage.spell,slot:fixedSpellSlot(w.actor,level)};
+   }
  }
  if(usage.consume&&typeof usage.consume==="object"){
    if(usage.consume.resources===true)delete usage.consume.resources;
@@ -259,7 +281,7 @@ async function use(w,wrapped,usage,dialog,message){
  const prepared={...usage};delete prepared.workflow;delete prepared.midiOptions;
  if(!usage.create?.measuredTemplate&&a.target?.template?.type==="emanationNoTemplate"&&w.targets.size)
     prepared.create={measuredTemplate:false};
- const spell=w.item.type==="spell"&&!options.khuzoeInternalActivity?capture(w.actor,"spell"):[];
+ const spell=w.item.type==="spell"&&!followUp?capture(w.actor,"spell"):[];
  preparing.set(w.id,w);
  let results;
  try{results=await wrapped(prepared,dialog,message);}finally{preparing.delete(w.id);}
@@ -275,6 +297,12 @@ async function use(w,wrapped,usage,dialog,message){
  }
  remember(w);
  if(await signal("prePreambleComplete",w)===false||w.aborted){
+   // A successful Counterspell interrupts a committed cast. D&D5e has
+   // already spent the slot. Keep the matching action or reaction spent.
+   if(options.khuzoeCountered){
+     await spendAction(w);
+     await consume(spell,"spell");
+   }
    if(w.concentration&&w.actor.effects.has(w.concentration.id))await w.concentration.delete();
    await abort(w);return results;
  }
@@ -372,12 +400,18 @@ function installUse(){
  Hooks.on("renderChatMessageHTML",markResolvedSaves);
  Hooks.on("renderChatMessageHTML",markResolvedEffects);
  Hooks.on("dnd5e.preRollDamageV2",tollDamage);
+ Hooks.on("dnd5e.preRollV2",(config,dialog)=>{
+   if(config?.workflow instanceof Flow&&dialog?.configure!==false)prepareRollSenses(config);
+ });
  Hooks.on("dnd5e.postUseActivity",(a,config,results)=>{
    const w=preparing.get(config.khuzoeFlowId);
    if(!w)return;
    if(a.type==="attack"&&!a.actionType&&Object.isExtensible(a))Object.defineProperty(a,"actionType",{value:w.actionType,configurable:true});
    w.activity=a;w.item=a.item;w.castData.saveDC=getSaveDC(a);
-   w.castData.castLevel=Number(w.actor.system.spells?.[config.spell?.slot]?.level??a.item.system.level??w.castData.castLevel);
+   const slot=w.actor.system.spells?.[config.spell?.slot];
+   const base=Number(a.item.system.level??w.castData.castLevel);
+   const extra=w.workflowOptions.khuzoeInternalActivity&&a.item.type==="spell"?Number(config.scaling)||0:0;
+   w.castData.castLevel=Number(w.workflowOptions.khuzoeSpecial?.castLevel??slot?.level??(base+extra));
  });
  Hooks.on("deleteChatMessage",m=>{const w=open.get(m.id);if(w&&!w.done)void abort(w);});
  for(const type of ["attack","damage","heal","save","utility","summon","check","enchant","transform","cast","forward"]){
@@ -479,9 +513,12 @@ const actions={
 export function installCombat(){
  if(game.system?.id!=="dnd5e"||game.modules.get("midi-qol")?.active||game.modules.get("cat")?.active)return;
  registerCompactChat();
- const api={...actions,source:"khuzoe",configSettings:()=>profile,completeActivityUse,applyTokenDamage,modifyDamageBy,DamageOnlyWorkflow,
+ const api={...actions,source:"khuzoe",configSettings:()=>profile,completeActivityUse,applyTokenDamage,modifyDamageBy,DamageOnlyWorkflow,missileResponse,
    socket:()=>remote,playerForActor:a=>game.users.get(owner(a)),canSee,
-   canSense:(a,b)=>!!a?.actor?.system?.attributes?.senses?.blindsight&&toolkit().utils.tokenUtils.getDistance(doc(a),doc(b))<=a.actor.system.attributes.senses.blindsight,
+   canSense(a,b){
+     const range=Number(a?.actor?.system?.attributes?.senses?.ranges?.blindsight);
+     return range>0&&toolkit().utils.tokenUtils.getDistance(doc(a),doc(b))<=range;
+   },
    addConcentrationDependent:async(actor,document,item)=>{
      const effect=toolkit().utils.effectUtils.getConcentrationEffect(actor,item)??values(actor.concentration?.effects)[0];
      if(effect)await toolkit().utils.documentUtils.makeDependent(effect,[document]);

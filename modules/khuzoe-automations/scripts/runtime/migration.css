@@ -76,14 +76,30 @@
 .km-integrity .kma-primary{background:#713e27;border-color:#bd8745;color:#fff4db;font-weight:650}
 .km-integrity .kma-notice{background:#ba8b3616;border-inline-start:2px solid #cb984b;padding:6px 10px;font-size:.93em}
 .km-integrity .kma-options{font-size:.92em}
-.km-integrity .kma-options [hidden]{display:none}
+.km-integrity [hidden]{display:none!important}
+.km-integrity .kma-views{display:flex;flex-wrap:wrap;gap:3px 6px;border-bottom:1px solid var(--km-line);padding:0 0 3px}
+.km-integrity .kma-view{
+ display:inline-flex;align-items:center;justify-content:center;gap:7px;flex:1 0 auto;padding:5px 9px;
+ color:inherit;background:transparent;border:0;border-bottom:2px solid transparent;border-radius:4px 4px 0 0;
+ box-shadow:none;font-size:.95em;font-weight:600;line-height:1.3;min-height:33px;opacity:.8;
+}
+.km-integrity .kma-view span{min-width:1.6em;padding:1px 5px;background:#8882;border-radius:5px;font-size:.9em}
+.km-integrity .kma-view[aria-pressed=true]{border-bottom-color:#cf994e;background:#c08e3921;opacity:1}
+.km-integrity .kma-view[aria-pressed=true] span{background:#c08e3938}
+.km-integrity .kma-view:hover{background:#ba8b361c;opacity:1}
+.km-integrity .kma-view:focus-visible{outline:2px solid #cb984b;outline-offset:-2px}
+.km-integrity .kma-empty{display:grid;justify-items:center;gap:6px;align-content:center;min-height:128px;text-align:center}
+.km-integrity .kma-info{text-align:center}
 .km-integrity .kma-manual{flex:none;width:100%;height:72px;resize:vertical;font:12px/1.35 monospace;white-space:pre;overflow:auto}
 .km-integrity .kma-options input[type="checkbox"]{margin:0;flex:none}
 .km-integrity .kma-options label{cursor:pointer;flex:1 1 270px}
 .km-integrity .kma-bar input{flex:2 1 180px;min-width:0}
 .km-integrity .kma-bar select{flex:1 1 110px;min-width:0;width:120px}
 .km-integrity .kma-bar select:last-child{flex-grow:1.6}
-.km-integrity .kma-list{min-height:130px;height:clamp(150px,40dvh,385px);overflow:auto;scrollbar-gutter:stable;border-block:1px solid var(--km-line)}
+.km-integrity .kma-list{min-height:130px;max-height:clamp(180px,45dvh,450px);overflow:auto;scrollbar-gutter:stable;border-block:1px solid var(--km-line)}
+.km-integrity .kma-title{min-width:0}
+.km-integrity .kma-title small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.5}
+.km-integrity .kma-kind{display:inline-block;margin-inline-start:8px;font-size:.88em;font-weight:400;opacity:.75}
 .km-integrity .kma-card{border:0;border-bottom:1px solid var(--km-line);padding:0;margin:0;overflow-wrap:anywhere;line-height:1.36}
 .km-integrity summary{cursor:pointer}
 .km-integrity .kma-card>summary{display:grid;grid-template-columns:16px 31px minmax(0,1fr) auto;align-items:center;gap:6px;padding:8px 7px;list-style:none}
@@ -92,9 +108,10 @@
 .km-integrity .kma-card:is(:hover,[open])>summary{background:#bc965116}
 .km-integrity .kma-type{opacity:.7;font-size:.8em}
 .km-integrity .kma-tag{padding:3px 7px;border:1px solid var(--km-line);border-radius:4px;font-size:.83em}
-.km-integrity .kma-tag[data-state=change]{background:#be6b2a25;border-color:#c5874c95}
-.km-integrity .kma-tag[data-state=check]{background:#b5962820;border-color:#bfaa5870}
-.km-integrity .kma-tag[data-state=state]{background:#4f98b422}
+.km-integrity .kma-tag[data-kind=game]{background:#be6b2a25;border-color:#c5874c95}
+.km-integrity .kma-tag[data-kind=review]{background:#b5962820;border-color:#bfaa5870}
+.km-integrity .kma-tag[data-kind=state]{background:#4f98b422}
+.km-integrity .kma-tag[data-kind=technical]{background:#9098a222}
 .km-integrity .kma-section,.km-integrity .kma-id{padding:6px 12px 6px 30px}
 .km-integrity .kma-section{display:grid;gap:5px}
 .km-integrity .kma-section+.kma-section{border-top:1px solid var(--km-line)}
@@ -103,6 +120,8 @@
 .km-integrity .kma-values{font-size:.9em;padding:5px 8px;background:#8881}
 .km-integrity .kma-values div{margin-top:5px;line-height:1.55}
 @container (max-width:530px){
+ .km-integrity .kma-view{font-size:.88em;gap:4px;padding-inline:5px}
+ .km-integrity .kma-views{gap:2px}
  .km-integrity .kma-card>summary{grid-template-columns:14px 28px minmax(0,1fr)}
  .km-integrity .kma-tag{grid-column:3;justify-self:start}
  .km-integrity .kma-bar input{flex-basis:100%}

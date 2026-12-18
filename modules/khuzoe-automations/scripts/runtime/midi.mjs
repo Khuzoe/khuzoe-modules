@@ -1,20 +1,32 @@
 import {combat as combatService} from "./combat-provider.mjs";
+import {fixedSpellSlot} from "../activity-keys.mjs";
 // The only workflow provider used by the local dispatcher. Keep translated fields
 // here so another roll provider can replace the adapter without rewriting rules.
 import {doc,values,copy} from "./provider.mjs";
 import {getSaveDC,syntheticItem} from "./documents.mjs";
-export function castOptions(targets,{config={},options={},dialog={},message={},userId,atLevel,consumeUsage=true,consumeResources=true,spellSlot=true,fast=false,autoDamage}={}){
+export function castOptions(targets,{config={},options={},dialog={},message={},userId,atLevel,consumeUsage=true,consumeResources=true,spellSlot=true,fast=false,autoDamage}={},item){
  const workflowOptions={targetConfirmation:"none",...(fast?{autoRollAttack:true,autoRollDamage:"always",autoFastDamage:true}:{}),
    ...(autoDamage?{autoRollDamage:autoDamage}:{}),...config.midiOptions?.workflowOptions,...options.workflowOptions};
  const midiOptions={...config.midiOptions,...options,workflowOptions,targetUuids:values(targets).map(t=>doc(t)?.uuid).filter(Boolean),
    asUser:userId??game.user.id,workflowData:true,...(fast?{configureDialog:false,fastForward:true,fastForwardAttack:true,fastForwardDamage:true}:{})};
  const consume=config.consume===false?false:{resources:consumeResources,spellSlot,...config.consume};
  const usage={...config,consumeUsage,consume,midiOptions};
- if(atLevel>0&&spellSlot&&!usage.spell?.slot)usage.spell={...usage.spell,slot:"spell"+atLevel};
+ if(atLevel>0&&!usage.spell?.slot){
+   if(spellSlot)usage.spell={...usage.spell,slot:"spell"+atLevel};
+   else if(workflowOptions.khuzoeInternalActivity){
+     const slot=fixedSpellSlot(item?.actor,atLevel);
+     usage.spell={...usage.spell,slot};
+     // Innate casters may have no corresponding slot entry at all.
+     if(item?.type==="spell"&&!item.actor?.system?.spells?.[slot]?.level){
+       usage.scaling??=Math.max(0,atLevel-item.system.level);
+       dialog={configure:false,...dialog};
+     }
+   }
+ }
  return {usage,dialog:{...(fast?{configure:false}:{}),...dialog},message};
 }
 async function completeActivityUse(activity,targets=[],opts={}){
- const {usage,dialog,message}=castOptions(targets,opts);
+ const {usage,dialog,message}=castOptions(targets,opts,activity.item);
  return combatService().completeActivityUse(activity,usage,dialog,message);
 }
 function getDamageModifiedActivityData(activity,value,{types=[],specificIndex=0}={}){
@@ -39,7 +51,7 @@ function temporaryActivity(data,item){
 async function syntheticActivityDataRoll(data,item,targets=[],opts={}){
  const activity=temporaryActivity(data,item);
  if(opts.userId&&opts.userId!==game.user.id){
-   const {usage,dialog,message}=castOptions(targets,opts);
+   const {usage,dialog,message}=castOptions(targets,opts,item);
    usage.midiOptions.activityId=activity.id;
    return combatService().socket().executeAsUser("completeItemUse",opts.userId,{itemData:activity.item.toObject(),actorUuid:item.actor.uuid,config:usage,dialog,message});
  }

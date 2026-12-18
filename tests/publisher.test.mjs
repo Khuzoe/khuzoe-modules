@@ -36,6 +36,21 @@ test('initial publication, deterministic packages and no-op rerun', () => fixtur
   assert.equal(a.manifest.download, 'https://github.com/Khuzoe/khuzoe-modules/releases/download/khuzoe-merchant-v1.0.0/module.zip');
   assert.equal(JSON.parse(await readFile(path.join(moduleRoot, 'module.json'), 'utf8')).manifest, undefined, 'source manifest unchanged');
 }));
+test('Updater installs imported libraries without requiring activation in Foundry', () => fixture(async (root, config) => {
+  const [id, lib] = config.modules;
+  config.updaterRequires = { [id]: [lib] };
+  await writeFile(path.join(root, 'publisher.config.json'), JSON.stringify(config));
+  const first = await prepare({ root });
+  assert.deepEqual(first.catalog.modules[0].relationships.requires, [{ id: lib, type: 'module' }]);
+  const manifest = JSON.parse(await readFile(path.join(root, 'build/publication/site/modules', id, 'module.json')));
+  assert.equal(manifest.relationships?.requires, undefined);
+  const next = await prepare({ root, previous: first.catalog });
+  assert.deepEqual(next.catalog, first.catalog);
+  assert.equal(next.releases.length, 0);
+  config.updaterRequires[id] = ['unknown'];
+  await writeFile(path.join(root, 'publisher.config.json'), JSON.stringify(config));
+  await assert.rejects(prepare({ root }), /dipendenza Updater non valida/);
+}));
 test('only changed module published, missing bump rejected, downgrades rejected', () => fixture(async root => {
   const first = await prepare({ root });
   const source = path.join(root, 'modules', 'khuzoe-merchant');

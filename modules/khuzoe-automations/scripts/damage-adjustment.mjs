@@ -25,7 +25,9 @@ export function adjustAppliedDamage(ditem, amount, options = {}) {
   const damageTotal = Math.max(0, components.filter(part => part.type !== "healing").reduce((sum, part) => sum + Number(part.value ?? 0), 0));
   const healing = components.filter(part => part.type === "healing").reduce((sum, part) => sum + Number(part.value ?? 0), 0);
   const damage = Math.floor(damageTotal) + Math.ceil(healing);
-  ditem.totalDamage = damageTotal;
+  // The native flow sends this amount to D&D5e hooks and the GM for the HP
+  // update. Preserve predict()'s whole points even for half damage on a save.
+  ditem.totalDamage = ditem.before && combatService()?.source === "khuzoe" ? Math.floor(damageTotal) : damageTotal;
   ditem.healingAdjustedTotalDamage = damage;
   const tempDamage = damage > 0 ? Math.min(ditem.oldTempHP, damage) : 0;
   const actor = ditem.actor ?? (ditem.actorUuid ? globalThis.fromUuidSync?.(ditem.actorUuid, {strict: false}) : null);

@@ -22,7 +22,8 @@
     "khuzoe-animations",
     "khuzoe-dice",
     "khuzoe-inventory",
-    "khuzoe-ui"
+    "khuzoe-ui",
+    "khuzoe-character-sheet"
   ],
   "moduleRuntimeFiles": {
     "khuzoe-animations": [
@@ -46,6 +47,11 @@
       "stage.mjs",
       "studio.mjs",
       "tray.mjs"
+    ]
+  },
+  "updaterRequires": {
+    "khuzoe-character-sheet": [
+      "khuzoe-ui"
     ]
   }
 }

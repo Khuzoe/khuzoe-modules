@@ -1,0 +1,520 @@
+{{#each batch}}{{> ".kcs-row"}}{{/each}}
+{{#with kcs}}
+  {{#if @root.overview}}
+  <section class="kcs-pane" data-pane="overview">
+    <div class="kcs-scores">
+      {{#each scores}}
+        <div class="kcs-score" data-ability="{{key}}">
+          {{#if ../editing}}
+            <label class="kcs-score-edit">{{label}}
+              <input type="number" name="system.abilities.{{key}}.value" min="0" value="{{base}}"
+                     aria-label="{{localize 'KCS.Base'}} · {{label}}" title="{{localize 'KCS.Base'}}">
+            </label>
+            <label class="kcs-save kcs-save-edit">
+              <input type="checkbox" name="system.abilities.{{key}}.proficient" data-dtype="Number" {{#if trained}}checked{{/if}}>
+              {{localize "KCS.SaveShort"}} <b>{{save}}</b>
+            </label>
+          {{else}}
+          <button type="button" class="kcs-check {{@root.rollableClass}}" data-action="roll" data-type="ability"
+                  title="{{localize 'KCS.Check'}} · {{label}}" aria-label="{{localize 'KCS.Check'}} {{label}} {{mod}}">
+            <span>{{label}}</span>
+            <span class="kcs-score-line">
+              <strong>{{mod}}</strong><span>{{score}}</span>
+            </span>
+          </button>
+          <button type="button" class="kcs-save saving-throw {{@root.rollableClass}}" data-action="roll" data-type="ability"
+                  title="{{localize 'KCS.Save'}} · {{label}}" aria-label="{{localize 'KCS.Save'}} {{label}} {{save}}">
+            <i class="kcs-dot {{prof}}"></i> {{localize "KCS.SaveShort"}} <b>{{save}}</b>
+          </button>
+          {{/if}}
+          {{#if ../editable}}
+            <button type="button" class="kcs-config" data-action="showConfiguration" data-config="ability"
+                    title="{{localize 'KCS.Edit'}} · {{label}}" aria-label="{{localize 'KCS.Edit'}} {{label}}">
+              <i class="fa-solid fa-gear"></i>
+            </button>
+          {{/if}}
+        </div>
+      {{/each}}
+    </div>
+    <div class="kcs-columns">
+      <div class="kcs-skills">
+        <div class="kcs-heading">
+          <h3><i class="fa-solid fa-dice-d20"></i>{{localize "KCS.Skills"}}</h3>
+          {{#if editable}}
+          <button type="button" class="kcs-link" data-action="showConfiguration" data-config="skills"
+                  title="{{localize 'KCS.Edit'}} · {{localize 'KCS.Skills'}}" aria-label="{{localize 'KCS.Edit'}} {{localize 'KCS.Skills'}}">
+            <i class="fa-solid fa-gear"></i>
+          </button>
+          {{/if}}
+          <span class="kcs-line"></span>
+          <span class="kcs-legend"><i class="kcs-dot trained"></i>{{localize "KCS.Trained"}} <i class="kcs-dot expert"></i>{{localize "KCS.Expert"}}</span>
+        </div>
+        <div class="kcs-skill-list">
+          {{#each skills}}{{> ".kcs-skill" kind="skill"}}{{/each}}
+        </div>
+        {{#with physical}}
+          <dl class="kcs-physical">
+            {{#with load}}
+              <div title="{{localize 'KCS.Physical.Load'}}">
+                <dt><i class="fa-solid fa-backpack" aria-hidden="true"></i>{{localize "KCS.Physical.Carrying"}}</dt>
+                <dd>{{#if current}}<span {{#if over}}class="kcs-over"{{/if}}>{{current}} / </span>{{/if}}<b>{{max}} {{unit}}</b></dd>
+              </div>
+              <div title="{{localize 'KCS.Physical.Lift'}}">
+                <dt><i class="fa-solid fa-dumbbell" aria-hidden="true"></i>{{localize "KCS.Physical.Lifting"}}</dt>
+                <dd><b>{{lift}} {{unit}}</b></dd>
+              </div>
+            {{/with}}
+            {{#each jumps}}
+              <div title="{{localize 'KCS.Physical.Running'}} · {{running}} ft — {{standing}} ft {{localize 'KCS.Physical.Standing'}}. {{localize 'KCS.Physical.Jump'}}">
+                <dt><i class="fa-solid fa-{{icon}}" aria-hidden="true"></i>{{label}}</dt>
+                <dd><b>{{running}} ft</b> <small>{{standing}} ft {{localize "KCS.Physical.Standing"}}</small></dd>
+              </div>
+            {{/each}}
+          </dl>
+        {{/with}}
+      </div>
+
+      <div class="kcs-defenses">
+        <div class="kcs-heading">
+          <h3><i class="fa-solid fa-shield"></i>{{localize "KCS.Defense.Title"}}</h3>
+          <span class="kcs-line"></span>
+        </div>
+        {{#if defenses.sigils.length}}
+          <div class="kcs-sigils">
+            {{#each defenses.sigils}}
+              <span class="kcs-sigil" data-element="{{key}}" data-label="{{label}}" tabindex="0"
+                    role="img" aria-label="{{hint}}" title="{{hint}}">
+                {{> ".kcs-element"}}
+                {{#if badges.length}}
+                  <span>{{#each badges}}<i class="fa-solid fa-{{icon}}" data-defense="{{key}}"></i>{{/each}}</span>
+                {{/if}}
+              </span>
+            {{/each}}
+          </div>
+        {{/if}}
+        {{#each defenses.rows}}
+          <button type="button" class="kcs-defense" data-action="showConfiguration" data-trait="{{key}}" data-defense="{{key}}"
+                  title="{{#if @root.kcs.editable}}{{localize 'KCS.Edit'}} · {{/if}}{{label}}{{#if hint}} · {{hint}}{{/if}}">
+            <i class="fa-solid fa-{{icon}}"></i>
+            <span>{{label}}{{#if @root.kcs.editable}}<i class="fa-solid fa-pen"></i>{{/if}}</span>
+            <span>{{#if value}}{{value}}{{else}}<small>—</small>{{/if}}{{#if note}}<small>{{note}}</small>{{/if}}</span>
+          </button>
+        {{/each}}
+      </div>
+    </div>
+  </section>
+
+  {{/if}}
+
+  {{#each @root.lists}}
+  <section class="kcs-pane kcs-list" data-pane="{{id}}">
+    {{#if inventory}}
+      {{#if ../editing}}
+        <div class="kcs-form-row kcs-currency">
+          {{#each ../editor.currency}}
+            <label>{{label}}<input type="number" name="system.currency.{{key}}" value="{{value}}" min="0"></label>
+          {{/each}}
+        </div>
+      {{/if}}
+      <div class="kcs-summary">
+        {{#unless ../editing}}
+        {{#each ../coins}}
+          <span><i class="fa-solid fa-coins kcs-{{key}}"></i> {{value}} {{label}}</span>
+        {{/each}}
+        {{/unless}}
+        {{#with @root.system.attributes.encumbrance}}
+          <span><i class="fa-solid fa-weight-hanging"></i> {{value}} / {{max}}</span>
+        {{/with}}
+        {{#if ../inventoryLink}}
+          <button type="button" data-action="kcs" class="kcs-link" data-kcs="inventory">
+            <i class="fa-solid fa-backpack"></i>{{localize "KCS.InventoryLink"}}<i class="fa-solid fa-arrow-up-right-from-square"></i>
+          </button>
+        {{/if}}
+      </div>
+    {{/if}}
+    {{#if spells}}
+      {{#if ../editor.spellFields}}
+        <div class="kcs-form-row">
+          <label>{{localize "KCS.SpellAbility"}}
+            <select name="system.attributes.spellcasting">
+              <option value="">—</option>
+              {{#each ../editor.abilities}}<option value="{{key}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+            </select>
+          </label>
+          <label>{{localize "KCS.SpellLevel"}}<input type="number" min="0" name="system.attributes.spell.level" value="{{../editor.spellLevel}}" placeholder="—"></label>
+        </div>
+      {{/if}}
+      {{#each ../spellcasting}}
+        <div class="kcs-summary">
+          {{#if @root.kcs.editing}}
+            {{#if ability}}
+              <button type="button" class="kcs-toggle" data-action="setSpellcastingAbility" data-ability="{{ability}}"
+                      aria-pressed="{{primary}}" aria-label="{{localize 'KCS.PrimarySpell'}} · {{label}}" title="{{localize 'KCS.PrimarySpell'}}">
+                <i class="fa-{{#if primary}}solid{{else}}regular{{/if}} fa-circle-dot"></i>
+              </button>
+            {{/if}}
+          {{/if}}
+          <b>{{label}}</b><span>{{localize "KCS.Attack"}} <b>{{attack}}</b></span>
+          {{#if save}}<span>{{localize "KCS.DC"}} <b>{{save}}</b></span>{{/if}}
+          {{#if prep}}<span>{{localize "KCS.Prepared"}} <b>{{prep}}</b></span>{{/if}}
+        </div>
+      {{/each}}
+      {{#if ../slots.length}}
+        <div class="kcs-slots">
+          <button type="button" class="kcs-link" data-action="showConfiguration" data-config="spellSlots">
+            {{localize "KCS.Slots"}}{{#if ../editable}}<i class="fa-solid fa-gear"></i>{{/if}}
+          </button>
+          {{#each ../slots}}
+            <div><small>{{label}}</small>
+              {{#each pips}}
+                <button type="button" data-kcs="slot" data-action="kcs" data-slot="{{../key}}" data-n="{{n}}"
+                        title="{{label}}" aria-pressed="{{filled}}" aria-label="{{../label}} · {{label}}">
+                  <i class="fa-{{#if filled}}solid{{else}}regular{{/if}} fa-diamond"></i>
+                </button>
+              {{/each}}
+            </div>
+          {{/each}}
+        </div>
+      {{/if}}
+      {{#if ../editing}}
+        <div class="kcs-edit-links">
+          {{#unless ../slots.length}}
+            <button type="button" class="kcs-link" data-action="showConfiguration" data-config="spellSlots">{{localize "KCS.Slots"}}<i class="fa-solid fa-pen"></i></button>
+          {{/unless}}
+          <button type="button" class="kcs-link" data-action="showConfiguration" data-config="ability" data-ability="concentration">{{localize "KCS.Concentration"}}<i class="fa-solid fa-pen"></i></button>
+        </div>
+      {{/if}}
+    {{/if}}
+    <div class="kcs-toolbar{{#if actions}}{{#if ../npc}} kcs-monster-actions{{/if}}{{/if}}">
+      <label class="kcs-search">
+        <i class="fa-solid fa-magnifying-glass"></i>
+        <input type="search" class="always-interactive" id="{{@root.partId}}-{{id}}" autocomplete="off"
+               aria-label="{{localize 'KCS.Search'}}" placeholder="{{localize 'KCS.Search'}}">
+        <small class="kcs-count" aria-live="polite">{{count}}</small>
+      </label>
+      <button type="button" class="always-interactive" data-action="kcs" data-kcs="filter" data-filter="" aria-pressed="true">{{localize "KCS.All"}}</button>
+      {{#each filters}}
+        <button type="button" class="always-interactive" data-action="kcs" data-kcs="filter" data-filter="{{key}}" aria-pressed="false">{{label}}</button>
+      {{/each}}
+      {{#if hasLegendary}}
+        <button type="button" class="always-interactive" data-action="kcs" data-kcs="filter" data-filter="legendary"
+                aria-pressed="false" aria-label="{{localize 'KCS.Monster.legact'}}" title="{{localize 'KCS.Monster.legact'}}">
+          <i class="fa-solid fa-crown" aria-hidden="true"></i><span>{{localize "KCS.Filter.legendary"}}</span>
+        </button>
+      {{/if}}
+      {{#if ../editable}}
+      <div class="kcs-commands">
+      {{#if add}}
+        <button type="button" class="kcs-add" data-action="kcs" data-kcs="new"><i class="fa-solid fa-plus"></i>{{localize "KCS.Add"}}</button>
+      {{/if}}
+      {{#if actions}}
+        {{#if ../canOrganize}}
+          <button type="button" data-action="kcs" data-kcs="categories" class="kcs-add" aria-haspopup="dialog">
+            <i class="fa-solid fa-folder-tree"></i>{{localize "KCS.Category.Title"}}
+          </button>
+        {{/if}}
+        {{#if ../barLink}}
+          <button type="button" data-action="kcs" data-kcs="bar" class="kcs-add"><i class="fa-solid fa-sliders"></i>{{localize "KCS.ActionBar"}}</button>
+        {{/if}}
+      {{/if}}
+      </div>
+      {{/if}}
+    </div>
+    {{#each groups}}
+      <div class="kcs-group">
+        {{#if label}}
+          {{#if ../spells}}
+            <div class="kcs-heading"><h3>{{label}}</h3><span class="kcs-line"></span></div>
+          {{else}}
+            <button type="button" class="kcs-category always-interactive" data-action="kcs" data-kcs="collapse"
+                    data-category="{{category}}" aria-expanded="true">
+              <i class="fa-solid fa-chevron-down"></i>
+              {{#if legendary}}<i class="fa-solid fa-crown" aria-hidden="true"></i>{{/if}}
+              <span>{{label}}</span>
+              <small>{{rows.length}}</small><span class="kcs-line"></span>
+            </button>
+          {{/if}}
+        {{/if}}
+        <div class="kcs-entries" {{#if @root.deferred}}role="list"{{/if}}>
+          {{#unless @root.deferred}}{{#each rows}}{{> ".kcs-row" display}}{{/each}}{{/unless}}
+        </div>
+      </div>
+    {{/each}}
+    <div class="kcs-empty kcs-no-results" hidden>
+      <i class="fa-solid fa-{{#if count}}magnifying-glass{{else}}scroll{{/if}}"></i>
+      {{#if count}}{{localize "KCS.NoResults"}}{{else}}{{localize "KCS.Empty"}}{{/if}}
+    </div>
+  </section>
+  {{/each}}
+
+  {{#if @root.effects}}
+  <section class="kcs-pane" data-pane="effects">
+    <div class="kcs-heading">
+      <h3><i class="fa-solid fa-heart-pulse"></i>{{localize "KCS.Conditions"}}</h3><span class="kcs-line"></span>
+      {{#if exhaustion}}<span>{{localize "KCS.Exhaustion"}} {{exhaustion}}</span>{{/if}}
+      {{#if concentrating}}
+        <button type="button" class="kcs-link {{@root.rollableClass}}" data-action="roll" data-type="ability" data-ability="concentration">
+          <i class="fa-solid fa-dice-d20"></i>{{localize "KCS.Concentration"}}
+        </button>
+      {{/if}}
+    </div>
+    <div class="kcs-conditions">
+      {{#each conditions}}
+        <button type="button" data-action="kcs" data-kcs="condition" data-condition="{{id}}" aria-pressed="{{active}}">
+          <img src="{{img}}" alt="" decoding="async">{{label}}{{#if active}}<i class="fa-solid fa-check"></i>{{/if}}
+        </button>
+      {{/each}}
+    </div>
+    <div class="kcs-heading">
+      <h3><i class="fa-solid fa-sparkles"></i>{{localize "KCS.Page.effects"}}</h3><span class="kcs-line"></span>
+      {{#if editable}}<button type="button" class="kcs-link" data-action="kcs" data-kcs="new"><i class="fa-solid fa-plus"></i>{{localize "KCS.Add"}}</button>{{/if}}
+    </div>
+    {{#each activeEffects}}
+      <div class="kcs-row" data-effect-id="{{id}}" data-parent="{{parent}}">
+        <button type="button" class="kcs-title always-interactive" data-action="kcs" data-kcs="openEffect">
+          <img src="{{img}}" alt="" loading="lazy" decoding="async"><span>{{name}}</span>
+        </button>
+        <small>{{duration}}</small>
+        {{#if suppressed}}<small>{{localize "KCS.Suppressed"}}</small>{{/if}}
+        {{#if toggle}}
+          <button type="button" class="kcs-toggle" data-action="kcs" data-kcs="toggleEffect" aria-pressed="{{enabled}}">
+            <i class="fa-solid fa-toggle-{{#if enabled}}on{{else}}off{{/if}}"></i>
+            {{#if enabled}}{{localize "KCS.Enabled"}}{{else}}{{localize "KCS.Disabled"}}{{/if}}
+          </button>
+        {{/if}}
+      </div>
+    {{else}}
+      <p class="kcs-tip">{{localize "KCS.NoEffects"}}</p>
+    {{/each}}
+  </section>
+
+  {{/if}}
+
+  {{#if @root.biography}}
+  <section class="kcs-pane" data-pane="biography">
+    {{#if editing}}
+    <div class="kcs-edit-profile">
+      <div class="kcs-heading"><h3><i class="fa-solid fa-id-card"></i>{{localize "KCS.Page.biography"}}</h3><span class="kcs-line"></span></div>
+      <div class="kcs-form-row">
+        {{#each editor.classes}}
+          <label data-item-id="{{id}}">{{name}}
+            <select class="level-selector" aria-label="{{localize 'KCS.Level'}} · {{name}}">
+              {{#each levels}}<option value="{{delta}}" {{#if selected}}selected{{/if}}>{{level}}</option>{{/each}}
+            </select>
+          </label>
+        {{/each}}
+        {{#if editor.sizes.length}}
+          <label>{{localize "KCS.Monster.Size"}}
+            <select name="system.traits.size">
+              {{#each editor.sizes}}<option value="{{key}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+            </select>
+          </label>
+        {{/if}}
+        {{#if npc}}
+          <label>{{localize "KCS.Monster.Alignment"}}<input type="text" name="system.details.alignment" value="{{editor.details.alignment}}"></label>
+          {{#if editor.loyaltyVisible}}
+            <label>{{localize "KCS.Loyalty"}}<input type="number" name="system.attributes.loyalty.value" value="{{editor.loyalty}}"></label>
+          {{/if}}
+          <label>{{localize "KCS.Monster.legact"}}<input type="number" min="0" name="system.resources.legact.max" value="{{editor.resources.legact.max}}"></label>
+          <label>{{localize "KCS.Monster.legres"}}<input type="number" min="0" name="system.resources.legres.max" value="{{editor.resources.legres.max}}"></label>
+          {{#if editor.modern}}
+            <label class="kcs-bool"><input type="checkbox" name="system.resources.lair.value" {{#if editor.resources.lair.value}}checked{{/if}}>{{localize "KCS.Monster.Lair"}}</label>
+          {{else}}
+            <label>{{localize "KCS.Monster.Lair"}} · {{localize "KCS.Init"}}<input type="number" name="system.resources.lair.initiative" value="{{editor.resources.lair.initiative}}"></label>
+          {{/if}}
+        {{else if xp}}
+          <label>{{localize "KCS.XP"}}<input type="number" min="0" name="system.details.xp.value" value="{{editor.details.xp.value}}"></label>
+        {{/if}}
+        {{#each fields}}<label>{{label}}<input type="text" name="{{path}}" value="{{value}}"></label>{{/each}}
+        <label class="kcs-bool"><input type="checkbox" name="flags.dnd5e.showTokenPortrait" {{#if portrait.token}}checked{{/if}}>{{localize "KCS.TokenPortrait"}}</label>
+      </div>
+      <div class="kcs-edit-links">
+        {{#each editor.origins}}
+          <button type="button" class="kcs-link" data-action="kcs" data-kcs="open" data-item-id="{{id}}">{{name}}<i class="fa-solid fa-pen"></i></button>
+        {{/each}}
+        {{#each editor.links}}
+          <button type="button" class="kcs-link" data-action="showConfiguration" {{#if config}}data-config="{{config}}"{{else}}data-trait="{{trait}}"{{/if}}>{{label}}<i class="fa-solid fa-pen"></i></button>
+        {{/each}}
+      </div>
+    </div>
+    {{else}}
+    {{#if profile.length}}
+      <dl class="kcs-profile">
+        {{#each profile}}
+          <div>
+            <dt><i class="fa-solid fa-{{icon}}" aria-hidden="true"></i>{{label}}</dt>
+            <dd>{{value}}</dd>
+          </div>
+        {{/each}}
+      </dl>
+    {{/if}}
+    {{/if}}
+    <div class="kcs-bio">
+      <div>
+        <div class="kcs-heading">
+          <h3><i class="fa-solid fa-feather-pointed"></i>{{localize "KCS.Biography"}}</h3><span class="kcs-line"></span>
+          {{#unless editing}}{{#if editable}}<button type="button" data-kcs="mode" data-action="kcs" class="kcs-link"><i class="fa-solid fa-pen"></i>{{localize "KCS.Edit"}}</button>{{/if}}{{/unless}}
+        </div>
+        {{#if editing}}
+          {{#if npc}}
+            <label class="kcs-prose-label">{{localize "KCS.Monster.Public"}}</label>
+            <prose-mirror name="system.details.biography.public" value="{{editor.details.biography.public}}" document-uuid="{{editor.uuid}}" compact></prose-mirror>
+            <label class="kcs-prose-label">{{localize "KCS.Biography"}}</label>
+          {{/if}}
+          <prose-mirror name="system.details.biography.value" value="{{editor.details.biography.value}}" document-uuid="{{editor.uuid}}" compact></prose-mirror>
+        {{else}}
+        {{#if publicStory}}<div class="kcs-story">{{{publicStory}}}</div>{{/if}}
+        <div class="kcs-story">{{#if story}}{{{story}}}{{else}}{{#unless publicStory}}{{localize "KCS.NoStory"}}{{/unless}}{{/if}}</div>
+        {{#each personality}}<div class="kcs-fact"><b>{{label}}</b> {{value}}</div>{{/each}}
+        {{/if}}
+      </div>
+      <div>
+        <div class="kcs-heading"><h3><i class="fa-solid fa-scroll"></i>{{localize "KCS.Traits"}}</h3><span class="kcs-line"></span></div>
+        {{#if editing}}
+          {{#each editor.personality}}
+            <label class="kcs-personality">{{label}}<textarea name="system.details.{{key}}" rows="2">{{value}}</textarea></label>
+          {{/each}}
+        {{else}}
+          {{#each facts}}<div class="kcs-fact"><b>{{label}}</b> {{value}}</div>{{/each}}
+        {{/if}}
+        {{#each traits}}<div class="kcs-fact"><b>{{label}}</b> {{value}}</div>{{/each}}
+        {{#each senses}}<div class="kcs-fact"><b>{{label}}</b> {{value}}</div>{{/each}}
+        {{#if tools.length}}
+          <div class="kcs-heading"><h3>{{localize "KCS.Tools"}}</h3><span class="kcs-line"></span></div>
+          {{#each tools}}{{> ".kcs-skill" kind="tool"}}{{/each}}
+        {{/if}}
+      </div>
+    </div>
+    {{#if editing}}
+      <details class="kcs-advanced">
+        <summary><i class="fa-solid fa-sliders"></i>{{localize "KCS.Advanced"}}</summary>
+        <div class="kcs-special"></div>
+      </details>
+    {{/if}}
+  </section>
+  {{/if}}
+{{/with}}
+
+{{#*inline ".kcs-skill"}}
+  {{#if @root.kcs.editing}}
+  <div class="kcs-skill kcs-skill-edit" data-key="{{key}}">
+    <select name="system.{{property}}.{{key}}.value" data-dtype="Number" aria-label="{{localize 'KCS.Training'}} · {{label}}">
+      {{#each training}}<option value="{{n}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+    </select>
+    <button type="button" data-action="showConfiguration" data-config="{{kind}}">{{label}}<i class="fa-solid fa-gear"></i></button>
+    <b>{{mod}}</b>
+  </div>
+  {{else}}
+  <button type="button" class="kcs-skill {{@root.rollableClass}}" data-action="roll" data-type="{{kind}}" data-key="{{key}}" title="{{label}} · {{hint}}">
+    <i class="kcs-dot {{prof}}"></i><span>{{label}}</span><small>{{abbr}}</small><b>{{mod}}</b>
+  </button>
+  {{/if}}
+{{/inline}}
+
+{{#*inline ".kcs-element"}}
+  {{#if symbol}}
+    <svg class="kcs-element" viewBox="0 0 64 64" aria-hidden="true"><use href="modules/khuzoe-character-sheet/icons/damage.svg#{{symbol}}"></use></svg>
+  {{else if image}}
+    <img class="kcs-element" alt="" src="{{image}}" decoding="async">
+  {{else}}
+    <i class="fa-solid fa-{{#if icon}}{{icon}}{{else}}diamond{{/if}}"></i>
+  {{/if}}
+{{/inline}}
+
+{{#*inline ".kcs-title"}}
+  <button type="button" class="kcs-title always-interactive {{#unless unknown}}item-tooltip{{/unless}}"
+          data-action="kcs" data-kcs="open" aria-label="{{localize 'KCS.Open'}} {{name}}">
+    <img alt="" src="{{img}}" decoding="async">
+    <span><span>{{name}}{{#if quantity}} <em>×{{quantity}}</em>{{/if}}</span><small>{{sub}}</small></span>
+  </button>
+{{/inline}}
+
+{{#*inline ".kcs-row"}}
+  <div class="kcs-row {{#unless unknown}}draggable{{/unless}}" data-item-id="{{id}}" data-search="{{search}}" data-tags="{{tags}}" {{#if shortcut}}data-legendary-shortcut{{/if}}>
+    {{> ".kcs-title"}}
+    <div class="kcs-combat">
+      {{#if charges}}<small class="kcs-charges">{{charges}}</small>{{/if}}
+      {{#if concentration}}
+        <span class="kcs-focus {{#if concentrating}}active{{/if}}" role="img"
+              title="{{#if concentrating}}{{localize 'KCS.Concentration'}}{{else}}{{localize 'KCS.RequiresFocus'}}{{/if}}"
+              aria-label="{{localize 'KCS.RequiresFocus'}}"><b>C</b></span>
+      {{/if}}
+      {{#if rolls}}
+        <div class="kcs-rolls">
+          {{#each rolls}}
+            <div class="kcs-roll" title="{{name}}">
+              {{#each damages}}
+                <span class="kcs-damage" title="{{hint}}" aria-label="{{hint}}">
+                  {{#each icons}}{{> ".kcs-element"}}{{/each}}{{formula}}
+                </span>
+              {{/each}}
+              {{#if save}}<b class="kcs-dc" title="{{save.hint}}">{{save.text}}</b>{{/if}}
+            </div>
+          {{/each}}
+        </div>
+      {{/if}}
+      {{#if modifier}}<b class="kcs-attack" title="{{localize 'KCS.Attack'}}"><i class="fa-solid fa-crosshairs"></i>{{modifier}}</b>{{/if}}
+      {{#if ac}}<b class="kcs-ac" title="{{localize 'KCS.Armor'}}">{{ac}}</b>{{/if}}
+    </div>
+    {{#unless unknown}}
+    {{#if cost}}
+      <span class="kcs-legendary-cost" role="img" title="{{localize 'KCS.Monster.Cost'}} · {{cost.value}}"
+            aria-label="{{localize 'KCS.Monster.Cost'}} · {{cost.value}}">
+        {{#each cost.pips}}<i class="fa-solid fa-diamond" aria-hidden="true"></i>{{/each}}
+        {{#if cost.compact}}×{{cost.value}}{{/if}}
+      </span>
+    {{/if}}
+    <div class="kcs-item-tools">
+      {{#if editing}}
+        {{#if configureLegendary}}
+          <button type="button" class="kcs-toggle" data-action="kcs" data-kcs="configureLegendary"
+                  title="{{localize 'KCS.Monster.Configure'}}" aria-label="{{localize 'KCS.Monster.Configure'}} · {{name}}">
+            <i class="fa-solid fa-crown"></i>
+          </button>
+        {{/if}}
+        {{#unless shortcut}}
+          {{#if quantityField}}
+            <input type="number" data-quantity data-kcs="quantity" value="{{amount}}" min="0" required aria-label="{{localize 'KCS.Quantity'}} · {{name}}" title="{{localize 'KCS.Quantity'}}">
+          {{/if}}
+          <button type="button" class="kcs-toggle" data-action="kcs" data-kcs="open" aria-label="{{localize 'KCS.EditItem'}} · {{name}}" title="{{localize 'KCS.EditItem'}}"><i class="fa-solid fa-pen"></i></button>
+          <button type="button" class="kcs-toggle" data-action="kcs" data-kcs="delete" aria-label="{{localize 'KCS.Delete'}} · {{name}}" title="{{localize 'KCS.Delete'}}"><i class="fa-solid fa-trash-can"></i></button>
+        {{/unless}}
+      {{else}}
+      {{#if prep}}
+        <button type="button" class="kcs-toggle" data-action="kcs" data-kcs="prepare" aria-pressed="{{prepared}}"
+                title="{{prepTitle}}{{#if prepared}}{{#unless prepLocked}} · {{localize 'KCS.Unprepare'}}{{/unless}}{{/if}}"
+                aria-label="{{prepTitle}} · {{name}}" {{#if prepLocked}}disabled{{/if}}>
+          {{#if always}}<i class="fa-solid fa-infinity"></i>{{else}}<i class="fa-{{#if prepared}}solid{{else}}regular{{/if}} fa-sun"></i>{{/if}}
+        </button>
+      {{/if}}
+      {{#if attunable}}
+        <button type="button" class="kcs-toggle" data-action="kcs" data-kcs="attune" aria-pressed="{{attuned}}"
+                title="{{#if attuned}}{{localize 'KCS.Attuned'}} · {{localize 'KCS.Unattune'}}{{else}}{{#if required}}{{localize 'KCS.RequiresAttune'}} · {{/if}}{{localize 'KCS.Attune'}}{{/if}}"
+                aria-label="{{#if attuned}}{{localize 'KCS.Unattune'}}{{else}}{{localize 'KCS.Attune'}}{{/if}} · {{name}}">
+          <i class="fa-{{#if attuned}}solid{{else}}regular{{/if}} fa-gem"></i>
+        </button>
+      {{/if}}
+      {{#if equippable}}
+        <button type="button" class="kcs-toggle" data-action="kcs" data-kcs="equip" aria-pressed="{{equipped}}"
+                title="{{#if equipped}}{{localize 'KCS.Equipped'}} · {{localize 'KCS.Unequip'}}{{else}}{{localize 'KCS.Equip'}}{{/if}}"
+                aria-label="{{#if equipped}}{{localize 'KCS.Unequip'}}{{else}}{{localize 'KCS.Equip'}}{{/if}} · {{name}}">
+          <i class="fa-{{#if equipped}}solid{{else}}regular{{/if}} fa-{{#if equipped}}shield-check{{else}}shield{{/if}}"></i>
+        </button>
+      {{/if}}
+      {{#if use}}
+        {{#if canFavorite}}
+        <button type="button" class="kcs-favorite" aria-pressed="{{favorite}}" data-action="kcs" data-kcs="favorite"
+                data-tooltip="KCS.Favorite" aria-label="{{localize 'KCS.Favorite'}} · {{name}}">
+          <i class="fa-{{#if favorite}}solid{{else}}regular{{/if}} fa-star"></i>
+        </button>
+        {{/if}}
+        <button type="button" class="kcs-use" data-action="kcs" data-kcs="{{#if shortcut}}useLegendary{{else}}use{{/if}}"
+                aria-label="{{localize 'KCS.Use'}} {{name}}{{#if cost}} · {{localize 'KCS.Monster.Cost'}} · {{cost.value}}{{/if}}">
+          <i class="fa-solid fa-dice-d20"></i><span>{{localize "KCS.Use"}}</span>
+        </button>
+      {{/if}}
+      {{/if}}
+    </div>
+    {{/unless}}
+  </div>
+{{/inline}}

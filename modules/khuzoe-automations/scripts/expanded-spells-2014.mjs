@@ -1275,16 +1275,33 @@ async function applyMultiProjectile(workflow, item, identifier) {
   );
   const allocations = selected?.result ?? selected;
   if (!allocations?.length) return;
+  const shields = new Map();
+  const missile = identifier === "magic-missile";
   let remaining = config.count;
   for (const allocation of allocations) {
+    if (workflow.aborted || remaining <= 0) break;
     const target = tokenDocument(allocation.document ?? allocation.target ?? allocation);
-    const count = Math.min(remaining, Math.max(0, Number(allocation.value ?? 1)));
+    const count = Math.min(remaining, Math.trunc(Number(allocation.value ?? 1)));
+    if (!target?.actor || !(count > 0)) continue;
+    remaining -= count;
+    // Darts share one Shield decision per actor. Rays and beams each have
+    // their own attack roll and can trigger a reaction only on a hit.
+    if (missile && combatService()?.missileResponse) {
+      const key = target.actor.uuid ?? target.actor;
+      if (!shields.has(key)) {
+        const blocked = await combatService().missileResponse(target);
+        shields.set(key, blocked);
+        if (blocked) khuzoeLog.info("Shield protegge " + target.name + " dai dardi di Magic Missile.");
+      }
+      if (shields.get(key) !== false) continue;
+    }
     for (let index = 0; index < count; index += 1) {
-      const result = await syntheticActivity(activity, [target], {options: {workflowOptions: {khuzoeManualTarget: true}}});
+      if (workflow.aborted) return false;
+      const workflowOptions = {khuzoeManualTarget: true};
+      if (!missile) Object.assign(workflowOptions, {khuzoeProjectile: true, autoRollDamage: "onHit"});
+      const result = await syntheticActivity(activity, [target], {options: {workflowOptions}});
       if (!result || result.aborted) return false;
     }
-    remaining -= count;
-    if (remaining <= 0) break;
   }
 }
 

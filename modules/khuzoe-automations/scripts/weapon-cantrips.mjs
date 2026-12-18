@@ -41,6 +41,6 @@ export async function weaponCantripAttack(workflow, spell, {dice = 0, damageType
   return toolkit().utils.workflowUtils.syntheticItemDataRoll(data, actor, targets, {
     consumeUsage: false, consumeResources: false, spellSlot: false,
     config: {consume: {action: false}},
-    options: {workflowOptions: {targetConfirmation: "none", autoRollAttack: true, autoRollDamage: "always", khuzoeWeaponCantrip: true}}
+    options: {workflowOptions: {targetConfirmation: "none", autoRollAttack: true, autoRollDamage: "onHit", khuzoeWeaponCantrip: true}}
   });
 }

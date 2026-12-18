@@ -1,6 +1,7 @@
 import {canonical,digest} from "./migration.mjs";
 import {scope,values} from "./provider.mjs";
 import {requireGM} from "./migration-world.mjs";
+import {senseSnapshot} from "../sense-ranges.mjs";
 // Keep the exact v2 field layout and hashes. The optional local archive
 // contains only the report's allowlisted mechanical values.
 const finite=v=>typeof v==="number"&&Number.isFinite(v)?v:null;
@@ -30,7 +31,7 @@ export function groups(actor){
   "Abilità":skills(s.skills),"Strumenti":skills(s.tools),
   "Iniziativa":keys(a.init,"mod","total","bonus","ability"),
   "Velocità":keys(a.movement,"walk","fly","climb","swim","burrow","hover","units"),
-  "Sensi":keys(a.senses?.ranges??a.senses,"darkvision","blindsight","tremorsense","truesight"),
+  "Sensi":senseSnapshot(a.senses),
   "Modificatori di tiri e condizioni":special(actor),
   "Resistenze e immunità":["dr","di","dv","ci","idr","idi","idv"].map(k=>[k,list(s.traits?.[k]?.value),s.traits?.[k]?.custom||""]),
   "Competenze e lingue":["languages","armorProf","weaponProf","toolProf"].map(k=>[k,list(s.traits?.[k]?.value),s.traits?.[k]?.custom]),

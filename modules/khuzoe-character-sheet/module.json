@@ -1,0 +1,17 @@
+{
+  "id": "khuzoe-character-sheet",
+  "title": "Khuzoe Character Sheet",
+  "description": "Schede Khuzoe per PG e PNG di D&D 5e con modifica integrata, difese, azioni personalizzabili, inventario e capacità per categoria.",
+  "version": "0.6.6",
+  "authors": [{ "name": "Khuzoe" }],
+  "compatibility": { "minimum": "14.367", "verified": "14.367", "maximum": "14" },
+  "relationships": {
+    "systems": [{ "id": "dnd5e", "type": "system", "compatibility": { "minimum": "5.3.3", "verified": "5.3.3" } }]
+  },
+  "esmodules": ["scripts/main.mjs"],
+  "styles": ["styles/sheet.css"],
+  "languages": [
+    { "lang": "it", "name": "Italiano", "path": "lang/it.json" },
+    { "lang": "en", "name": "English", "path": "lang/it.json" }
+  ]
+}

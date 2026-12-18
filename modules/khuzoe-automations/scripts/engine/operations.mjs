@@ -70,7 +70,7 @@ async function dispel(input,token) {
    if(level>input.level){
      const ability=input.item.actor.system?.attributes?.spellcasting;
      if(!ability)throw Error("Caratteristica magica assente");
-     const rolls=await input.item.actor.rollAbilityCheck(abjurationCheck(input.item.actor,ability),{target:10+level},{create:true});
+     const rolls=await input.item.actor.rollAbilityCheck(abjurationCheck(input.item.actor,ability,10+level),{},{create:true});
      const roll=Array.isArray(rolls)?rolls[0]:rolls;
      if(!(roll?.total>=10+level))continue;
    }

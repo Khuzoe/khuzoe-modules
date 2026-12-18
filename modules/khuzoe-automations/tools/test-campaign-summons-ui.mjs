@@ -133,7 +133,8 @@ async function exercise() {
     let sent = false;
     game.user = {id:"player",isGM:false};
     game.users = new Map(); game.users.activeGM = {id:"gm",isGM:true};
-    ui.notifications.warn = message => warnings.push(message);
+    const {khuzoeLog} = await import("/scripts/diagnostics.mjs");
+    khuzoeLog.warn = message => warnings.push(message);
     window.socketlib = {registerModule: () => ({register() {}, executeAsUser: () => {sent=true; return reply.promise;}})};
     points = [firstPoint,()=>({x:275,y:325})];
     interceptSummon({id:ACTIONS.cast,item},{});
@@ -179,7 +180,7 @@ const server = createServer(async (req,res) => {
   const url = new URL(req.url,"http://127.0.0.1").pathname;
   if (url === "/") { res.setHeader("Content-Type","text/html; charset=utf-8"); res.end(`<!doctype html><body><script src="/pixi.js"></script><script type="module">(${exercise})()</script></body>`); return; }
   if (url === "/pixi.js") { res.setHeader("Content-Type","text/javascript"); res.end(await readFile(pixi)); return; }
-  if (!/^\/scripts\/[a-z\d-]+\.mjs$/.test(url)) {res.writeHead(404).end();return;}
+  if (!/^\/scripts\/(?:[a-z\d-]+\/)*[a-z\d-]+\.mjs$/.test(url)) {res.writeHead(404).end();return;}
   try { const file=await readFile(new URL(".."+url,import.meta.url)); res.setHeader("Content-Type","text/javascript");res.end(file); }
   catch {res.writeHead(404).end();}
 });

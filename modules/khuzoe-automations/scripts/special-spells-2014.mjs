@@ -1,5 +1,5 @@
 import {khuzoeLog} from "./diagnostics.mjs";
-import {activityKey, heatTurn} from "./activity-keys.mjs";
+import {activityKey, fixedSpellSlot, heatTurn} from "./activity-keys.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {damageDealt, whenDamageApplied} from "./damage-adjustment.mjs";
@@ -194,10 +194,17 @@ async function runActivity(item, key, targets, {castLevel = item.system.level, c
   delete itemData.flags.dnd5e.spellLevel;
   const synthetic = utils().itemUtils.syntheticItem(itemData, item.actor);
   const runnable = synthetic.system.activities.get(data._id);
+  // The slot and concentration belong to the initial cast. Suppress only the
+  // usage dialog, independently of the damage roll and target's saving throw.
+  // Chaos Bolt needs its own damage and completion hooks for the next bounce.
   return utils().workflowUtils.syntheticActivityRoll(runnable, targets.map(doc), {
     userId: globalThis.game.user.id, consumeUsage: false, consumeResources: false, spellSlot: false,
-    config: {scaling: 0, consume: {action: false}},
-    options: {workflowOptions: {targetConfirmation: "none", khuzoeSpecial: {internal: key, castLevel, chain}}}
+    dialog: {configure: false}, config: {scaling: false, consume: {action: false}},
+    options: {workflowOptions: {
+      targetConfirmation: "none", khuzoeInternalActivity: key !== "chaosBoltBounce",
+      ...(key === "chaosBoltBounce" ? {autoRollDamage: "onHit"} : {}),
+      khuzoeSpecial: {internal: key, castLevel, chain}
+    }}
   });
 }
 
@@ -219,13 +226,12 @@ export async function prepareSpecialUse(context = {}) {
   if (context.config) {
     context.config.consume = {...context.config.consume, spellSlot: false, resources: false};
     context.config.consumeUsage = false;
-    context.config.scaling = Math.max(0, Number(effectState(effect).castLevel) - Number(item.system.level));
-    // The system uses the chosen slot to derive scaling even when not consumed.
-    const spellLabel = utils().actorUtils.getEquivalentSpellSlotName?.(item.actor, effectState(effect).castLevel);
-    if (spellLabel) context.config.spell = {...context.config.spell, slot: spellLabel};
+    const castLevel = Number(effectState(effect).castLevel) || Number(item.system.level);
+    context.config.scaling = Math.max(0, castLevel - Number(item.system.level));
+    context.config.spell = {...context.config.spell, slot: fixedSpellSlot(item.actor, castLevel)};
     context.config.midiOptions ??= {};
     context.config.midiOptions.workflowOptions ??= {};
-    context.config.midiOptions.workflowOptions.khuzoeSpecial = {castLevel: effectState(effect).castLevel};
+    context.config.midiOptions.workflowOptions.khuzoeSpecial = {castLevel};
   }
 }
 
@@ -353,7 +359,7 @@ async function heatContact(workflow, source, target) {
   if (!choice) return {uuid: target.uuid, contact: true};
   let dropped = choice === "drop";
   if (choice === "hold" || choice === "unable") {
-    const result = await runActivity(item, "heatMetalHeld", [target]);
+    const result = await runActivity(item, "heatMetalHeld", [target], {castLevel: effectState(source).castLevel});
     if (!result || result.aborted) return {uuid: target.uuid, contact: true};
     dropped = choice !== "unable" && tokens(result, "failedSaves").some(t => sameToken(t, target));
   }
@@ -476,7 +482,7 @@ export async function detonateHolyWeapon(workflow) {
     const candidates = sceneCreatureChoices(bearer);
     const selected = candidates.length ? await selectTokens(item, "Scegli le creature da colpire. Conferma senza selezioni per terminarla senza bersagli.", candidates, true) : [];
     if (selected === null) return;
-    const result = selected.length ? await runActivity(item, "holyWeaponBurst", selected) : null;
+    const result = selected.length ? await runActivity(item, "holyWeaponBurst", selected, {castLevel: effectState(source).castLevel}) : null;
     if (selected.length && (!result || result.aborted)) return;
     for (const target of tokens(result, "failedSaves")) {
       // The blindness outlives concentration; do not make it a dependent.

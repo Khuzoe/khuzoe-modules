@@ -2,7 +2,22 @@ import {setup,state,mod,usePass} from './ambiente.mjs';
 import {all,at,main,packs,comparePack,reg,files,saveJSON,output,json,read,engineApi,legacy} from './catalogo.mjs';
 import {isDeepStrictEqual as same} from 'node:util';
 import {rememberDamagePhase, confirmManualDamage} from "../../scripts/damage-adjustment.mjs";
+import {diagnostics,registerDiagnostics} from "../../scripts/automation-runtime.mjs";
 const tests=[],errors=[];
+// On this table extra targets stay selected. Check the recommended maximum
+// and the actual selection separately using the in-memory GM trace.
+async function targetAdvice(a,check,maximum){
+ const settings=game.settings;
+ let change;
+ game.settings={register:(_m,_k,o)=>{change=o.onChange;},get:()=>true};
+ try{registerDiagnostics();}finally{game.settings=settings;}
+ try{
+   await a.prep();
+   const hints=diagnostics.read().flatMap(r=>r.events).filter(e=>e.event==="Bersagli");
+   check("Bersagli selezionati e consigliati",hints.map(e=>[e.target,e.maximum]),[[a.targets.length,maximum]]);
+   check("Selezione mantenuta",[...a.workflow.targets].map(t=>t.uuid),a.targets.map(t=>t.uuid));
+ }finally{change(false);}
+}
 function preview(a, workflow=a.workflow) {
  const [damageItem]=workflow.damageList;
  damageItem.calcDamageOptions={};
@@ -53,7 +68,8 @@ for(let n=62;n<=139;n++){
    }
    const hd={system:{hd:{max:4,spent:1,denomination:'d8'}},async update(p){this.system.hd.spent=p['system.hd.spent'];return this}};
    if(n===138)cat.utils.dialogUtils.selectHitDie=()=>[{document:hd,amount:1}];
-   await a.prep();
+   if(n===74||n===110)await targetAdvice(a,c,n===74?2:6);
+   else await a.prep();
    const ditem={};if(n===108)await pass('itemDamage',{ditem});
    if(n===76)await pass('itemDamageRoll');
    if(n===78)await pass('itemDamageRollBonuses');
@@ -98,7 +114,7 @@ for(let n=62;n<=139;n++){
       if(n===114||n===125)c('Stato associato',item.effects[0].statuses[0],n===114?'incapacitated':'blinded');
       break}
     case 73:c('Danno propagato',roll.formula,'13');c('Salto esclude il primo',of('roll')[0][2].includes(a.target),false);break;
-    case 74:c('Bersagli al secondo livello',w.targets.size,2);c('Stato associato',item.effects[0].statuses,['charmed']);break;
+    case 74:c('Stato associato',item.effects[0].statuses,['charmed']);break;
     case 75:c('Distinzione non morto',state(t).undead,true);fields(t,'di.value','healing');break;
     case 76:c('Tipo scelto su tiro e attività',[w.damageRolls[0].options.type,w.activity.damage.parts[0].types[0]],['acid','acid']);break;
     case 78:prone();c('Bonus a scelta',of('bonus')[0]?.slice(1),['5d6',{damageType:'radiant'}]);break;
@@ -133,7 +149,7 @@ for(let n=62;n<=139;n++){
     case 105:fields(e,'dr.value','physical');fields(e,'dr.bypasses','mgc');break;
     case 106:c('Sacrificio prima della cura',of('roll').map(r=>r[2][0].name),[a.source.name,a.target.name]);c('Cura doppia su tiro 13',heal(a),'26');break;
     case 108:c('Trazione su TS fallito',of('move')[0]?.[2].distance,10);c('Danno annullato se resta lontano',ditem.zero,true);break;
-    case 110:c('Limite su otto bersagli',w.targets.size,6);c('Dadi base della cura',b.healing.number,3);break;
+    case 110:c('Dadi base della cura',b.healing.number,3);break;
     case 115:c('TS periodico',overtime(t)?.includes('saveDC=16'),true);c('Solo colpito',of('ActiveEffect').length,1);break;
     case 116:fields(t,'movement.all','*0');c('Solo TS fallito',of('ActiveEffect').length,1);break;
     case 117:case 133:prone();break;
@@ -141,7 +157,7 @@ for(let n=62;n<=139;n++){
     case 121:fields(e,'dr.value','radiant');c('Ritorsione',[state(e).formula,state(e).damageType],['2d8','necrotic']);break;
     case 124:c('Danno evocato',[state(e).formula,state(e).damageType],['1d8','cold']);linked();break;
     case 127:c('TS e CD normalizzati',overtime(t)?.includes('saveDC=16'),true);fields(t,'abilities.check','-1d6');break;
-    case 129:fields(e,'movement.fly',40);fields(e,'ac.bonus',2);fields(e,'ci.value','charmed');break;
+    case 129:fields(e,'movement.fly',40);fields(e,'ac.bonus',2);fields(e,'ci.value','poisoned');fields(e,'di.value','fire');fields(e,'di.value','poison');break;
     case 130:case 132:c('Spostamento unico',of('move').map(r=>r[2].distance),[10]);break;
     case 134:c('Ferito sotto il massimo base',w.activity.damage.parts[0].denomination,12);break;
     case 135:c('Danni differiti',overtime(t)?.includes('damageRoll=5d4'),true);break;
@@ -401,9 +417,19 @@ for(const n of [2,3])await run(n,'Seconda fonte di PF temporanei e nuovo colpo',
  a.actor.flags[mod]={temporaryHPSource:'altro'};a.actor.system.attributes.hp.temp=7;
  await hit('mwak');c('Ritorsioni complessive con origine cambiata',countRolls(a),n===2?1:2);
 });
+await run(129,'Piani superiori senza seconda scelta',async c=>{
+ const a=setup(129);
+ a.workflow.activity=a.item.system.activities.get(a.item.flags[mod].activityIdentifiers.tashasOtherworldlyGuiseUpper);
+ cat.utils.dialogUtils.buttonDialog=()=>{throw Error("Forma già scelta");};
+ await a.prep();await a.finish();
+ const effect=a.actor.effects[0];
+ c('Forma scelta',state(effect).choice,'upper');
+ c('Immunità ai danni e alle condizioni',[has(effect,'di.value','radiant'),has(effect,'di.value','necrotic'),has(effect,'ci.value','charmed')],[true,true,true]);
+});
 for(const count of [0,1,2])await run(4,'Selezione di '+count+' bersagli',async c=>{
- const a=setup(4,{count});c('Blocco',!!await a.pass('itemPreItemRoll'),count!==1);
- await a.finish();c('Ispirazioni create',a.of('ActiveEffect').length,count===1?1:0);
+ const a=setup(4,{count});c('Blocco',!!await a.pass('itemPreItemRoll'),count===0);
+ if(count)a.workflow.targets.add({...a.target,id:"linked",uuid:"Token.linked"});
+ await a.finish();c('Una ispirazione per destinatario distinto',a.of('ActiveEffect').length,count);
 });
 await run(46,'Tre azioni bonus indipendenti',async c=>{
  const a=setup(46);c('Attività',a.row.acts.map(x=>x.name.split(': ').pop()),['Dash','Disengage','Hide']);c('Costo azione',a.row.acts.map(x=>x.activation.type),['bonus','bonus','bonus']);
@@ -594,7 +620,18 @@ const catalog=all.map(({item,n,d,macros,acts})=>{
   summary:row.summary,scene:row.next,events,activity,dependencies:[...dependencies],suite:row.suite,
   assertions:row.assertions?.length,scenarios:checks.map(t=>t.title),ok:checks.every(t=>t.ok)};
 });
-const routes=engineApi.status();
+// Check every catalog entry. The engine/legacy comparison below covers the
+// 15 step rules. Native effects and passive features have no macro to invoke.
+const catalogStatus=engineApi.status();
+if(catalogStatus.length!==all.length)throw Error("Catalogo incompleto");
+for(const row of catalogStatus){
+ const matches=all.filter(a=>a.d.identifier===row.identifier&&a.d.type===row.type&&a.d.rules===row.rules);
+ // Scenarios 120 and 164 explicitly throw once to verify rollback.
+ const injected=!legacy&&[120,164].includes(matches[0]?.n)?1:0;
+ if(matches.length!==1||!row.registered||row.errors!==injected||(legacy?row.executions:row.legacy))
+   throw Error("Registrazione o percorso non valido · "+JSON.stringify(row));
+}
+const routes=catalogStatus.filter(row=>row.mode==="steps");
 for(const route of routes){
  const entries=all.filter(a=>a.d.identifier===route.identifier&&a.d.type===route.type&&a.d.rules===route.rules);
  if(entries.length!==1||entries[0].macros.length!==1||!route.registered||route.errors

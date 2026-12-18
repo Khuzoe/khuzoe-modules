@@ -401,7 +401,8 @@ export function blockMagicMissile({workflow, ditem} = {}) {
   const identifier = String(workflow?.item?.system?.identifier ?? "").toLowerCase();
   const name = String(workflow?.item?.name ?? "").toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replaceAll(/^-|-$/g, "");
   if (!ditem || (identifier !== "magic-missile" && name !== "magic-missile")) return;
-  const damage = Math.max(0, Number(ditem.hpDamage ?? 0) + Number(ditem.tempDamage ?? 0));
+  // HP deltas are capped by current HP. Shield blocks the entire dart.
+  const damage = appliedDamageAmount(ditem);
   if (damage > 0) adjustAppliedDamage(ditem, -damage);
 }
 

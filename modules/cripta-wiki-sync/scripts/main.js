@@ -27,7 +27,7 @@ import { normalizeActiveEffectChangesV14, normalizeActiveEffectSourceV14 } from 
 import { buildFoundrySyncContract } from "./services/sync-contract.js";
 import { applySkillTreeActorPlan, createSkillTreeSyncQueue, isArchivedSkillTree, isSharedSkillTree, isSkillTreeSyncLeader, planSkillTreeActor, summarizeSkillTreePlans, validateSkillTreeSnapshot } from "./services/skill-tree-sync.js";
 import { createOverrideSummary, formatOverrideSummary, planSiteOverrideState, recordOverrideOutcome } from "./services/site-override-state.js";
-import { readSpellPreparation, spellPreparationForWiki } from "./services/dnd5e-fields.js";
+import { readDnd5eSenses, readSpellPreparation, spellPreparationForWiki } from "./services/dnd5e-fields.js";
 import { isTemporaryWikiActor } from "./services/actor-sync-eligibility.mjs";
 import { createSiteIconSync, createSiteIconViews, iconEtag, siteIconPath, SITE_ICON_FLAG } from "./services/site-item-icons.mjs";
 
@@ -6981,8 +6981,8 @@ function getActorMovementValue(actor, key) {
 }
 
 function getActorSensesData(actor) {
-    const senses = actor?.system?.attributes?.senses || {};
-    return Object.fromEntries(Object.entries(senses)
+    const { ranges = {} } = readDnd5eSenses(actor?.system?.attributes?.senses);
+    return Object.fromEntries(Object.entries(ranges)
         .filter(([, value]) => Number(typeof value === "object" && value ? value.value : value) > 0)
         .map(([key, value]) => [key, Number(typeof value === "object" && value ? value.value : value) || 0]));
 }

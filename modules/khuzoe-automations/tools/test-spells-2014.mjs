@@ -429,7 +429,7 @@ assert.equal(boomingWeaponData.system.activities.attack.damage.parts.length, 1, 
 assert.deepEqual(boomingRollOptions.options.workflowOptions, {
   targetConfirmation: "none",
   autoRollAttack: true,
-  autoRollDamage: "always",
+  autoRollDamage: "onHit",
   khuzoeWeaponCantrip: true
 });
 assert.equal(boomingWeaponData.system.activities.attack.damage.parts[0].number, 2);

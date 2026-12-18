@@ -79,7 +79,7 @@ function validateItem(document, filename) {
     for (const change of effect.system?.changes ?? []) {
       const value = String(change.value ?? "");
       assert.notEqual(change.key, "macro.tokenMagic", `${filename}/${effect.name}: dipendenza TokenMagic residua`);
-      assert.notEqual(change.key, "system.attributes.senses.darkvision", `${filename}/${effect.name}: percorso darkvision pre-v14`);
+      assert.doesNotMatch(change.key, /^system\.(?:attributes\.)?senses\.(darkvision|blindsight|tremorsense|truesight)$/, `${filename}/${effect.name} usa un percorso obsoleto per i sensi`);
       assert.notEqual(change.key, "system.bonuses.All-Attacks", `${filename}/${effect.name}: percorso bonus attacchi non valido`);
       assert.doesNotMatch(value, /(^|,\s*)saveRemove\s*=\s*true(?=\s*,|$)/i, `${filename}/${effect.name}: saveRemove OverTime legacy`);
       assert.doesNotMatch(value, /(^|,\s*)failRemove\s*=\s*true(?=\s*,|$)/i, `${filename}/${effect.name}: failRemove OverTime legacy`);

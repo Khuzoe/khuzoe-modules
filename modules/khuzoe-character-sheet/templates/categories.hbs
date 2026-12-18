@@ -1,0 +1,62 @@
+<div class="kcs-org-top">
+  <i class="fa-solid fa-folder-tree"></i>
+  <h2>{{localize "KCS.Category.Organize"}}</h2>
+  <span>{{actorName}}</span>
+  <button type="button" data-command="cancel" aria-label="{{localize 'KCS.Close'}}"><i class="fa-solid fa-xmark"></i></button>
+</div>
+<div class="kcs-org-body">
+  <div class="kcs-org-left">
+    <h3>{{localize "KCS.Category.Title"}}</h3>
+    <div class="kcs-org-add">
+      <input type="text" data-new maxlength="{{max}}" autocomplete="off" autofocus
+             aria-label="{{localize 'KCS.Category.New'}}" placeholder="{{localize 'KCS.Category.New'}}">
+      <button type="button" data-command="add" title="{{localize 'KCS.Add'}}" aria-label="{{localize 'KCS.Add'}}">
+        <i class="fa-solid fa-plus"></i>
+      </button>
+    </div>
+    <div class="kcs-org-folders"></div>
+    <template>
+      <button type="button" data-command="select" aria-pressed="false">
+        <i class="fa-solid fa-folder"></i><span></span><small></small>
+      </button>
+    </template>
+    <div class="kcs-org-none"><i class="fa-solid fa-inbox"></i>{{none}}<small></small></div>
+  </div>
+  <div class="kcs-org-right">
+    <div class="kcs-org-tools">
+      <h3>{{localize "KCS.Page.actions"}}</h3>
+      <label>
+        <i class="fa-solid fa-pen"></i>
+        <input type="text" data-rename maxlength="{{max}}" autocomplete="off"
+               aria-label="{{localize 'KCS.Category.Rename'}}" title="{{localize 'KCS.Category.Rename'}}">
+      </label>
+      <button type="button" data-command="up" title="{{localize 'KCS.Category.Up'}}" aria-label="{{localize 'KCS.Category.Up'}}">
+        <i class="fa-solid fa-arrow-up"></i>
+      </button>
+      <button type="button" data-command="down" title="{{localize 'KCS.Category.Down'}}" aria-label="{{localize 'KCS.Category.Down'}}">
+        <i class="fa-solid fa-arrow-down"></i>
+      </button>
+      <button type="button" data-command="delete" title="{{localize 'KCS.Category.Delete'}}" aria-label="{{localize 'KCS.Category.Delete'}}">
+        <i class="fa-solid fa-trash-can"></i>
+      </button>
+    </div>
+    <label class="kcs-org-search">
+      <i class="fa-solid fa-magnifying-glass"></i>
+      <input type="search" autocomplete="off" aria-label="{{localize 'KCS.Category.Search'}}" placeholder="{{localize 'KCS.Category.Search'}}">
+    </label>
+    <div class="kcs-org-items">
+      {{#each actions}}
+        <button type="button" data-command="assign" data-item="{{id}}" aria-pressed="false">
+          <img alt="" src="{{img}}" loading="lazy" draggable="false">
+          <span>{{name}}<small></small></span><i class="fa-solid fa-check"></i>
+        </button>
+      {{/each}}
+      <div class="kcs-org-empty">{{#if actions.length}}{{localize "KCS.NoResults"}}{{else}}{{localize "KCS.Empty"}}{{/if}}</div>
+    </div>
+  </div>
+</div>
+<div class="kcs-org-foot">
+  <span role="alert"></span>
+  <button type="button" data-command="cancel">{{localize "KCS.Category.Cancel"}}</button>
+  <button type="button" data-command="save"><i class="fa-solid fa-check"></i>{{localize "KCS.Category.Save"}}</button>
+</div>

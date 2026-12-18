@@ -37,7 +37,8 @@ globalThis.game = {
     register(module, key, config) { settings.set(`${module}.${key}`, config.default); },
     get(module, key) { return settings.get(`${module}.${key}`); }
   },
-  modules: new Map([["khuzoe-automations", {active: true}], ["cat", {active: true}]]),
+  // This suite supplies the CAT API and collects its registered callbacks.
+  modules: new Map([["khuzoe-automations", {active: true}],["cat",{active:true}]]),
   user: {id: "gm", isGM: true},
   users: [],
   actors: []

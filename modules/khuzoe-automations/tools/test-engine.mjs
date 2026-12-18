@@ -9,14 +9,16 @@ import {services} from "../scripts/engine/services.mjs";
 const pilots = [26, 56, 64, 66, 75, 78, 80, 85, 89, 97, 110, 122, 132, 134, 159];
 const items = all.filter(a => pilots.includes(a.n));
 const sorted = rows => rows.map(a => [a.identifier, a.rules, a.type].join("|")).sort();
-const pilotStatus = () => engineApi.status().filter(row => row.mode === "steps");
-assert.deepEqual(sorted(pilotStatus()), sorted(items.map(a => a.d)));
+assert.deepEqual(sorted(engineApi.status()), sorted(all.map(a => a.d)));
+assert.deepEqual(sorted(engineApi.status().filter(row => row.mode === "steps")), sorted(items.map(a => a.d)));
 assert.equal(all.length, 177);
 assert.equal(reg.length, 182);
 assert.ok(engineApi.status().every(row => row.registered && row.enabled));
-const pilotKeys = new Set(sorted(pilotStatus()));
-const rules = engineApi.rules().filter(rule => pilotKeys.has([rule.identifier, rule.rules, rule.type].join("|")))
-  .map(({identifier, rules, type, events, allowInternal}) => ({identifier, rules, type, events, ...(allowInternal === undefined ? {} : {allowInternal})}));
+// The compiler accepts step definitions. The public catalog additionally
+// exposes UI metadata and event/native rules handled by other adapters.
+const rules = engineApi.rules().filter(row => row.mode === "steps")
+  .map(({uuid, notes, mode, ...definition}) => definition);
+assert.deepEqual(sorted(rules), sorted(items.map(a => a.d)));
 const copy = rules.find(r => r.identifier === "fly");
 copy.events.finish[0].params.seconds = 5;
 assert.equal(engineApi.rules().find(r => r.identifier === "fly").events.finish[0].params.seconds, 600);

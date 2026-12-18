@@ -16,6 +16,7 @@ const damage={acid:"acido",bludgeoning:"contundenti",cold:"freddo",fire:"fuoco",
  restrained:"trattenuto",prone:"prono",petrified:"pietrificato",blinded:"accecato",deafened:"assordato",exhaustion:"indebolimento"};
 const flags=["advantage","disadvantage","grants","superSaver","magicResistance","potentCantrip","concentrationSaveBonus","min","CR","senses"];
 const flagLabels=["Vantaggio","Svantaggio","Concede","Super Saver","Resistenza magica","Trucchetto potente","Bonus concentrazione","Minimo","CR","Sensi"];
+export const flagLabel=(i,j)=>flagLabels[j]+" ("+namespaces[i]+")";
 const terms={...skills,...abilities,...damage,all:"tutti",attack:"attacco",ability:"caratteristica",skill:"abilità",save:"TS",check:"prova",
  deathSave:"TS morte",concentration:"concentrazione",advantage:"vantaggio",disadvantage:"svantaggio",bonus:"bonus",rwak:"rwak",mwak:"mwak",rsak:"rsak",msak:"msak"};
 export const code=value=>typeof value==="string"&&/^[a-z][a-z0-9_-]{0,40}$/i.test(value)&&!/[0-9A-Za-z]{16}/.test(value)?value:null;
@@ -81,7 +82,7 @@ export function mechanical(group,raw){
    });break;
   }
   case MODIFIERS:
-   raw.forEach((block,i)=>block.forEach((node,j)=>flagsOf(out,node,flagLabels[j]+" ("+namespaces[i]+")")));
+   raw.forEach((block,i)=>block.forEach((node,j)=>flagsOf(out,node,flagLabel(i,j))));
    break;
   case "Bonus":
    raw.forEach(([k,...v],i)=>entries(out,label(terms,k,i)+" · ",["attacco","danno","TS","prova","abilità","CD"],v));break;
@@ -131,17 +132,18 @@ export function ref(id){
 export function describe(fields){
  return Object.fromEntries(Object.entries(fields).filter(([,v])=>v&&typeof v==="object").map(([g,v])=>[g,mechanical(g,v)]));
 }
-export function differences(before,after){
+export function differenceEntries(before,after){
  const lines=[];
  for(const k of new Set([...Object.keys(before),...Object.keys(after)])){
   const a=Object.hasOwn(before,k)?before[k]:null,b=Object.hasOwn(after,k)?after[k]:null;
   if(canonical(a)===canonical(b))continue;
   const delta=Number.isFinite(a)&&Number.isFinite(b)?" ("+signed(Math.round((b-a)*1000)/1000)+")":"";
   const side=v=>v==null&&[a,b].some(x=>["attivo","disattivo","presente"].includes(x))?"assente":asText(v);
-  lines.push(k+"  "+side(a)+" → "+side(b)+delta);
+  lines.push({key:k,from:a,to:b,text:k+"  "+side(a)+" → "+side(b)+delta});
  }
  return lines;
 }
+export const differences=(before,after)=>differenceEntries(before,after).map(d=>d.text);
 export function displayValues(details){
  return Object.entries(details??{}).map(([k,v])=>k+" = "+asText(v));
 }

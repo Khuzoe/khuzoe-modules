@@ -1,4 +1,5 @@
 import {normalizeAutomationData} from "../scripts/pack-normalization.mjs";
+import {nativeSenseKey} from "../scripts/sense-ranges.mjs";
 import {mkdir, readFile, readdir, writeFile} from "node:fs/promises";
 import {existsSync} from "node:fs";
 import {fileURLToPath} from "node:url";
@@ -69,7 +70,7 @@ function normalizeChange(change, item) {
   const result = clone(change);
   result.type = result.type ?? modeTypes.get(Number(result.mode)) ?? "custom";
   delete result.mode;
-  if (result.key === "system.attributes.senses.darkvision") result.key = "system.attributes.senses.ranges.darkvision";
+  result.key = nativeSenseKey(result.key);
   if (result.key === "macro.tokenMagic") return [];
   if (result.key === "flags.midi-qol.OverTime") result.value = normalizeOverTime(result.value, item.system.identifier);
   if (result.key === "system.bonuses.All-Attacks") {

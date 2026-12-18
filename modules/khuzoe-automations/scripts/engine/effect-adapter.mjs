@@ -2,6 +2,7 @@ import {toolkit} from "../runtime/provider.mjs";
 import {rollTargetSavingThrow} from "../target-saves.mjs";
 import {withDocumentLock} from "../operation-locks.mjs";
 import {distanceInScene} from "../movement-compat.mjs";
+import {nativeSenseKey} from "../sense-ranges.mjs";
 
 import {updateDocumentSafely} from "../cat-compat.mjs";
 export {updateDocumentSafely as writeSpellDocument};
@@ -28,7 +29,7 @@ export function effectChanges(steps,token) {
   const feet=n=>distanceInScene(n,token);
   return steps.flatMap(([op,a,b])=>{
     switch(op) {
-      case "field":return change(a,b[0],b[1]);
+      case "field":return change(nativeSenseKey(a),b[0],b[1]);
       case "mode":return midi(a);
       case "cap":return modes.map(m=>move(m,feet(a),"downgrade"));
       case "score":return change("system.abilities."+a+".value",b,"override");
@@ -54,7 +55,7 @@ export function effectChanges(steps,token) {
       case "deathSave": return midi("advantage.deathSave");
       case "skill": return change("system.skills."+a+".bonuses.check",b);
       case "speedMin": return move(a,feet(b),"upgrade");
-      case "sense": return change("system.attributes.senses."+a,feet(b),"upgrade");
+      case "sense": return change("system.attributes.senses.ranges."+a,feet(b),"upgrade");
       case "floor": return change("system.attributes.ac.min",a,"upgrade");
       case "armor": return change("system.attributes.ac.calc",a,"override");
       case "ac": return change("system.attributes.ac.bonus",a);
