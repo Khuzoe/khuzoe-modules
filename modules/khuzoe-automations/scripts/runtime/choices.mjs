@@ -1,9 +1,14 @@
-import {escape,values,scope} from "./provider.mjs";
+import {doc,escape,values,scope} from "./provider.mjs";
+import {pickSceneTargets} from "./scene-targets.mjs";
 let socket;
-// The remote endpoint displays plain text only. It accepts neither callbacks nor
-// document updates and returns indices or numbers, never executable values.
-function show({title,text,labels,fields}){
+// The remote endpoint accepts only plain text, numeric fields and token IDs.
+// It receives neither callbacks nor document updates.
+function show({title,text,labels,fields,targets}){
  if(typeof title!=="string"||typeof text!=="string"||text.length>8192)return null;
+ if(targets){
+   if(!Array.isArray(targets.ids)||!targets.ids.length)return null;
+   return pickSceneTargets({title,text,sceneId:targets.sceneId,ids:targets.ids,max:targets.max,allowEmpty:targets.allowEmpty});
+ }
  const choices=Array.isArray(labels)?labels:[],inputs=Array.isArray(fields)?fields:[];
  if([...choices,...inputs].some(x=>typeof x?.label!=="string"))return null;
  const buttons=choices.map(({label},i)=>({label:escape(label),action:"khuzoe-choice-"+i,callback:()=>i}));
@@ -48,13 +53,26 @@ const selectDocumentDialog=(t,c,list,o)=>buttonDialog(t,c,list.map(d=>[d.name,d]
 export const dialogUtils={buttonDialog,confirm,selectDocumentDialog,selectAmounts,
  confirmUseItem:(item,opts)=>confirm(item.name,opts?.content??"Usare "+item.name+"?",opts),
  async selectTargetDialog(t,c,docs,o={}){
-   if(o.type==="selectAmount")return {result:await quantities(t,c,docs,()=>o.maxAmount,o)??[]};
-   if(o.type==="multiple"){
-     const selected=await request(t,c,o,{fields:docs.map(d=>({label:d.name,check:true}))});
-     return {result:docs.filter((_,i)=>selected?.[i]===true)};
+   if(!docs?.length)return null;
+   // Projectile allocation is only between tokens already targeted by the
+   // spell. A single target takes all projectiles without another prompt.
+   if(o.type==="selectAmount"){
+     if(docs.length===1)return {result:[{document:docs[0],value:o.maxAmount}]};
+     const allocations=await quantities(t,c,docs,()=>o.maxAmount,o);
+     return {result:(allocations??[]).map(({document,amount})=>({document,value:amount}))};
    }
-   const result=await selectDocumentDialog(t,c,docs,o);
-   return result?{result}:null;
+   const scene=doc(docs[0])?.parent;
+   if(!scene?.tokens)return null;
+   const allowed=new Map(docs.filter(d=>doc(d)?.actor&&doc(d).parent===scene&&scene.tokens.get(doc(d).id)===doc(d))
+      .map(d=>[doc(d).id,d]));
+   if(!allowed.size)return null;
+   const multiple=o.type==="multiple",max=multiple?Math.min(o.maxAmount??allowed.size,allowed.size):1;
+   const answer=await request(t,c,o,{targets:{sceneId:scene.id,ids:[...allowed.keys()],max,allowEmpty:multiple&&!!o.allowEmpty}});
+   if(!Array.isArray(answer)||answer.length>max||new Set(answer).size!==answer.length)return null;
+   const selected=answer.map(id=>allowed.get(id));
+   if(selected.some(d=>!doc(d)?.actor||scene.tokens.get(doc(d).id)!==doc(d)))return null;
+   if(!selected.length&&(!multiple||!o.allowEmpty))return null;
+   return {result:multiple?selected:selected[0]};
  },
  async numberDialog(t,c,field,o){
    const opts=field.options??{};

@@ -1,5 +1,6 @@
 import {list,doc,state,hp,caster,each,live,context,affect,prompt,choose,askText,tell,save,throwDice,resolveCast,resolveRoll,outcome,logFailure,discard} from "./spell-tools.mjs";
 import {growth,formula} from "./spell-plans.mjs";
+import {dialogUtils} from "../runtime/choices.mjs";
 import {restoreGroup} from "./restoration.mjs";
 import {health,heal} from "./spell-health.mjs";
 import {makeArea,relocate,unlock,identify,bookmark,inspectLocations,geometry} from "./spell-scene.mjs";
@@ -116,7 +117,8 @@ async function process(i,s){
  if(op==="backlash"){await throwDice(i,"{4}d6+@mod","Riduzione del danno");return;}
  if(op==="barbs"){
    await throwDice(i,"1d20","Conserva il risultato più basso");
-   const t=await choose(i,"Vantaggio successivo",list(globalThis.canvas?.scene?.tokens).filter(t=>t.actor&&t.object?.visible));
+   const {result:t}=(await dialogUtils.selectTargetDialog(i.item.name,"Scegli a chi dare vantaggio.",
+     list(globalThis.canvas?.scene?.tokens).filter(t=>t.actor&&t.object?.visible)))??{};
    if(t)return affect(i,t,{seconds:60,changes:[["attackAdvantage"],["saveAdvantage","all"],["checkAdvantage","all"]],expiry:["1Attack","1Check","1Save"]});
    return;
  }

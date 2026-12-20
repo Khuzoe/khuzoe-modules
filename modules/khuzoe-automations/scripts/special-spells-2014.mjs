@@ -151,7 +151,7 @@ async function buttons(item, prompt, entries, actor = item.actor) {
 async function selectTokens(item, prompt, candidates, multiple = false) {
   const selection = await utils().dialogUtils.selectTargetDialog(item.name, prompt, candidates, {
     userId: owner(item.actor), type: multiple ? "multiple" : "one", displayDistance: false,
-    skipDeadAndUnconscious: false, maxAmount: multiple ? candidates.length : 1
+    skipDeadAndUnconscious: false, maxAmount: multiple ? candidates.length : 1, allowEmpty: multiple
   });
   if (!selection?.result) return null;
   return (Array.isArray(selection.result) ? selection.result : [selection.result]).map(doc).filter(Boolean);

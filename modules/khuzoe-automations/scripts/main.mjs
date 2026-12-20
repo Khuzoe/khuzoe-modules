@@ -42,7 +42,7 @@ import {applySpellSightRules, checkShadowBladeQuantity, breakCharmOnHarm, enhanc
 import {clearSpellConsent, expandedFlameMotion, resolveWardingBondTransfers} from "./expanded-spells-2014.mjs";
 import {triggerZone} from "./engine/zones.mjs";
 import {registerSpellTerrainType, registerPersistentSpellAreas, moveSpellAreas} from "./persistent-spell-areas.mjs";
-import {reserveResources, refundResources} from "./resource-transactions.mjs";
+import {reserveResources, refundResources, commitResources} from "./resource-transactions.mjs";
 import {runSyntheticActivityData, runSyntheticActivity, khuzoeRegistrationApi, markSnapshotActivityAborted, prepareManualActivity, preferOwnEffect} from "./activity-compat.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {prepareTemporaryHPUpdate, preserveTemporaryDamageSource, rememberTemporaryDamage} from "./temporary-hp.mjs";
@@ -593,22 +593,48 @@ function itemActivity(item, id) {
   return item?.system?.activities?.get?.(id);
 }
 
+// Internal utility activities do not transfer their effects in native combat.
+// Copy the prepared effect onto the bard, leaving the Item's template intact.
+async function createBladeEffect(item, id, result) {
+  const data = item.effects?.get(id)?.toObject();
+  if (!data) throw Error("Effetto mancante su Blade Flourish");
+  delete data._id;
+  data.origin = item.uuid;
+  data.transfer = false;
+  const defensive = id === DEFENSIVE_FLOURISH_EFFECT_ID;
+  normalizeBladeFlourishEffect(data, defensive ? "sourceStart" : "sourceEnd");
+  if (defensive) data.system.changes = [
+    {key: "system.attributes.ac.bonus", value: String(result), priority: 20, type: "add"}
+  ];
+  const [created] = await toolkit().utils.effectUtils.createEffects(item.actor, [data], {rules: "2014"});
+  if (!created) throw Error("Effetto di Blade Flourish non confermato");
+  return created;
+}
+
 async function applyBladeFlourishMovement({workflow, document, token}) {
   return withDocumentLock(document, "applyBladeFlourishMovement", async () => {
-  if (!isEligibleBladeAttack(workflow)) return;
-  const context = getCombatContext(token ?? workflow.token);
-  if (!canUseBladeFlourishNow(context.token, context.combatData)) return;
-  if (bladeUsedThisTurn(document, "movementStamps", context.tokenId, context.combatData)) return;
+    if (!isEligibleBladeAttack(workflow)) return;
+    const context = getCombatContext(token ?? workflow.token);
+    if (!canUseBladeFlourishNow(context.token, context.combatData)) return;
+    // A second attack can still flourish if the first missed or was declined.
+    // Arm it before checking the separate, once-per-turn movement bonus.
+    if (workflow.wrapDamageRoll && workflow.hitTargets?.size === 1) {
+      workflow.wrapDamageRoll(BLADE_FLAG_SCOPE, (config, roll) =>
+        rollBladeFlourish({workflow, document, token: context.token}, config, roll));
+    }
+    if (bladeUsedThisTurn(document, "movementStamps", context.tokenId, context.combatData)) return;
 
-  const activity = itemActivity(document, BLADE_MOVEMENT_ACTIVITY_ID);
-  if (!activity) return;
-  const result = await runSyntheticActivity(
-    activity,
-    context.token ? [context.token] : [],
-    {consumeUsage: false, consumeResources: false, spellSlot: false}
-  );
-  if (!result || result.aborted) return false;
-  await stampBladeUse(document, "movementStamps", context.tokenId, context.combatData);
+    const activity = itemActivity(document, BLADE_MOVEMENT_ACTIVITY_ID);
+    if (!activity) return;
+    const result = workflow.wrapDamageRoll
+      ? await createBladeEffect(document, BLADE_MOVEMENT_EFFECT_ID)
+      : await runSyntheticActivity(
+        activity,
+        context.token ? [context.token] : [],
+        {consumeUsage: false, consumeResources: false, spellSlot: false}
+      );
+    if (!result || result.aborted) return false;
+    await stampBladeUse(document, "movementStamps", context.tokenId, context.combatData);
   });
 }
 
@@ -678,11 +704,11 @@ async function applyDefensiveFlourish(item, token, result) {
   );
 }
 
-async function applyMobileFlourish(item, sourceToken, targetToken, result) {
+async function applyMobileFlourish(item, sourceToken, targetToken, result, native = false) {
   const activity = itemActivity(item, MOBILE_FLOURISH_ACTIVITY_ID);
   if (!activity || !targetToken) return;
 
-  await runSyntheticActivity(
+  if (!native) await runSyntheticActivity(
     activity,
     [targetToken],
     {consumeUsage: false, consumeResources: false, spellSlot: false}
@@ -724,11 +750,16 @@ async function selectSlashingFlourishTarget(sourceToken, primaryTarget) {
   return selection?.result ?? null;
 }
 
-async function applySlashingFlourish(item, sourceToken, primaryTarget, result, damageType) {
+async function applySlashingFlourish(item, sourceToken, primaryTarget, result, damageType, nativeRoll) {
   const activity = itemActivity(item, SLASHING_FLOURISH_ACTIVITY_ID);
   if (!activity || !sourceToken || result <= 0) return;
   const secondaryTarget = await selectSlashingFlourishTarget(sourceToken, primaryTarget);
   if (!secondaryTarget) return;
+  if (nativeRoll) {
+    const properties = new Set(nativeRoll.options.properties ?? []);
+    return combatService().applyTokenDamage([{value:result, type:damageType, properties}], result,
+      new Set([secondaryTarget]), item);
+  }
 
   const activityData = toolkit().utils.activityUtils.getDamageModifiedActivityData(
     activity,
@@ -743,8 +774,7 @@ async function applySlashingFlourish(item, sourceToken, primaryTarget, result, d
   );
 }
 
-async function applyBladeFlourish({workflow, document, actor, token}) {
-  return withDocumentLock(document, "applyBladeFlourish", async () => {
+async function chooseBladeDie({workflow, document, actor, token}) {
   if (!isEligibleBladeAttack(workflow)) return;
   const hitTargets = getWorkflowTargetDocuments(workflow, "hitTargets");
   if (hitTargets.length !== 1) return;
@@ -763,25 +793,105 @@ async function applyBladeFlourish({workflow, document, actor, token}) {
   const flourish = await chooseBladeFlourish();
   if (!flourish) return;
 
-  const useMastersFlourish = Boolean(mastersFlourish)
-    && await chooseMastersFlourish(document, usesRemaining);
-  const formula = useMastersFlourish ? "1d6" : getBardicInspirationFormula(actor);
-  const damageType = flourishDamageType(workflow);
+  let free = false;
+  if (mastersFlourish) {
+    if (workflow.wrapDamageRoll && usesRemaining > 0) {
+      const die = await toolkit().utils.dialogUtils.buttonDialog(
+        "Master's Flourish", "<p>Scegli il dado da aggiungere ai danni.</p>",
+        [["1d6 gratuito", "free"], [getBardicInspirationFormula(actor) + " · Bardic Inspiration", "inspiration"]]
+      );
+      if (!die) return;
+      free = die === "free";
+    } else free = await chooseMastersFlourish(document, usesRemaining);
+  }
+  if (workflow.done || workflow.aborted || !canUseBladeFlourishNow(context.token, context.combatData)) return;
+  const formula = free ? "1d6" : getBardicInspirationFormula(actor);
+  const receipt = free ? null : await reserveResources(actor, {item: bardicInspiration, workflow});
+  if (!free && !receipt) {
+    khuzoeLog.warn("Blade Flourish · Ispirazione bardica non disponibile.");
+    return;
+  }
+  return {context, flourish, formula, receipt, target: hitTargets[0]};
+}
 
-  const receipt = useMastersFlourish ? null : await reserveResources(actor, {item: bardicInspiration});
-  if (!useMastersFlourish && !receipt) return;
-  try { await toolkit().utils.workflowUtils.bonusDamage(workflow, formula, {damageType}); }
-  catch (error) { await refundResources(receipt); throw error; }
-  const result = flourishDamageResult(workflow);
+async function finishBladeFlourish(document, {context, flourish, target}, result, damageType, nativeRoll) {
   await stampBladeUse(document, "flourishStamps", context.tokenId, context.combatData);
 
   if (flourish === "defensive") {
+    if (nativeRoll) return createBladeEffect(document, DEFENSIVE_FLOURISH_EFFECT_ID, result);
     await applyDefensiveFlourish(document, context.token, result);
   } else if (flourish === "mobile") {
-    await applyMobileFlourish(document, context.token, hitTargets[0], result);
+    await applyMobileFlourish(document, context.token, target, result, !!nativeRoll);
   } else if (flourish === "slashing") {
-    await applySlashingFlourish(document, context.token, hitTargets[0], result, damageType);
+    await applySlashingFlourish(document, context.token, target, result, damageType, nativeRoll);
   }
+}
+
+// The player may change the weapon's damage type in the dialog. Match the
+// final selection and physical properties before evaluation and chat posting.
+Hooks.on("dnd5e.postDamageRollConfiguration", (rolls, config) => {
+  if (!config?.workflow?.wrapDamageRoll || (rolls?.length ?? 0) < 2) return;
+  const bonus = rolls.find(r => r.options?.khuzoeBladeFlourish);
+  if (!bonus) return;
+  const base = rolls[0].options;
+  if (base?.type) bonus.options.type = base.type;
+  if (base?.properties) bonus.options.properties = Array.from(base.properties);
+});
+
+async function rollBladeFlourish(input, config, roll) {
+  const {workflow, document} = input;
+  return withDocumentLock(document, "applyBladeFlourish", async () => {
+    let choice;
+    try { choice = await chooseBladeDie(input); }
+    catch (error) {
+      console.error("Khuzoe | Scelta Blade Flourish", error);
+      khuzoeLog.warn("Blade Flourish · Verifica l’Ispirazione bardica. Proseguo con i danni dell’arma.");
+    }
+    if (!choice) return workflow.aborted || workflow.done ? [] : roll();
+    const {formula, receipt} = choice;
+    let rolled = false;
+    try {
+      if (workflow.aborted || workflow.done) return [];
+      const type = flourishDamageType(workflow);
+      config.rolls = [...(config.rolls ?? []), {
+        parts: [formula], data: {}, situational: false,
+        options: {type, types: [type], properties: [], khuzoeBladeFlourish: true}
+      }];
+      const rolls = await roll();
+      if (!rolls?.length || workflow.aborted || workflow.done) return [];
+      const bonus = rolls.find(r => r.options?.khuzoeBladeFlourish);
+      if (!Number.isFinite(bonus?.total)) {
+        khuzoeLog.warn("Blade Flourish · Il tiro non include il dado. Ispirazione non spesa.");
+        return rolls;
+      }
+      rolled = true;
+      // The weapon roll is already published. A follow-up failure must not
+      // discard it or cause a second damage roll or resource debit.
+      try {
+        await commitResources(receipt);
+        await finishBladeFlourish(document, choice, bonus.total, bonus.options.type, bonus);
+      } catch (error) {
+        console.error("Khuzoe | Blade Flourish", error);
+        khuzoeLog.warn("Blade Flourish · Verifica l’effetto aggiuntivo. Il dado è già incluso nei danni.");
+      }
+      return rolls;
+    } finally {
+      if (!rolled) await refundResources(receipt);
+    }
+  });
+}
+
+// The external CAT/Midi path still supplies its own post-roll bonus API.
+async function applyBladeFlourish(input) {
+  const {workflow, document} = input;
+  if (workflow?.wrapDamageRoll) return;
+  return withDocumentLock(document, "applyBladeFlourish", async () => {
+    const choice = await chooseBladeDie(input);
+    if (!choice) return;
+    const damageType = flourishDamageType(workflow);
+    try { await toolkit().utils.workflowUtils.bonusDamage(workflow, choice.formula, {damageType}); }
+    catch (error) { await refundResources(choice.receipt); throw error; }
+    await finishBladeFlourish(document, choice, flourishDamageResult(workflow), damageType);
   });
 }
 

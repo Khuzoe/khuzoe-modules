@@ -1672,16 +1672,17 @@ function horizontalBoundsAvoidingFoundryUi() {
   let right = window.innerWidth - padding;
   const selectors = [
     "#scene-controls",
-    // V14 navigation is a vertical left dock. Reserve its visible controls
-    // horizontally, never the full-height flex menus as a top obstruction.
-    "#scene-navigation .scene",
-    "#scene-navigation-expand",
     "#sidebar",
     "#sidebar-content.expanded",
     "#players",
     "#camera-views.vertical",
     "#smalltime-app"
   ];
+  // The camera column already reserves the docked scene picker. Its flyout
+  // should cover the bar temporarily without resizing or moving it.
+  if (!document.getElementById("scene-navigation")?.closest("#khuzoe-token-stats-scenes")) {
+    selectors.push("#scene-navigation .scene", "#scene-navigation-expand");
+  }
 
   const elements = document.querySelectorAll(selectors.join(","));
   for (const element of elements) {

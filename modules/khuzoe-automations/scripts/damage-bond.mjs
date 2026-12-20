@@ -294,19 +294,10 @@ async function chooseRecipient(item, protectedActor, recipients, damage) {
     return confirmed ? recipient : null;
   }
 
-  const buttons = recipients.map(recipient => [
-    recipient.name,
-    recipient.actorUuid,
-    {image: recipient.img}
-  ]);
-  buttons.push(["Non trasferire", false, {image: "icons/svg/cancel.svg"}]);
-  const selected = await toolkit().utils.dialogUtils.buttonDialog(
-    item.name,
-    message,
-    buttons,
-    {displayAsRows: true, userId}
-  );
-  return recipients.find(recipient => recipient.actorUuid === selected) ?? null;
+  const selected = await toolkit().utils.dialogUtils.selectTargetDialog(
+    item.name, message, recipients.map(recipient => recipient.token), {type: "one", userId});
+  const token = tokenDocument(selected?.result);
+  return recipients.find(recipient => recipient.tokenUuid === token?.uuid) ?? null;
 }
 
 async function applyTransferredDamage(item, sourceActor, recipient, amount, {kind = "transfer"} = {}) {

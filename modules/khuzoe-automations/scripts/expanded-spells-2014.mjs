@@ -1380,17 +1380,18 @@ async function applyAntagonize(workflow, item) {
     (weapon.type === "weapon" ? values(weapon.system.activities) : [])
       .filter(activity => activity.type === "attack" && activity.attack?.type?.value === "melee"));
   const targets = sceneCreatureChoices(compelled).filter(token => !sameTokenReference(token, compelled));
-  const pairs = attacks.flatMap(activity => targets.map(target => ({activity, target})));
-  if (!pairs.length) return fallback();
-  const selected = await toolkit().utils.dialogUtils.buttonDialog(item.name, "Scegli l’attacco in mischia e il bersaglio della reazione obbligata.",
-    pairs.map((pair, index) => [`${pair.activity.name}: ${pair.target.name}`, String(index)]), {displayAsRows: true});
-  if (selected === false || selected === null || selected === undefined) return fallback();
-  const pair = pairs[Number(selected)];
-  if (!pair) return fallback();
+  if (!attacks.length || !targets.length) return fallback();
+  const {dialogUtils} = toolkit().utils;
+  const attack = attacks.length === 1 ? attacks[0] : await dialogUtils.buttonDialog(item.name,
+    "Scegli l’attacco in mischia della reazione obbligata.", attacks.map(activity => [activity.name, activity]));
+  if (!attack) return fallback();
+  const selected = await dialogUtils.selectTargetDialog(item.name,
+    `Scegli il bersaglio di ${attack.name}.`, targets, {type: "one"});
+  if (!selected?.result) return fallback();
   const receipt = await reserveResources(compelled.actor, {reaction: true});
   if (!receipt) return fallback();
   try {
-    const result = await runSyntheticActivity(pair.activity, [pair.target], {options: {workflowOptions: {khuzoeManualTarget: true}}});
+    const result = await runSyntheticActivity(attack, [selected.result], {options: {workflowOptions: {khuzoeManualTarget: true}}});
     if (!result || result.aborted) { await refundResources(receipt); return fallback(); }
   } catch (error) { await refundResources(receipt); throw error; }
 }

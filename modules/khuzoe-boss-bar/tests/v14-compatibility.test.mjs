@@ -7,7 +7,7 @@ const moduleRoot = new URL("../", import.meta.url);
 
 test("manifest targets Foundry V14", () => {
   const manifest = JSON.parse(readFileSync(new URL("module.json", moduleRoot), "utf8"));
-  assert.equal(manifest.version, "0.5.4");
+  assert.equal(manifest.version, "0.5.5");
   assert.equal(manifest.compatibility.minimum, "14");
   assert.equal(manifest.compatibility.verified, "14.367");
   assert.equal(manifest.relationships.systems[0].id, "dnd5e");
@@ -29,6 +29,7 @@ test("registers a personal top/bottom anchor and reserves the V14 side panels", 
     canvas: { tokens: { controlled: [] } },
     console,
     document: {
+      getElementById: () => null,
       querySelectorAll: () => sidePanels
     },
     game: {
@@ -83,6 +84,7 @@ test("registers a personal top/bottom anchor and reserves the V14 side panels", 
   assert.equal(bounds.width, 652);
 
   const css = readFileSync(new URL("styles/khuzoe-boss-bar.css", moduleRoot), "utf8");
+  assert.match(css, /#khbb-root\s*\{[^}]*z-index:\s*calc\(var\(--z-index-app,\s*30\)\s*-\s*1\)/);
   assert.match(css, /\.khbb-anchor-top[\s\S]*flex-direction: column;/);
   assert.match(css, /\.khbb-anchor-bottom[\s\S]*flex-direction: column-reverse;/);
   assert.match(source, /#sidebar-content\.expanded/);

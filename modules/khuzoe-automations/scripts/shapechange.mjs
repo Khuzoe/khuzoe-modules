@@ -10,6 +10,7 @@ import {calculateWildShapeOverflow} from "./wild-shape.mjs";
 const MODULE = "khuzoe-automations";
 const FLAG = "shapechange";
 const TOKEN_FLAG = "shapechangeActor";
+const DELTA_PENDING = "shapechangeDeltaPending";
 const VERSION = "0.27.0";
 const wrapped = Symbol("khuzoeShapechangeRevert");
 const pending = new WeakMap();
@@ -368,11 +369,29 @@ export async function revertShapechange(actorUuid, userId) {
     const isForm = token.actorId === actor.id;
     const isRestored = token.actorId === state.original.actorId && token.flags?.[MODULE]?.[TOKEN_FLAG] === actor.uuid;
     if (!isForm && !isRestored) fail("Il token è stato modificato dopo Shapechange: la copia di recupero è stata conservata.");
+    const replacement = foundry.data.operators.ForcedReplacement.create;
+    const {delta, ...appearance} = state.original;
+    const hasDelta = !appearance.actorLink && delta != null;
     if (isForm) {
-      const replacement = foundry.data.operators.ForcedReplacement.create;
-      const update = Object.fromEntries(Object.entries(clone(state.original)).map(([key, value]) =>
+      // v14 computes the diff against the previous, linked token. Its ActorDelta
+      // does not exist until the update that detaches it has completed.
+      const update = Object.fromEntries(Object.entries(clone(appearance)).map(([key, value]) =>
         [key, value && typeof value === "object" ? replacement(value) : value]));
+      if (hasDelta) update[`flags.${MODULE}.${DELTA_PENDING}`] = actor.uuid;
       await token.update(update, {khuzoeShapechange: true});
+    }
+    if (token.actorId !== base.id || token.actorLink !== appearance.actorLink || !token.actor) {
+      fail("Ritorno alla forma originale interrotto. La copia di recupero è stata conservata.");
+    }
+    // Clear the pending marker in the same write as the delta. A retry after
+    // losing the response must never replay it over restored uses or HP.
+    if (hasDelta && (isForm || token.flags?.[MODULE]?.[DELTA_PENDING] === actor.uuid)) {
+      if (!token.delta) fail("Dati del token non pronti. La copia di recupero è stata conservata.");
+      await token.update({delta: replacement(clone(delta)), [`flags.${MODULE}.${DELTA_PENDING}`]: foundry.data.operators.ForcedDeletion.create()},
+        {khuzoeShapechange: true});
+      if (token.flags?.[MODULE]?.[DELTA_PENDING] || !token.actor || token.actorId !== base.id || token.actorLink) {
+        fail("Ripristino dei dati del token interrotto. La copia di recupero è stata conservata.");
+      }
     }
     // ActorDelta mutations can replace the synthetic Actor and its effect maps.
     // Resolve each effect from its current parent, and deduplicate by full UUID
@@ -445,7 +464,11 @@ async function checkLifetimes() {
   for (const actor of values(game.actors).filter(actor => stateOf(actor))) {
     const state = stateOf(actor);
     const token = await fromUuid(state.targetUuid);
-    if (token?.actorId !== actor.id) continue;
+    if (token?.actorId !== actor.id) {
+      if (token?.actorId === state.original.actorId && token.flags?.[MODULE]?.[TOKEN_FLAG] === actor.uuid)
+        await endOnGm(actor);
+      continue;
+    }
     const concentration = await fromUuid(state.concentrationUuid);
     if (!concentration || concentration.disabled || concentration.duration?.expired || Number(game.time.worldTime) >= state.expiresAt
       || Number(actor.system.attributes.hp.value) <= 0 || state.mass&&Number(actor.system.attributes.hp.temp)<=0) await endOnGm(actor);

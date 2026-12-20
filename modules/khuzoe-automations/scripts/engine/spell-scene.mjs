@@ -1,8 +1,9 @@
-import {prompt,choose,escape,doc,caster,tell,throwDice,list,hp,affect,askText} from "./spell-tools.mjs";
+import {prompt,choose,doc,caster,tell,throwDice,list,hp,affect,askText} from "./spell-tools.mjs";
 import {beginZone} from "./zones.mjs";
 import {linkSpell} from "./effect-adapter.mjs";
 import {sceneUnitsPerFoot} from "../geometry.mjs";
 import {growth} from "./spell-plans.mjs";
+import {dialogUtils} from "../runtime/choices.mjs";
 export async function makeArea(i,s){
  if(!s.area||i.cancelled())return;
  const area={...s.area,seconds:s.seconds,level:s.level,focus:s.concentration};
@@ -28,12 +29,12 @@ export async function relocate(i,s){
  if(!scene||scene!==globalThis.canvas?.scene)return;
  const grid=scene.grid.size;
  const others=list(scene.tokens).filter(t=>t.object?.visible&&!tokens.includes(t));
- const options=others.map((t,n)=>'<option value="'+n+'">'+escape(t.name)+'</option>').join("");
- const f=await prompt(i,'<p>'+escape(tokens.map(t=>t.name).join(", "))+'</p>'+
- '<label class="form-group">Destinazione<select name="anchor"><option value="">Spostamento relativo in caselle</option>'+options+'</select></label>'+
+ const f=await prompt(i,(others.length?'<label class="form-group">Sposta rispetto a un token sulla mappa<input type="checkbox" name="anchor"></label>':'')+
  ['X · destra','Y · basso','Quota · variazione nelle unità della scena'].map((l,n)=>'<label class="form-group">'+l+'<input type="number" step="any" name="p'+n+'" value="0"></label>').join(""),"Sposta");
  if(!f||i.cancelled()||canvas.scene!==scene)return;
- const dest=f.get("anchor")!==""?others[Number(f.get("anchor"))]:null;
+ const anchor=!!f.get("anchor");
+ const dest=anchor?(await dialogUtils.selectTargetDialog(i.item.name,"Scegli il token di destinazione.",others))?.result:null;
+ if(anchor&&(!dest||i.cancelled()||canvas.scene!==scene))return;
  const dx=(dest?dest.x-first.x:0)+Number(f.get("p0"))*grid;
  const dy=(dest?dest.y-first.y:0)+Number(f.get("p1"))*grid;
  const dz=(dest?dest.elevation-first.elevation:0)+Number(f.get("p2"));

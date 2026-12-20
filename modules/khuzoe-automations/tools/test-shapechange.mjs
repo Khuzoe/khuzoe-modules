@@ -7,6 +7,27 @@ import {createRequire} from "node:module";
 const app = new URL("../../../../App/resources/app/", import.meta.url);
 const utils = await import(new URL("common/utils/helpers.mjs", app));
 const operators = await import(new URL("common/data/operators.mjs", app));
+const {ActorDeltaField} = await import(new URL("common/documents/token.mjs", app));
+const {EmbeddedCollectionDeltaField} = await import(new URL("common/data/fields.mjs", app));
+// Run the installed v14 diff for a retained embedded item. Stub only schema
+// validation and the item document, not collection lookup or diff traversal.
+const itemField = Object.create(EmbeddedCollectionDeltaField.prototype, {
+  name: {value: "items"}, fieldPath: {value: "delta.items"}, validate: {value: () => null}
+});
+const deltaField = Object.create(ActorDeltaField.prototype, {
+  name: {value: "delta"}, fieldPath: {value: "delta"}, validate: {value: () => null},
+  get: {value: key => key === "items" ? itemField : null}
+});
+function checkDeltaDiff(token, delta) {
+  const options = token.actorLink ? {} : {_deltaModel: {
+    parent: token, items: {createDocument: () => ({updateSource: () => ({})})}
+  }};
+  const source = {delta: {items: [{_id: "local"}]}};
+  deltaField._updateDiff("delta", delta, options, {model: token, source, failure: {fields: {}}, diff: {}});
+}
+assert.throws(() => checkDeltaDiff({actorLink: true}, operators.ForcedReplacement.create({
+  items: [{_id: "local", name: "Original"}]
+})), /createDocument/);
 const handlers = new Map();
 globalThis.Hooks = {
   on(name, fn) { const list = handlers.get(name) ?? []; list.push(fn); handlers.set(name, list); return fn; },
@@ -124,13 +145,21 @@ function actorData(id, overrides = {}) {
 function token(actor, id, scene, linked = true) {
   const document = {id, uuid: `Scene.${scene.id}.Token.${id}`, documentName: "Token", parent: scene,
     actorId: actor.id, actorLink: linked, flags: {untouched: {value: 2}}, name: actor.name,
-    ...actor.prototypeToken.toObject(), x: 100, y: 200, delta: {_id: actor.id, system: {attributes: {hp: {value: 17}}}},
+    ...actor.prototypeToken.toObject(), x: 100, y: 200, delta: linked ? null : {
+      _id: id, system: {attributes: {hp: {value: 17}}}, items: [{_id: "local", name: "Token only"}],
+      effects: [{_id: "retained", disabled: false}, {_id: "removed", _tombstone: true}]
+    },
     actor, hidden: false, updateCount: 0,
     toObject() { const {actor, parent, updateCount, ...data} = this; return clone(Object.fromEntries(Object.entries(data).filter(([, v]) => typeof v !== "function"))); },
     async update(updates) {
       if (this.failSwap && updates.actorId !== actor.id) throw new Error("swap failure");
+      // v14 computes the diff against the *current* actorLink. While linked,
+      // Token.delta is null so the nested collection has no createDocument.
+      if (updates.delta) checkDeltaDiff(this, updates.delta);
+      if (updates.delta) assert.equal(this.actorLink, false);
       const next = apply(this.toObject(), updates); Object.assign(this, next); this.updateCount++;
       if ("actorId" in updates || "actorLink" in updates) {
+        this.delta = this.actorLink ? null : {_id: this.id, items: [], effects: []};
         this.actor = this.actorLink ? game.actors.get(this.actorId) : this.originalSynthetic;
         if (!this.actorLink) {
           uuidRegistry.set(this.actor.uuid, this.actor);
@@ -235,6 +264,10 @@ for (const linked of [true, false]) for (const self of [true, false]) {
   assert.equal(original.items.get("retained").system.activities.get("use").uses.spent, 3);
   assert.equal(original.system.attributes.hp.value, (linked ? 20 : 17) - 6);
   assert.equal(original.system.attributes.hp.temp, 0);
+  if (!self) {
+    assert.equal(f.caster.system.spells.spell1.value, 3);
+    assert.equal(f.caster.system.attributes.hp.value, 20);
+  }
   assert.equal(original.effects.has("concentration"), false);
   assert.equal(game.actors.has(changed.id), false);
   assert.equal(await mod.revertShapechange(id, player.id), null);
@@ -291,6 +324,39 @@ await assert.rejects(mod.revertShapechange(recoveryUuid, player.id), /lost respo
 assert.equal(recoveryOriginal.system.spells.spell1.value, 2);
 await mod.revertShapechange(recoveryUuid, player.id);
 assert.equal(recoveryOriginal.system.spells.spell1.value, 2, "Retry after restoration does not spend resources twice");
+
+// An existing .7 transformation on a different, unlinked token must survive
+// an interruption on either side of the second write.
+for (const committed of [false, true]) {
+  f = await fixture(false, false);
+  const saved = f.target.toObject().delta;
+  const targetActor = f.target.actor;
+  const formUuid = await mod.transformShapechange(f.data, player.id);
+  const form = await fromUuid(formUuid);
+  form.system.spells.spell1.value = 2;
+  const update = f.target.update.bind(f.target);
+  let attempts = 0;
+  f.target.update = async data => {
+    if (data.delta && ++attempts === 1) {
+      if (committed) await update(data);
+      throw Error("interrupted restore");
+    }
+    return update(data);
+  };
+  await assert.rejects(mod.revertShapechange(formUuid, player.id), /interrupted restore/);
+  assert.equal(await fromUuid(formUuid), form);
+  assert.equal(f.target.actorLink, false);
+  assert.ok(f.caster.effects.has("concentration"));
+  assert.equal(targetActor.system.spells.spell1.value, 3);
+  await mod.revertShapechange(formUuid, player.id);
+  assert.equal(attempts, committed ? 1 : 2);
+  assert.equal(f.target.actor, targetActor);
+  assert.deepEqual(f.target.delta, saved);
+  assert.equal(f.target.flags["khuzoe-automations"].shapechangeDeltaPending, undefined);
+  assert.equal(targetActor.system.spells.spell1.value, 2);
+  assert.equal(f.caster.system.spells.spell1.value, 3);
+  assert.equal(await fromUuid(formUuid), null);
+}
 
 f = await fixture();
 const canceledWorkflow = {actor: f.caster, item: f.spell, token: f.target, targets: new Set(),

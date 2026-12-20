@@ -144,7 +144,9 @@ globalThis.cat = {
     queryUtils: {firstOwner() { return "player"; }},
     dialogUtils: {
       async confirm() { return true; },
-      async buttonDialog() { return selectedActorUuid; }
+      async selectTargetDialog(_title, _message, allowed) {
+        return {result: allowed.find(t => t.actor.uuid === selectedActorUuid)};
+      }
     },
     tokenUtils: {
       getCombatData() { return {inCombat: false}; },

@@ -28,7 +28,7 @@ function fixture(anchor = "top") {
   const state = {version:1,entries:[{id:"boss",name:"Boss",pct:1}],updatedAt:1};
   const observer = class {constructor(callback){this.callback=callback;}disconnect(){}observe(target){observations.push(target.id);}};
   const context = vm.createContext({console, canvas:{}, document:{
-    getElementById:id => id === "khbb-root" ? root : id === "interface" ? shell : null,
+    getElementById:id => id === "khbb-root" ? root : id === "interface" ? shell : selectors.get("#"+id)?.[0] ?? null,
     querySelectorAll:query => [...new Set(query.split(",").flatMap(s=>selectors.get(s.trim()) || []))]
   },game:{user:{id:"gm",isGM:true},i18n:{localize:k=>k},settings:{get:(_id,key)=>key === "screenAnchor" ? anchor : state,async set(){}}},
     Hooks:{once(){},on(){}},ResizeObserver:observer,MutationObserver:observer,
@@ -60,6 +60,23 @@ test("V14 vertical navigation is reserved horizontally rather than below its ful
   assert.equal(f.root.style.top,"10px");assert.equal(f.root.style.left,"318px");assert.equal(f.root.style.width,"568px");
   for(const node of f.selectors.get("#scene-navigation .scene"))node.visibility="hidden";
   f.run("applyRootPosition()");assert.equal(f.root.style.left,"102px");
+});
+
+test("the scene picker overlays the bar without shifting its anchor or shrinking it", () => {
+  const f=fixture();
+  f.add("#camera-views.vertical","camera-views",0,0,240,800);
+  const nav=f.add("#scene-navigation","scene-navigation",229,10,320,350,true);
+  nav.closest=selector=>selector==="#khuzoe-token-stats-scenes" ? {} : null;
+  f.run("applyRootPosition()");
+  const {left,width}=f.root.style;
+  assert.equal(left,"254px");
+  f.add("#scene-navigation .scene","scene",243,15,300,32,true);
+  f.run("applyRootPosition()");
+  assert.equal(f.root.style.left,left);
+  assert.equal(f.root.style.width,width);
+  nav.closest=()=>null;
+  f.run("applyRootPosition()");
+  assert.equal(f.root.style.left,"557px");
 });
 
 test("legacy horizontal navigation still has room, but full-height containers do not", () => {

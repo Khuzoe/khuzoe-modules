@@ -29,6 +29,9 @@ import {intelligenceEvasion,cancelCampaignAttack} from "../campaign-features.mjs
 const notice=msg=>khuzoeLog.info("Khuzoe · "+msg);
 const queue=actionQueue(notice);
 const open=new Map(),preparing=new Map();
+// Keep optional roll handlers off the data D&D5e copies to a dialog. Each
+// attempt (including a retry after Cancel) gets its own config and callback.
+const damageSteps=new WeakMap();
 const counters={started:0,completed:0,aborted:0,errors:0,attacks:0,damage:0,saves:0};
 const profile=Object.freeze({autoApplyDamage:"yesCard",enforceReactions:"all",reactionTimeout:30,autoCheckHit:"all",
  autoCheckSaves:"all",singleConcentrationRoll:true,autoRollDamage:"none",defaultSaveMultiplier:0.5,
@@ -79,6 +82,10 @@ export class Flow {
  setAttackRoll(roll){this.attackRoll=roll;this.attackTotal=roll.total;this.attackRolls=[roll];Object.assign(this,critical(roll));}
  checkHits(){return checkHits(this);}
  setDamageRolls(rolls){this.damageRolls=values(rolls);this.damageTotal=this.damageRolls.reduce((sum,r)=>sum+Number(r.total),0);}
+ wrapDamageRoll(key,step){
+   if(!damageSteps.has(this))damageSteps.set(this,new Map());
+   damageSteps.get(this).set(key,step);
+ }
  queueTargetSaveRoll({target,rollInfo}){
    const ability=rollInfo.abilities[0];
    return {promise:requestRoll(target.actor,"save",ability,{origin:this.itemCardId&&!doc(target)?.hidden?{source:this.itemCardId,target:uuid(target)}:undefined,dc:this.castData.saveDC,advantage:saveAdvantage(this,target.actor,ability)||magicWard(target.actor,this)})};
@@ -225,9 +232,15 @@ async function damage(w,roll,config){
      if(config.critical?.allow!==false&&w.attackRoll)config.isCritical=w.isCritical;
      if(await signal("preDamageRoll",w,w.activity,config)===false){stage(w,"damage");return [];}
      await signal("premades.preDamageRoll",w,w.activity,config);
-     const rolls=await roll();
-     if(!rolls?.length){stage(w,"damage");return [];}
      if(w.aborted||w.done)return [];
+     let run=roll;
+     for(const step of damageSteps.get(w)?.values()??[]){
+       const next=run;
+       run=()=>step(config,next);
+     }
+     const rolls=await run();
+     if(w.aborted||w.done)return [];
+     if(!rolls?.length){stage(w,"damage");return [];}
      counters.damage++;w.setDamageRolls(rolls);await finish(w);
      return w.damageRolls;
    }catch(e){await problem(w,e);return [];}

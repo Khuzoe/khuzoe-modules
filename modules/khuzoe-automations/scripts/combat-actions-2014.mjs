@@ -359,17 +359,13 @@ async function chooseGrappler(item, target, effects) {
   if (!choices.length) return null;
   if (choices.length === 1) return choices[0];
 
-  const selected = await toolkit()?.utils?.dialogUtils?.buttonDialog?.(
+  const selected = await toolkit()?.utils?.dialogUtils?.selectTargetDialog?.(
     item.name,
     "Scegli da quale creatura tentare di liberarti.",
-    choices.map(choice => [
-      choice.source.name ?? choice.source.actor?.name ?? "Creatura",
-      choice.effect.uuid,
-      {image: choice.source.texture?.src ?? choice.source.actor?.img}
-    ]),
-    {displayAsRows: true, userId: ownerUserId(actorOf(target))}
+    choices.map(choice => choice.source),
+    {type: "one", userId: ownerUserId(actorOf(target))}
   );
-  return choices.find(choice => choice.effect.uuid === selected) ?? null;
+  return choices.find(choice => choice.source === selected?.result) ?? null;
 }
 
 export async function useGrappleEscape({workflow, item} = {}) {

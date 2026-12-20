@@ -6,6 +6,7 @@ import {CANNON_SIZE, canReturnWithNythera, MODULE, cannonModes, feature, isProp,
 import {ballistaAttackFormula, objectPower} from "./summon-models.mjs";
 import {actorTurn, dismiss, markCasterAction, redeployCannon, sendSummon, summonToken, summonsOf, turnId} from "./summon-service.mjs";
 import {pickPoint, select, summonDialog} from "./summon-dialog.mjs";
+import {pickSceneTargets} from "./runtime/scene-targets.mjs";
 
 const statePath = "flags." + MODULE + ".campaignSummon.";
 const bonusPath = "flags." + MODULE + ".summonBonus";
@@ -131,8 +132,16 @@ export async function controlSummon(item, def, action, args, user) {
   if (def.key === "hand" && action === "command" && !manualHand && state.castTurn && state.castTurn === actorTurn(owner))
     throw Error("La Mano può usare l’azione bonus dal turno successivo. All’evocazione dispone dello Schiaffone iniziale.");
   if (chosen.some(a => Number(a.system.attributes.hp.value) <= 0)) throw Error("La torretta è disattivata.");
-  const targetLists = chosen.map(a => [...new Set(args.targets?.[a.id] ?? [])].map(id => scene.tokens.get(id)).filter(t => t?.actor));
-  if (targetLists.some(list => !list.length)) throw Error("Scegli i bersagli per ogni evocazione.");
+  // Recheck the player's snapshot before charging the bonus action on the GM.
+  const targetLists = chosen.map(a => {
+    const ids = args.targets?.[a.id];
+    if (!Array.isArray(ids) || !ids.length) throw Error("Scegli i bersagli per ogni evocazione.");
+    const list = [...new Set(ids)].map(id => scene.tokens.get(id));
+    if (list.some(t => !t?.actor || (t.hidden && !user.isGM))) throw Error("Bersaglio non disponibile.");
+    if ((def.key === "hand" || (action !== "detonate" && summonState(a).mode === "ballista")) && list.length !== 1)
+      throw Error("Questo attacco richiede un solo bersaglio.");
+    return list;
+  });
   const useBonus = action === "command", previous = useBonus ? await spendBonus(owner, manualHand) : null;
   let used = false;
   try {
@@ -221,25 +230,13 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
   }
   const targets = {};
   if (["firstStrike","command","detonate"].includes(action)) {
-    const selected = new Set(values(game.user.targets).map(t => (t.document ?? t).id));
-    const tokens = values(scene.tokens).filter(t => t.actor && (!t.hidden || game.user.isGM));
+    if (!scene || scene !== globalThis.canvas?.scene) return;
     for (const a of chosen) {
-      if (def.key === "hand") {
-        const ids = tokens.filter(t => selected.has(t.id)).map(t => t.id);
-        if (!ids.length) {
-          if (action !== "firstStrike") khuzoeLog.info("Seleziona un bersaglio sulla scena, poi usa Schiaffone Tonante.");
-          return;
-        }
-        targets[a.id] = ids;
-        continue;
-      }
-      const fields = select("targets","Bersagli · selezione multipla",tokens.map(t => [t.id,t.name])).replace('name="targets"', 'name="targets" multiple size="6"');
-      const form = await summonDialog(a.name, fields, action === "firstStrike" ? "Schiaffone iniziale" : "Usa", el => {
-        for (const o of el.querySelectorAll("option")) o.selected = selected.has(o.value);
-      });
-      if (!form) return;
-      targets[a.id] = form.getAll("targets");
-      if (!targets[a.id].length) throw Error("Scegli almeno un bersaglio.");
+      const single = def.key === "hand" || (action !== "detonate" && summonState(a)?.mode === "ballista");
+      const ids = await pickSceneTargets({sceneId: scene.id, title: a.name, max: single ? 1 : scene.tokens.size},
+        chosen.length === 1);
+      if (!ids?.length || scene !== globalThis.canvas?.scene) return;
+      targets[a.id] = ids;
     }
   }
   return sendSummon(item, action, {sceneId: scene?.id, summons: chosen.map(a => a.uuid), mode, targets, castRequest, manualHand: def.key === "hand" && action === "command"});
