@@ -1,3 +1,4 @@
+import {plans as legacy} from "./blocks/legacy-spells.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {runSyntheticActivityData} from "./activity-compat.mjs";
@@ -184,25 +185,26 @@ async function greaseSave(region, token, pass, context = {}) {
     const key = `${token.id}:${pass}`;
     const stamps = region.flags?.[MODULE]?.areaStamps ?? {};
     // Grease requires a save on every entry, not merely the first one per turn.
-    if (pass === "end" && turn && stamps[key] === turn) return;
-    const item = await fromUuid(area.itemUuid);
-    if (!item) return;
-    const result = await runSyntheticActivityData({
-      _id: "KhzGreaseRepeat1", type: "save", name: `${item.name}: equilibrio`,
-      activation: {type: "special", override: true}, consumption: {targets: [], spellSlot: false},
-      duration: {units: "inst", override: true}, range: {units: "any", override: true},
-      target: {override: true, prompt: false, affects: {type: "creature", count: "1"}, template: {}},
-      save: {ability: ["dex"], dc: {calculation: "", formula: String(area.saveDC)}},
-      damage: {parts: [], onSave: "none"}, effects: [], midiProperties: {automationOnly: true}
-    }, item, [token]);
-    if (!result || result.aborted) return false;
-    if (values(result?.failedSaves).some(target => doc(target)?.uuid === token.uuid)) {
-      await toolkit().utils.actorUtils.applyConditions(token.actor, ["prone"]);
-    }
-    if (pass === "end" && turn) await updateDocumentSafely(region, {[`flags.${MODULE}.areaStamps`]: {
-      ...Object.fromEntries(Object.entries(region.flags?.[MODULE]?.areaStamps ?? {}).filter(([, stamp]) => stamp === turn)), [key]: turn
-    }});
-    return true;
+    return legacy.run("legacy.grease.move",{phase:pass,turn:turn??null,seen:stamps[key]===turn,dc:area.saveDC??null},{
+      "save.roll":async({ability,dc})=>{
+        const item=await fromUuid(area.itemUuid);
+        if(!item)return null;
+        const result=await runSyntheticActivityData({
+          _id:"KhzGreaseRepeat1",type:"save",name:item.name+": equilibrio",
+          activation:{type:"special",override:true},consumption:{targets:[],spellSlot:false},
+          duration:{units:"inst",override:true},range:{units:"any",override:true},
+          target:{override:true,prompt:false,affects:{type:"creature",count:"1"},template:{}},
+          save:{ability:[ability],dc:{calculation:"",formula:String(dc)}},
+          damage:{parts:[],onSave:"none"},effects:[],midiProperties:{automationOnly:true}
+        },item,[token]);
+        if(!result||result.aborted)return null;
+        return !values(result.failedSaves).some(target=>doc(target)?.uuid===token.uuid);
+      },
+      "condition.apply":({status})=>toolkit().utils.actorUtils.applyConditions(token.actor,[status]),
+      "turn.record":()=>updateDocumentSafely(region,{[`flags.${MODULE}.areaStamps`]:{
+        ...Object.fromEntries(Object.entries(region.flags?.[MODULE]?.areaStamps??{}).filter(([,stamp])=>stamp===turn)),[key]:turn
+      }})
+    });
   });
 }
 

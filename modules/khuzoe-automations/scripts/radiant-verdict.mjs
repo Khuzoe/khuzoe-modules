@@ -4,6 +4,7 @@ import {runSyntheticActivityData} from "./activity-compat.mjs";
 import {commitResources, drainVerdictSlots, refundResources, reserveResources, spellPools} from "./resource-transactions.mjs";
 import {rollTargetSavingThrow} from "./target-saves.mjs";
 
+import {plans} from "./blocks/legacy-party.mjs";
 export const VERDICT_ID = "boon-del-verdetto-radiante";
 export const VERDICT_VERSION = "0.28.24";
 export const VERDICT_ACTIVITIES = Object.freeze({use: "KhzVerdictUse001", pact: "KhzVerdictPact01", damage: "KhzVerdictDmg001"});
@@ -25,14 +26,8 @@ export function prepareVerdictCritical(config) {
     if (adjustedRolls.has(options)) continue;
     adjustedRolls.add(options);
     const threshold = Number(options.criticalSuccess ?? activity.criticalThreshold ?? 20);
-    options.criticalSuccess = Math.max(2, (Number.isFinite(threshold) ? threshold : 20) - 1);
+    options.criticalSuccess=plans.runSync("campaign.critical",{threshold:Number.isFinite(threshold)?threshold:20});
   }
-}
-
-function smiteDice(level, type, empowered) {
-  const bonus = Number(type === "undead" || type === "fiend");
-  const maximum = empowered ? 7 + Number(type === "undead") : 5 + bonus;
-  return Math.min(level + 1 + bonus, maximum);
 }
 
 async function payForSmite(workflow, actor, target, selection, boon, dealDamage) {
@@ -46,7 +41,9 @@ async function payForSmite(workflow, actor, target, selection, boon, dealDamage)
   }
   try {
     const type = toolkit().utils.actorUtils.typeOrRace(target.actor);
-    const applied = await dealDamage(`${smiteDice(pool.level, type, Boolean(boon))}d8`);
+    const applied=await plans.run("campaign.smite",{level:pool.level,type:type??null,empowered:!!boon},{
+      "damage.addDice":({count,sides})=>dealDamage(count+"d"+sides)
+    });
     if (applied) return {actor, target, level: pool.level, receipt, boon};
   } catch (error) {
     await refundResources(receipt);
@@ -58,15 +55,24 @@ async function payForSmite(workflow, actor, target, selection, boon, dealDamage)
 
 async function cutTheWeave({actor, target, level, receipt, boon}) {
   if (level < 4) return;
-  const dc = 8 + Number(actor.system.attributes.prof) + Number(actor.system.abilities.cha.mod);
-  const save = await rollTargetSavingThrow(target, "con", dc, {isMagicSave: true, saveItemUuid: boon.uuid});
-  if (!save || save.success) return;
-  const roll = await new Roll("1d4").evaluate();
-  const lost = await drainVerdictSlots(target.actor, roll.total, receipt);
-  if (!lost) throw new Error("Taglio nella trama · Impossibile aggiornare gli slot del bersaglio.");
-  const details = lost.map(pool => `${pool.count} di ${pool.level}°${pool.pact ? " del Patto" : ""}`);
-  const flavor = details.length ? `Taglio nella trama · Slot persi: ${details.join(", ")}` : "Taglio nella trama · Nessuno slot disponibile";
-  await roll.toMessage({speaker: ChatMessage.getSpeaker({actor: target.actor, token: target}), flavor});
+  let roll,lost;
+  await plans.run("campaign.weave",{level,proficiency:Number(actor.system.attributes.prof),charisma:Number(actor.system.abilities.cha.mod)},{
+    "save.roll":async({ability,dc,magic})=>(await rollTargetSavingThrow(target,ability,dc,{isMagicSave:magic,saveItemUuid:boon.uuid}))?.success??null,
+    "dice.roll":async({count,sides})=>{
+      roll=await new Roll(count+"d"+sides).evaluate();
+      return roll.total;
+    },
+    "slot.drain":async({count})=>{
+      lost=await drainVerdictSlots(target.actor,count,receipt);
+      if(!lost)throw new Error("Taglio nella trama · Impossibile aggiornare gli slot del bersaglio.");
+      return true;
+    },
+    "slot.report":async()=>{
+      const details=lost.map(pool=>pool.count+" di "+pool.level+"°"+(pool.pact?" del Patto":""));
+      const flavor=details.length?"Taglio nella trama · Slot persi: "+details.join(", "):"Taglio nella trama · Nessuno slot disponibile";
+      await roll.toMessage({speaker:ChatMessage.getSpeaker({actor:target.actor,token:target}),flavor});
+    }
+  });
 }
 
 export async function addDivineSmiteDamage(workflow, actor, target, selection) {

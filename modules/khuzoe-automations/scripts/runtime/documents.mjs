@@ -185,7 +185,13 @@ export function automationService(supported){
      if(data.system[k]!==undefined)system[k]=data.system[k];
    // Keep the source ID set independent when appending player activities.
    if(system.activities)system.activities={...system.activities};
-   if(system.uses&&current.system.uses)system.uses.spent=current.system.uses.spent??0;
+   // A generic spell profile has no daily counter. Innate casts keep their
+   // per-item limit, recovery schedule and spent uses when linked.
+   if(system.uses&&current.system.uses){
+     if(item.type==="spell"&&current.system.method==="innate"&&current.system.uses.max&&!system.uses.max){
+       system.uses=current.system.uses;
+     }else system.uses.spent=current.system.uses.spent??0;
+   }
    for(const [id,act] of Object.entries(system.activities??{})){
      const old=current.system.activities?.[id];
      if(old?.uses?.spent&&act.uses)act.uses.spent=old.uses.spent;

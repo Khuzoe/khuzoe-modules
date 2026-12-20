@@ -1,3 +1,4 @@
+import {plans as resourcePlans} from "./blocks/resources.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {passive} from "./engine/programs.mjs";
@@ -57,7 +58,9 @@ const HOLY_NIMBUS_VISUAL = Object.freeze({
 });
 // Holy Nimbus damage follows the displayed aura, independently of token light
 // and walls. Keep the mechanical range and the displayed circle in sync.
-const HOLY_NIMBUS_RADIUS_FEET = 30;
+import {plans as encounters} from "./blocks/encounters.mjs";
+const nimbus=encounters.runSync("aura.sunlight");
+const HOLY_NIMBUS_RADIUS_FEET=nimbus.feet;
 
 const MANAGED_PALADIN_AURAS = new Set([
   PALADIN_IDS.auraProtection,
@@ -248,35 +251,24 @@ export async function prepareLayOnHands({workflow, document, item}) {
 }
 
 async function chooseLayTarget(feature,mode,target,remaining){
-  if (mode === "heal") {
-    const hp = target.actor.system?.attributes?.hp ?? {};
-    const missing = Math.max(0, effectiveMaximum(hp) - Number(hp.value ?? 0));
-    if (remaining <= 0) {
-      notify(`${feature.name}: la riserva è esaurita.`);
-      return true;
+  const hp=target.actor.system?.attributes?.hp??{};
+  const missing=Math.max(0,effectiveMaximum(hp)-Number(hp.value??0))||0;
+  let effect;
+  const chosen=await resourcePlans.run("resource.distribute",{mode,remaining,missing},{
+    "notice.shortfall":({minimum})=>notify(feature.name+" · Servono "+minimum+" punti. Disponibili "+remaining+"."),
+    "number.request":async({minimum,maximum,suggested})=>{
+      const n=await toolkit().utils.dialogUtils.numberDialog(feature.name,
+        "<p>Punti per curare <strong>"+escapeHtml(target.name)+"</strong>. Riserva disponibile <strong>"+remaining+"</strong>. PF mancanti <strong>"+missing+"</strong>.</p>",
+        {label:"Punti ferita",name:"amount",options:{min:minimum,max:maximum,step:1,value:suggested}},
+        {userId:ownerUserId(feature.actor)});
+      return n==null||n===false||n===""?null:Number(n)||0;
+    },
+    "condition.choose":async({condition})=>{
+      effect=await chooseConditionEffect(feature,target,condition==="poisoned"?"poison":"disease");
+      return effect?.id??null;
     }
-    const selected = await toolkit().utils.dialogUtils.numberDialog(
-      feature.name,
-      `<p>Scegli quanti punti della riserva usare per curare <strong>${escapeHtml(target.name)}</strong>. Riserva disponibile: <strong>${remaining}</strong>. PF mancanti: <strong>${missing}</strong>.</p>`,
-      {
-        label: "Punti ferita",
-        name: "amount",
-        options: {min: 1, max: remaining, step: 1, value: Math.min(remaining, missing) || 1}
-      },
-      {userId: ownerUserId(feature.actor)}
-    );
-    if (selected === undefined || selected === null || selected === false || selected === "") return true;
-    const amount = clamp(Math.floor(Number(selected) || 0), 1, remaining);
-    return {mode, amount, target};
-  }
-
-  if (remaining < 5) {
-    notify(`${feature.name}: servono 5 punti della riserva, ma ne rimangono ${remaining}.`);
-    return true;
-  }
-  const effect = await chooseConditionEffect(feature, target, mode);
-  if (!effect) return true;
-  return {mode, amount: 5, target, effect};
+  });
+  return chosen?{...chosen,target,...(effect?{effect}:{})}:true;
 }
 
 // The dialog and native activity are shared by both dispatchers. Taking the
@@ -308,21 +300,21 @@ export function takeLayOnHandsChoice(workflow, feature) {
 }
 
 export async function resolveLayOnHandsChoice(feature, choice) {
-  if (choice.mode !== "heal") {
-    await toolkit().utils.documentUtils.deleteDocument(choice.effect);
-    // CAT returns the original document even if the delete hook vetoes it.
-    if (values(choice.target.actor.effects).some(effect => effect.id === choice.effect.id)) {
-      notify(`${feature.name} · L'effetto è ancora presente. Verifica il rimborso della riserva.`);
-      return false;
+  return resourcePlans.run("resource.resolve",{mode:choice.mode,amount:choice.amount},{
+    "effect.remove":()=>toolkit().utils.documentUtils.deleteDocument(choice.effect),
+    "effect.present":()=>{
+      const found=values(choice.target.actor.effects).some(e=>e.id===choice.effect.id);
+      if(found)notify(feature.name+" · L’effetto è ancora presente. Verifica il rimborso della riserva.");
+      return found;
+    },
+    "activity.use":async()=>{
+      const result=await runSyntheticActivityData(choice.data,feature,[choice.target],{
+        consumeUsage:false,consumeResources:false,spellSlot:false,userId:ownerUserId(feature.actor),
+        options:{workflowOptions:{khuzoeManualTarget:true}}
+      });
+      return !!result&&!result.aborted;
     }
-    return true;
-  }
-  const result = await runSyntheticActivityData(choice.data, feature, [choice.target], {
-    consumeUsage: false, consumeResources: false, spellSlot: false,
-    userId: ownerUserId(feature.actor),
-    options: {workflowOptions: {khuzoeManualTarget: true}}
   });
-  return Boolean(result && !result.aborted);
 }
 
 async function finishLayOnHands({workflow, document, item}) {
@@ -355,21 +347,19 @@ const offeredSmites = new WeakSet();
 export async function useDivineSmite({workflow, document}) {
   if (!workflow || !document?.actor || !isMeleeWeaponAttack(workflow)) return;
   const targets = targetDocuments(workflow, "hitTargets");
-  if (targets.length !== 1 || offeredSmites.has(workflow)) return;
-  const actor = document.actor;
-  if (!toolkit().utils.actorUtils.hasSpellSlots(actor, 1)) return;
-  // Both the Boon and Divine Smite can provide this prompt on the same actor.
-  offeredSmites.add(workflow);
-
-  const selection = await toolkit().utils.dialogUtils.selectSpellSlot(
-    actor,
-    "Divine Smite",
-    `<p>Usare <strong>Divine Smite</strong> contro <strong>${escapeHtml(targets[0].name)}</strong>?</p>`,
-    {minLevel: 1, no: true, userId: ownerUserId(actor)}
-  );
-  if (!selection) return;
-
-  await addDivineSmiteDamage(workflow, actor, targets[0], selection);
+  const actor=document.actor;
+  let selection;
+  await encounters.run("attack.smite",{melee:true,targets:targets.length,offered:offeredSmites.has(workflow)},{
+    "slot.available":({minimum})=>!!toolkit().utils.actorUtils.hasSpellSlots(actor,minimum),
+    "event.claim":()=>{offeredSmites.add(workflow);},
+    "slot.choose":async({minimum,optional})=>{
+      selection=await toolkit().utils.dialogUtils.selectSpellSlot(actor,"Divine Smite",
+        "<p>Usare <strong>Divine Smite</strong> contro <strong>"+escapeHtml(targets[0].name)+"</strong>?</p>",
+        {minLevel:minimum,no:optional,userId:ownerUserId(actor)});
+      return !!selection;
+    },
+    "damage.addDice":()=>addDivineSmiteDamage(workflow,actor,targets[0],selection)
+  });
 }
 
 function holyNimbusEffects(actor) {
@@ -395,12 +385,12 @@ async function replaceHolyNimbusEffect(item) {
     type: "base",
     system: {
       changes: [
-        {key: "token.light.dim", value: String(2 * HOLY_NIMBUS_RADIUS_FEET * sceneUnitsPerFoot(globalThis.canvas?.scene)), priority: 20, type: "override"},
+        {key: "token.light.dim", value: String(nimbus.dimFactor * HOLY_NIMBUS_RADIUS_FEET * sceneUnitsPerFoot(globalThis.canvas?.scene)), priority: 20, type: "override"},
         {key: "token.light.bright", value: String(HOLY_NIMBUS_RADIUS_FEET * sceneUnitsPerFoot(globalThis.canvas?.scene)), priority: 20, type: "override"}
       ]
     },
     disabled: false,
-    duration: {value: 60, units: "seconds", expiry: "turnStart", expired: false},
+    duration: {value:nimbus.seconds, units:"seconds", expiry:nimbus.expiry, expired:false},
     statuses: [],
     description: "<p>I nemici che iniziano il turno nel cerchio dell'aura da 30 ft subiscono 10 danni radianti, indipendentemente da muri e illuminazione. Emana anche luce solare intensa entro 30 ft e luce fioca per altri 30 ft. Il Paladino ha vantaggio ai TS contro magie lanciate da immondi o non morti.</p>",
     showIcon: globalThis.CONST?.ACTIVE_EFFECT_SHOW_ICON?.ALWAYS ?? 2,
@@ -446,7 +436,7 @@ export function holyNimbusSaveAdvantage({config} = {}) {
   const spell = holyNimbusSaveSource(config);
   if (spell?.type !== "spell") return;
   const casterType = String(toolkit().utils.actorUtils.typeOrRace(spell.actor) ?? "").toLowerCase();
-  if (!["fiend", "undead"].includes(casterType)) return;
+  if(!encounters.runSync("aura.sunlight.save",{spell:true,type:casterType}))return;
   return {label: "Holy Nimbus: magia di immondo o non morto", type: "advantage"};
 }
 
@@ -470,7 +460,7 @@ async function holyNimbusOriginItem(effect, actor) {
   return values(actor?.items).find(item => identifier(item) === PALADIN_IDS.holyNimbus) ?? null;
 }
 
-async function applyHolyNimbusDamage(effect, target) {
+async function applyHolyNimbusDamage(effect,target,usage) {
   const feature = await holyNimbusOriginItem(effect, effect?.parent);
   const activity = itemActivity(feature, PALADIN_ACTIVITY_IDS.holyNimbusDamage);
   if (!feature || !activity?.toObject || !target?.actor) return false;
@@ -479,10 +469,8 @@ async function applyHolyNimbusDamage(effect, target) {
     feature,
     [target],
     {
-      consumeUsage: false,
-      consumeResources: false,
-      spellSlot: false,
-      userId: ownerUserId(feature.actor)
+      ...usage,
+      userId:ownerUserId(feature.actor)
     }
   );
   return Boolean(result && !result.aborted);
@@ -516,17 +504,15 @@ async function performHolyNimbusTurnStart(combat, current) {
     const hostile = typeof isEnemy === "function"
       ? isEnemy(source, target)
       : Number(source.disposition ?? 0) !== Number(target.disposition ?? 0);
-    if (!hostile || paladinAuraTokenDistance(source, target) > HOLY_NIMBUS_RADIUS_FEET + 1e-6) continue;
-    // Linked tokens share the effect, but each token has its own position.
-    seenActors.add(sourceKey);
-    const ledgerKey = stamp;
-    if (holyNimbusTurnSources.has(ledgerKey)) continue;
-    const damaged = await applyHolyNimbusDamage(effect, target);
-    if (damaged) {
-      holyNimbusTurnSources.add(ledgerKey);
-      applied = true;
-      break;
-    }
+    if(!hostile)continue;
+    const distance=paladinAuraTokenDistance(source,target);
+    if(!Number.isFinite(distance))continue;
+    applied=await encounters.run("aura.sunlight.turn",{enemy:!!hostile,distance,radius:HOLY_NIMBUS_RADIUS_FEET},{
+      "event.available":()=>{seenActors.add(sourceKey);return !holyNimbusTurnSources.has(stamp);},
+      "activity.use":usage=>applyHolyNimbusDamage(effect,target,usage),
+      "event.claim":()=>{holyNimbusTurnSources.add(stamp);}
+    });
+    if(applied)break;
   }
   return applied;
 }
@@ -855,7 +841,19 @@ function actorHasEffect(actor, id) {
   return values(actor?.effects).some(effect => (effect.id ?? effect._id) === id);
 }
 
+// A dismissed summon can disappear between deleteToken and the delayed
+// aura pass. A linked actor still in the world must keep receiving cleanup.
+function auraActorRemoved(actor) {
+  if (actor?.documentName !== "Actor" || actor.pack) return false;
+  if (actor.isToken) {
+    const token = actor.token;
+    return !!token?.parent?.tokens?.get && token.parent.tokens.get(token.id) !== token;
+  }
+  return !!game.actors?.get && game.actors.get(actor.id) !== actor;
+}
+
 async function deleteAuraEffects(actor, effects) {
+  if (auraActorRemoved(actor)) return;
   const ids = effects
     .map(effect => effect?.id ?? effect?._id)
     .filter(id => actorHasEffect(actor, id));
@@ -877,6 +875,7 @@ async function deleteAuraEffects(actor, effects) {
 }
 
 async function createAuraEffect(actor, effectData) {
+  if (auraActorRemoved(actor)) return;
   return toolkit().utils.documentUtils.createEmbeddedDocuments(
     actor,
     "ActiveEffect",
@@ -908,7 +907,7 @@ async function reconcileAuraOnActor(actor, auraIdentifier, candidate) {
   }
 
   const updates = auraEffectUpdates(canonical, expected);
-  if (!Object.keys(updates).length) return;
+  if (!Object.keys(updates).length || auraActorRemoved(actor)) return;
   try {
     await updateDocumentSafely(
       canonical,

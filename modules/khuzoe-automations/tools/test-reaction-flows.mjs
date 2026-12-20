@@ -278,8 +278,10 @@ const mergeConfigs=installedMethod("module/dice/basic-roll.mjs","static mergeCon
 String.prototype.capitalize??=function(){return this.at(0).toUpperCase()+this.slice(1);};
 game.i18n.format=x=>x;
 registerTraits(()=>true);
-function mageWithChecks(name,improved){
-  const a=member(name,reaction("counterspell",3));
+function mageWithChecks(name,improved,manualCheck=false){
+  const raw=reaction("counterspell",3);
+  if(manualCheck)raw.system.activities.KhzShieldCast001.roll={formula:"1d20 + @mod",prompt:false};
+  const a=member(name,raw);
   if(improved)a.items.set("feat",{type:"feat",system:{identifier:"improved-abjuration",source:{rules:"2014"}}});
   a.system.attributes.prof=4;
   a.system.abilities={int:{checkProf:{hasProficiency:false},check:{roll:{}},mod:3,bonuses:{}}};
@@ -294,9 +296,9 @@ function mageWithChecks(name,improved){
   a.rollAbilityCheck=(...args)=>checkD20.call(a,"check",...args);
   return {a,checks};
 }
-for(const improved of [false,true])await check("Counterspell DC 15, one roll, proficiency when eligible: "+improved,async()=>{
+for(const formula of [false,true])for(const improved of [false,true])await check("Counterspell DC 15, one roll, manual button "+formula+", proficiency when eligible "+improved,async()=>{
   const source=member("source",heat());
-  const {a,checks}=mageWithChecks("mage",improved);
+  const {a,checks}=mageWithChecks("mage",improved,formula);
   const w=new Flow(first(source));w.castData.castLevel=5;
   await counterSpell(w,(_q,opts)=>opts[0]);
   assert.deepEqual(checks,[{parts:improved?["4","3"]:["3"],target:15,configure:false}]);
@@ -407,7 +409,9 @@ await check("GM sends one Shield request to the player owning the target",async(
   const a=ownedDefender();
   chooseHit=opts=>{assert.equal(game.user.id,"owner");return opts[0];};
   await projectiles(missiles(),[[a,1],[a,2]]);
-  assert.deepEqual(requests,[{id:"owner",action:"reaction",trigger:"magic-missile"}]);
+  // One interactive request. The owner's response must be accepted before spending Shield.
+  assert.deepEqual(requests,[{id:"owner",action:"mfHit",trigger:"magic-missile"},
+    {id:game.user.id,action:"mfClaim",trigger:undefined}]);
   assert.equal(a.system.spells.spell1.value,1);
   assert.equal(a.system.attributes.hp.value,40);
   assert.deepEqual(log,[]);

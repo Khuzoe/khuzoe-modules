@@ -29,7 +29,9 @@ const unit=scene=>Number(scene.grid?.size)/Number(scene.grid?.distance)*sceneUni
 export function destination(source,target,r){
   const scene=source?.parent;
   if(!scene?.grid||scene!==target?.parent||target===source||!target.object?.checkCollision||
-    !["push","pull"].includes(r.action)||!(/^[1-9]\d{0,2}$/).test(r.amount))return;
+    !["push","pull"].includes(r.action))return;
+  // A pull may end a fraction of a foot short of a full step on a metric grid.
+  if(typeof r.amount==="number"?!(r.amount>0&&r.amount<=999):!(/^[1-9]\d{0,2}$/).test(r.amount))return;
   const end=placed(target),from=body(placed(source)),start=body(end),dx=start.x-from.x,dy=start.y-from.y;
   const length=Math.hypot(dx,dy),sign=r.action==="pull"?-1:1;
   const distance=Number(r.amount)*unit(scene), D=scene.dimensions;
@@ -52,15 +54,15 @@ export function destination(source,target,r){
   }
   return best;
 }
-export function displace(s,t,r){
+export function displace(s,t,r,stillValid){
   const a=doc(s),b=doc(t);
   return serialize("motion:"+b?.uuid,async()=>{
+    if(stillValid&&!stillValid())return false;
     const p=destination(a,b,r);
     if(!p)return false;
     const opts={khuzoeForced:true};
-    if(b.move)await b.move({...p,action:"displace"},opts);
-    else await b.update(p,opts);
-    return true;
+    const result=b.move?await b.move({...p,action:"displace"},opts):await b.update(p,opts);
+    return result!==false&&result!==null;
   });
 }
 const allowed=(s,t,r)=>s!==t&&t.actor&&s.actor?.uuid!==t.actor.uuid&&s.level===t.level&&

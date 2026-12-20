@@ -1,3 +1,4 @@
+import {legacy} from "./blocks/legacy-classes.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {listen as onCombat} from "./runtime/combat-provider.mjs";
 import {intrinsic} from "./engine/programs.mjs";
@@ -75,13 +76,9 @@ async function manageHP(actor, change) {
   if (s?.key === "cannon" && change.flags?.[MODULE]?.campaignSummon?.destroyed) { await dismiss(actor); return; }
   if (!s || change.system?.attributes?.hp?.value === undefined) return;
   const hp = Number(actor.system.attributes.hp.value);
-  if (hp > 0) {
-    if (s.disabledAtZero) await actor.update({[`flags.${MODULE}.campaignSummon.disabledAtZero`]: false});
-    return;
-  }
-  if (s.key === "cannon" && s.repairable) {
-    if (!s.disabledAtZero) await actor.update({[`flags.${MODULE}.campaignSummon.disabledAtZero`]: true});
-  } else await dismiss(actor);
+  const event=legacy("summon.health",{kind:s.key??null,hp,disabled:!!s.disabledAtZero,repairable:!!s.repairable});
+  if(event==="dismiss")await dismiss(actor);
+  else if(event!=="keep")await actor.update({[`flags.${MODULE}.campaignSummon.disabledAtZero`]:event==="disable"});
 }
 async function finishSummonDamage(w) {
   if (!w || w.aborted) return;

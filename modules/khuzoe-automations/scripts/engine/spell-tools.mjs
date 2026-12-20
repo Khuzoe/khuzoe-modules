@@ -1,3 +1,4 @@
+import {plans} from "../blocks/spells.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
 import {attachedEffect,writeSpellDocument,removeSpellEffect} from "./effect-adapter.mjs";
 import {recipients,perRecipient} from "./dispatch.mjs";
@@ -65,23 +66,26 @@ export async function resolveRoll(i,cast,targets=i.targets,type){
  if(!result||result.aborted)return;
  return result;
 }
-export function outcome(w,cast,tokens){
- if(!cast?.save&&!cast?.attack)return tokens;
- const selected=recipients(cast.save?w?.failedSaves:w?.hitTargets);
+export function outcome(w,cast,tokens,group=plans.runSync("spell.cast.route",{save:!!cast?.save,attack:!!cast?.attack}).group){
+ if(group==="targets")return tokens;
+ const selected=recipients(w?.[group]);
  return tokens.filter(t=>selected.some(p=>p.actor===t.actor||p.actor.uuid&&p.actor.uuid===t.actor.uuid));
 }
 // Use cast outcomes once. No secondary save or damage replay for a native roll.
 export async function resolveCast(i,s){
  const w=i.instance,c=s.cast,a=w.activity;
  if(!c||!i.targets.length)return i.targets;
- const nativeSave=c.save&&(a?.type==="save"||list(w.saveRolls).length||list(w.saves).length||list(w.failedSaves).length);
- const nativeAttack=c.attack&&(a?.type==="attack"||w.attackRoll);
- const rolled=list(w.damageRolls).length||list(w.damageList).length;
- if(!i.follow&&(nativeSave||nativeAttack||rolled||a?.damage?.parts?.length)){
-   const targets=outcome(w,c,i.targets);
-   if(!rolled&&!a?.damage?.parts?.length&&c.damage?.length&&(nativeSave||nativeAttack)){
+ const route=plans.runSync("spell.cast.route",{
+   follow:!!i.follow,save:!!c.save,attack:!!c.attack,half:!!c.half,damage:!!c.damage?.length,
+   nativeSave:a?.type==="save"||!!(list(w.saveRolls).length||list(w.saves).length||list(w.failedSaves).length),
+   nativeAttack:a?.type==="attack"||!!w.attackRoll,
+   rolled:!!(list(w.damageRolls).length||list(w.damageList).length),parts:!!a?.damage?.parts?.length
+ });
+ if(route.native){
+   const targets=outcome(w,c,i.targets,route.group);
+   if(route.extra){
      if(targets.length)await resolveRoll(i,{damage:c.damage},targets,i.type);
-     if(nativeSave&&c.half){
+     if(route.notifyHalf){
        const passed=recipients(w.saves);
        if(passed.length)await tell(i,"Applica metà danno a chi ha superato il tiro.",true);
      }
@@ -89,7 +93,7 @@ export async function resolveCast(i,s){
    return targets;
  }
  i.result=await resolveRoll(i,{...c,alwaysDamage:s.alwaysDamage},i.targets,i.type);
- return i.result?outcome(i.result,c,i.targets):[];
+ return i.result?outcome(i.result,c,i.targets,route.group):[];
 }
 export function affect(i,t,s,extra={}){
  const label=s.label;

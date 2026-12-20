@@ -1,3 +1,5 @@
+import {mechanics} from "./mechanics.mjs";
+import {installOffers,windowFor,receiveControl,receiveOffer} from "../mf-offer.mjs";
 import {installReactionIcon} from "./reaction-icon.mjs";
 import {decide} from "./decision.mjs";
 import {approvedEffect,readyPassive} from "./effect-policy.mjs";
@@ -11,6 +13,7 @@ import {stageHistory,recentSource} from "../composer/memory.mjs";
 import {finishSave} from "../composer/failures.mjs";
 import {advanceStage,restoreStage} from "../composer/progression.mjs";
 import {displace} from "../composer/areas.mjs";
+import {receiveForcedMotion} from "./forced-motion.mjs";
 let socket;
 const marker="turnUse";
 const marks=a=>a?.flags?.[scope]?.[marker]??{};
@@ -37,15 +40,15 @@ export async function mark(a,key,on=true){
    return a.update({["flags."+scope+"."+marker+"."+key]:val},{render:false});
  });
 }
-export async function requestRoll(actor,kind,ability,{origin,dc,interactive=false,advantage=false,disadvantage=false}={}){
+export async function requestRoll(actor,kind,ability,{origin,dc,interactive=false,advantage=false,disadvantage=false,magic=false}={}){
  const id=owner(actor);
  if(!actor.isOwner||(interactive||kind==="save")&&id&&id!==game.user.id&&!game.users.get(id)?.isGM){
    if(!id)throw Error("Nessun proprietario disponibile");
-   return send(id,"roll",{actorUuid:actor.uuid,kind,ability,origin,dc,interactive,advantage,disadvantage});
+   return send(id,"roll",{actorUuid:actor.uuid,kind,ability,origin,dc,interactive,advantage,disadvantage,magic});
  }
- return localRoll(actor,{kind,ability,origin,dc,interactive,advantage,disadvantage});
+ return localRoll(actor,{kind,ability,origin,dc,interactive,advantage,disadvantage,magic});
 }
-async function localRoll(actor,{kind,ability,origin,dc,interactive,advantage,disadvantage}){
+async function localRoll(actor,{kind,ability,origin,dc,interactive,advantage,disadvantage,magic}){
  const skill=kind==="skill";
  if(!Object.hasOwn(skill?CONFIG.DND5E.skills:CONFIG.DND5E.abilities,ability))throw Error("Tiro non valido");
  const config={...(skill?{skill:ability}:{ability}),advantage:!!advantage,disadvantage:!!disadvantage};
@@ -60,7 +63,9 @@ async function localRoll(actor,{kind,ability,origin,dc,interactive,advantage,dis
    data["flags."+scope+".actionOrigin"]=origin.source;
    data["flags."+scope+".saveTarget"]=origin.target;
  }
- const rolls=await actor[skill?"rollSkill":kind==="check"?"rollAbilityCheck":"rollSavingThrow"](config,{configure:!!interactive},{create:true,data});
+ const run=()=>actor[skill?"rollSkill":kind==="check"?"rollAbilityCheck":"rollSavingThrow"](config,{configure:!!interactive},{create:true,data});
+ const rolls=magic===true&&kind==="save"&&ability!=="con"?
+   await mechanics.save(actor,config,run):await run();
  const roll=rolls?.[0]??null;
  if(kind==="save"&&roll){
    const message=key?game.messages?.contents?.findLast(m=>m.flags?.[scope]?.saveKey===key&&m.isAuthor):null;
@@ -82,7 +87,7 @@ export const remote={
  async executeAsUser(action,id,p){
    if(action==="rollAbilityV2"){
      const d=p.saveDetails;
-     return [await send(id,"roll",{actorUuid:d.actorUuid,kind:"save",ability:d.rollAbilities[0],dc:d.rollDC,interactive:true,advantage:d.advantage})];
+     return [await send(id,"roll",{actorUuid:d.actorUuid,kind:"save",ability:d.rollAbilities[0],dc:d.rollDC,interactive:true,advantage:d.advantage,magic:d.isMagicSave===true})];
    }
    if(action==="completeItemUse")return send(id,"activity",p,90000);
    throw Error("Richiesta non gestita");
@@ -123,6 +128,7 @@ const participant=sender=>sender.isGM||sender.character?.testUserPermission?.(se
  !game.actors?.some&&values(game.actors).some(a=>a.testUserPermission?.(sender,"OWNER"));
 async function receive(action,p,sender,run,react){
  if(!sender?.active||!p||!game.user.active)return;
+ if(action==="mfClose"||action==="mfClaim")return receiveControl(action,p,sender);
  if(action==="addDependent"){
    const [parent,child]=await Promise.all([p.documentUuid,p.dependentUuid].map(id=>fromUuid(id)));
    if(!game.user.isGM||!parent?.testUserPermission(sender,"OWNER")||child?.documentName!=="ActiveEffect"||
@@ -134,6 +140,7 @@ async function receive(action,p,sender,run,react){
  const trusted=sender.isGM||a.testUserPermission(sender,"OWNER");
  if(!trusted&&!participant(sender))return "gmBlocked";
  if(action==="reaction")return react(a,p);
+ if(action==="mfHit"||action==="mfOffer"||action==="mfCounter"||action==="mfAbsorb")return receiveOffer(action,p,a,sender,react);
  if(action==="roll"){
    if(!["save","skill","check"].includes(p.kind))return null;
    const roll=await localRoll(a,p);
@@ -149,6 +156,9 @@ async function receive(action,p,sender,run,react){
      failedSaves:values(w?.failedSaves).map(t=>doc(t).uuid),workflowOptions:{khuzoeActivitySnapshotAborted:!w||!!w.aborted}};
  }
  if(!game.user.isGM)throw Error("Serve il GM");
+ if(action==="forcedMotion")return receiveForcedMotion(a,p,sender,ask);
+ const handler=mechanics.handler(action);
+ if(handler)return handler(a,p,sender,ask);
  if(action==="progressCondition"||action==="restoreCondition"){
    if(!game.modules.get(scope)?.api?.composition?.native||
      typeof p.itemUuid!=="string"||p.itemUuid.length>240||!/^(Actor|Scene)\.[\w.-]+$/.test(p.itemUuid)||
@@ -313,11 +323,13 @@ async function receive(action,p,sender,run,react){
  }
  return "gmBlocked";
 }
-export async function askReaction(a,p,react){
+export async function askReaction(a,p,react,w){
  const id=owner(a)??game.user.id;
- return id===game.user.id?react(a,p):send(id,"reaction",{actorUuid:a.uuid,...p},35000);
+ const result=await windowFor(w,id,"Reazione · "+a.name,control=>id===game.user.id?react(a,{...p,...control}):send(id,"mfHit",{actorUuid:a.uuid,...p,id:control.id},35000));
+ return result===null?false:result;
 }
 export function installBridge(run,react){
+ installOffers(send);
  Hooks.once("setup",()=>installReactionIcon(a=>used(a,"reaction")?marks(a).reaction:null));
  const init=()=>{
    if(socket||!globalThis.socketlib)return;

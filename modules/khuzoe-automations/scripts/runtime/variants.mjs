@@ -83,10 +83,21 @@ export function reactionKind(item,a){
  if(["reactionhit","reactionattacked"].includes(act))return "hit";
  return act.startsWith("reaction")?"manual":"";
 }
+// The 2014 utility shipped on some sheets exposes the ability check as a
+// manual chat button. Khuzoe resolves the level check in counterCheck.
+export function compatibleReactionRoll(item,a) {
+ const roll=a?.roll;
+ if(!roll?.formula)return true;
+ const s=item?.system;
+ return item?.type==="spell"&&s?.identifier==="counterspell"&&String(s.source?.rules)==="2014"&&
+   Number(s.level)===3&&a.type==="utility"&&roll.prompt===false&&!custom(item)&&!custom(a)&&
+   !customCost(a)&&!entries(a.effects).length&&!entries(item.effects).length&&
+   /^1d20\s*\+\s*@mod$/i.test(String(roll.formula).trim());
+}
 export const reactionCandidate=(item,a,id)=>{
  if(item?.type!=="spell"||item.system?.identifier!==id||engineEdition(item)!=="2014"||
    custom(item)||custom(a)||a.flags?.cat?.hidden||a.flags?.[ns]?.payment||a.flags?.[ns]?.saveOnly||
-   a.type!=="utility"||a.roll?.formula||a.damage?.includeBase||entries(a.damage?.parts).length||
+   a.type!=="utility"||!compatibleReactionRoll(item,a)||a.damage?.includeBase||entries(a.damage?.parts).length||
    a.healing?.formula||a.healing?.custom?.enabled||a.healing?.number||customCost(a)||
    a.canUse===false||a.requiresSpellSlot===false||!a.consumption?.spellSlot||item.system.uses?.max||item.system.uses?.spent)return false;
  return reactionKind(item,a)===(id==="counterspell"?"counter":"absorb");

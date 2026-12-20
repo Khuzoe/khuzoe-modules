@@ -37,6 +37,7 @@ export const tokenUtils={
  },
  teleportToken:(t,{destination})=>move(t,destination,{teleport:true,animate:false}),
  slideToken(t,{sourceToken,ray,distance=5}){
+   if(!game.user.isGM&&!doc(t)?.isOwner)return false;
    const b=center(t),a=sourceToken&&center(sourceToken);
    const x=ray?.dx??(b.x-a?.x),y=ray?.dy??(b.y-a?.y),len=Math.hypot(x,y);
    if(!len)return;

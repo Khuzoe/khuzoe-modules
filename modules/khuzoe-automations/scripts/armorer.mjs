@@ -1,3 +1,4 @@
+import {legacy,plans as legacyPlans} from "./blocks/legacy-classes.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {passive} from "./engine/programs.mjs";
@@ -89,9 +90,8 @@ export function boundArmor(actor) {
 }
 export function activeArmorModel(actor) {
   const data = state(actor);
-  if (!(feature(actor, ARMORER_IDS.armor) || feature(actor, ARMORER_IDS.model))
-    || values(actor?.statuses).includes("dead")) return null;
-  return ["guardian", "infiltrator"].includes(data.model) ? data.model : null;
+  return legacy("armor.active",{feature:!!(feature(actor,ARMORER_IDS.armor)||feature(actor,ARMORER_IDS.model)),
+    dead:values(actor?.statuses).includes("dead"),model:data.model??null});
 }
 function combatFor(actor) {
   return [globalThis.game?.combat, ...values(globalThis.game?.combats)]
@@ -124,6 +124,10 @@ async function chooseAbility(actor) {
   return toolkit().utils.dialogUtils.buttonDialog("Armi dell'armatura", "<p>Quale caratteristica vuoi usare per colpire e per i danni delle armi dell'armatura?</p>",
     [["Intelligenza", "int"], ["Forza / Destrezza", "ordinary"], ["Annulla", false]], {userId: userId(actor)});
 }
+function defensiveField(actor,spent=fieldSpent(actor)){
+  return legacy("field",{level:artificerLevel(actor),temp:Number(actor.system?.attributes?.hp?.temp??0),
+    prof:Number(actor.system?.attributes?.prof??0),spent});
+}
 export async function prepareArmorerUse({workflow, document} = {}) {
   const item = workflow?.item ?? document, actor = workflow?.actor ?? item?.actor;
   if (!item || !actor || workflow?.aborted) return;
@@ -146,10 +150,11 @@ export async function prepareArmorerUse({workflow, document} = {}) {
     workflow.khuzoeArmorerChoice = {action: "model", model, ability};
   } else if ([ARMORER_IDS.field, ARMORER_IDS.gauntlets, ARMORER_IDS.launcher].includes(id)) {
     // Explicit uses are allowed independently of equipment and model setup.
-    if (id === ARMORER_IDS.field && fieldSpent(actor) >= Number(actor.system?.attributes?.prof ?? 0)) {
+    const field=id===ARMORER_IDS.field?defensiveField(actor):null;
+    if (field && !field.ready) {
       inform("Defensive Field: non rimangono usi prima del prossimo riposo lungo."); return true;
     }
-    if (id === ARMORER_IDS.field && Number(actor.system?.attributes?.hp?.temp ?? 0) >= artificerLevel(actor)) {
+    if (field?.replacement) {
       const yes = await toolkit().utils.dialogUtils.buttonDialog("Defensive Field", `<p>Sostituire i ${Number(actor.system.attributes.hp.temp)} PF temporanei attuali con ${artificerLevel(actor)} PF temporanei, consumando un uso?</p>`,
         [["Sostituisci", true], ["Annulla", false]], {userId: userId(actor)});
       if (!yes) return true;
@@ -157,7 +162,7 @@ export async function prepareArmorerUse({workflow, document} = {}) {
     if (workflow.activity?.type === "attack") {
       if (values(workflow.targets).length > 1) { inform(`${item.name}: scegli un solo bersaglio per questo attacco.`); return true; }
       const activity = workflow.activity.toObject?.() ?? structuredClone(workflow.activity);
-      activity.attack.ability = state(actor).ability === "ordinary" ? (id === ARMORER_IDS.gauntlets ? "str" : "dex") : "int";
+      activity.attack.ability=legacy("armor.ability",{ordinary:state(actor).ability==="ordinary",gauntlets:id===ARMORER_IDS.gauntlets});
       toolkit().utils.workflowUtils.setActivity(workflow, activity);
     }
   }
@@ -197,7 +202,8 @@ export async function executeArmorerCommand({actorUuid, action, ...data}) {
     }
     if (action === "field") {
       const items = canonicalField(actor), spent = fieldSpent(actor);
-      if (!items.length || spent >= Number(actor.system.attributes.prof) || (previous.fieldUses ?? []).includes(data.id)) return false;
+      const field=defensiveField(actor,spent);
+      if (!items.length || !field.ready || (previous.fieldUses ?? []).includes(data.id)) return false;
       const uses = items.map(item => Number(item.system.uses.spent ?? 0));
       const updated = [];
       const rollback = async () => {
@@ -210,13 +216,13 @@ export async function executeArmorerCommand({actorUuid, action, ...data}) {
       };
       try {
         for (const item of items) {
-          if (!await writeBalances(item, {"system.uses.spent": spent + 1}, {local: true, key: data.id, event: "Defensive Field"})) {
+          if (!await writeBalances(item, {"system.uses.spent": field.next}, {local: true, key: data.id, event: "Defensive Field"})) {
             await rollback();
             return false;
           }
           updated.push(item);
         }
-        const applied = await actor.update({"system.attributes.hp.temp": artificerLevel(actor), [`flags.${MODULE}.temporaryHPSource`]: items[0].uuid,
+        const applied = await actor.update({"system.attributes.hp.temp": field.temp, [`flags.${MODULE}.temporaryHPSource`]: items[0].uuid,
           [`flags.${MODULE}.armorer.fieldUses`]: [...(previous.fieldUses ?? []), data.id].slice(-64)});
         if (!applied || actor.system.attributes.hp.temp !== artificerLevel(actor) || !state(actor).fieldUses?.includes(data.id)) throw new Error("Defensive Field: applicazione dei PF temporanei annullata.");
       } catch (error) {
@@ -249,16 +255,32 @@ export async function finishArmorerUse({workflow} = {}) {
 }
 export async function launcherBonus({workflow} = {}) {
   const actor = workflow?.actor;
-  if (!actor || workflow.aborted || workflow.khuzoeLauncherAsked || !workflow.attackRoll || !values(workflow.hitTargets).length
-    || !launcherTurn(actor) || state(actor).launcher?.turn === launcherTurn(actor)) return;
-  workflow.khuzoeLauncherAsked = true;
-  const accepted = await toolkit().utils.dialogUtils.buttonDialog("Lightning Launcher", "<p>Aggiungere 1d6 da fulmine a questo colpo? Una volta in ciascun tuo turno.</p>",
-    [["Aggiungi 1d6", true], ["Non ora", false]], {userId: userId(actor)});
-  if (!accepted) return;
-  const id = executionId(workflow);
-  if (!await command(actor, {action: "launcherReserve", id, turn: launcherTurn(actor)})) return;
-  try { await toolkit().utils.workflowUtils.bonusDamage(workflow, "1d6", {damageType: "lightning"}); }
-  catch (error) { await command(actor, {action: "launcherRefund", id}); throw error; }
+  if(!actor||workflow.aborted||workflow.khuzoeLauncherAsked||!workflow.attackRoll||!values(workflow.hitTargets).length)return;
+  const turn=launcherTurn(actor);
+  let id,reserved=false;
+  try {
+    await legacyPlans.run("legacy.launcher",{turn:!!turn,used:state(actor).launcher?.turn===turn},{
+      "choice.confirm":async({formula})=>{
+        workflow.khuzoeLauncherAsked=true;
+        return !!await toolkit().utils.dialogUtils.buttonDialog("Lightning Launcher",
+          "<p>Aggiungere "+formula+" da fulmine a questo colpo? Una volta in ciascun tuo turno.</p>",
+          [["Aggiungi "+formula,true],["Non ora",false]],{userId:userId(actor)});
+      },
+      "turn.reserve":async()=>{
+        if(workflow.aborted||turn!==launcherTurn(actor))return false;
+        id=executionId(workflow);
+        reserved=!!await command(actor,{action:"launcherReserve",id,turn});
+        return reserved;
+      },
+      "damage.addDice":async({formula,type})=>{
+        if(workflow.aborted){await command(actor,{action:"launcherRefund",id});reserved=false;return;}
+        await toolkit().utils.workflowUtils.bonusDamage(workflow,formula,{damageType:type});
+      }
+    });
+  }catch(error){
+    if(reserved)await command(actor,{action:"launcherRefund",id});
+    throw error;
+  }
 }
 export function gauntletExpiry(actor) {
   const combat = combatFor(actor), combatant = values(combat?.combatants).find(c => c.actor?.uuid === actor.uuid);
@@ -290,7 +312,7 @@ export function gauntletDisadvantage({workflow, document} = {}) {
   if (!workflow?.activity?.attack || document?.disabled || document?.duration?.expired) return;
   const source = document?.flags?.[MODULE]?.gauntletSource;
   const targets = values(workflow.targets);
-  if (source && targets.length && targets.every(token => token.actor?.uuid !== source)) workflow.disadvantage = true;
+  if(source&&legacy("mark.disadvantage",{source,targets:targets.map(t=>t.actor?.uuid??null)}))workflow.disadvantage=true;
 }
 export function dampeningStealth({document, actor, options, skillId, config} = {}) {
   actor ??= document?.actor;

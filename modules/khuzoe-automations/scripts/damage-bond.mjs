@@ -203,10 +203,9 @@ function transferredWorkflow(workflow) {
     || Boolean(workflow?.options?.workflowOptions?.khuzoeDamageTransfer);
 }
 
+import {plans} from "./blocks/legacy-party.mjs";
 export function calculateDamageBondShare(ditem) {
-  const incoming = appliedDamageAmount(ditem);
-  const transferred = Math.floor(incoming / 2);
-  return {incoming, transferred, retained: incoming - transferred};
+  return plans.runSync("campaign.bond-share",{amount:appliedDamageAmount(ditem)});
 }
 
 async function documentFromUuid(uuid) {
@@ -384,25 +383,24 @@ export async function resolveQueuedDamageBonds({workflow, document, item} = {}) 
   for (const entry of entries) {
     if (entry.status !== "pending") continue;
     entry.status = "processing";
-    try {
-      const applied = await applyTransferredDamage(
-        entry.item,
-        entry.protectedActor,
-        entry.recipient,
-        entry.amount
-      );
-      if (applied) {
-        entry.status = "applied";
-        continue;
-      }
-    } catch (error) {
-      console.error(`${MODULE_TITLE} | Trasferimento differito del danno non riuscito.`, error);
-    }
-
-    const restored = await restoreTransferredShare(entry);
-    entry.status = restored ? "restored" : "failed";
-    if (restored) {
-      if (damageBondMode(entry.item) === "oncePerTurn") await updateDocumentSafely(entry.item, {[`flags.${MODULE_ID}.damageBond.stamps`]: entry.previousStamps});
+    const outcome=await plans.run("campaign.bond-settle",{amount:entry.amount,limited:damageBondMode(entry.item)==="oncePerTurn"},{
+      "damage.transfer":async({amount})=>{
+        try{
+          return !!await applyTransferredDamage(entry.item,entry.protectedActor,entry.recipient,amount);
+        }catch(error){
+          console.error(MODULE_TITLE+" | Trasferimento differito del danno non riuscito.",error);
+          return false;
+        }
+      },
+      "damage.restore":async()=>{
+        const restored=await restoreTransferredShare(entry);
+        entry.status=restored?"restored":"failed";
+        return !!restored;
+      },
+      "turn.rollback":()=>updateDocumentSafely(entry.item,{["flags."+MODULE_ID+".damageBond.stamps"]:entry.previousStamps})
+    });
+    if(outcome.applied){entry.status="applied";continue;}
+    if(outcome.restored){
       khuzoeLog.warn(`${entry.item.name}: trasferimento non riuscito; la quota è stata applicata al bersaglio originale.`);
     } else {
       khuzoeLog.error(`${entry.item.name}: non è stato possibile applicare la quota trasferita. Controlla la console.`);
@@ -419,7 +417,7 @@ async function useDamageBondLocked({workflow, targetToken, sourceToken, ditem, d
   item = document?.documentName === "Item" ? document : item ?? document;
   const protectedActor = item?.actor ?? tokenDocument(targetToken)?.actor;
   const protectedToken = tokenDocument(targetToken) ?? sourceTokenForActor(protectedActor);
-  if (!item || !protectedActor || !ditem || transferredWorkflow(workflow)) return false;
+  if (!item || !protectedActor || !ditem || ditem.mfLilaTransfer || transferredWorkflow(workflow)) return false;
 
   const damage = calculateDamageBondShare(ditem);
   if (damage.transferred <= 0) return false;
@@ -437,31 +435,33 @@ async function useDamageBondLocked({workflow, targetToken, sourceToken, ditem, d
   const previousStamps = structuredClone(damageBondState(item).stamps);
   let stamped = false;
   try {
-    const recipients = await availableRecipients(item, protectedActor);
-    if (!recipients.length) return false;
-    const recipient = await chooseRecipient(item, protectedActor, recipients, damage);
-    if (!recipient) return false;
-
-    // Reserve the turn before yielding. Only the transferred share is deferred.
-    if (oncePerTurnAlreadyUsed(item, context)) return false;
-    await stampOncePerTurn(item, context);
-    stamped = true;
-    const entry = {
-      status: "pending",
-      item,
-      itemId: item.id,
-      itemUuid: item.uuid,
-      protectedActor,
-      protectedToken,
-      recipient,
-      amount: damage.transferred,
-      incoming: damage.incoming,
-      retained: damage.retained,
-      context, previousStamps
-    };
-    // Keep the retained share in its original typed workflow, including Death Ward.
-    adjustAppliedDamage(ditem, -damage.transferred);
-    workflowTransferQueue(workflow, {create: true}).push(entry);
+    let recipient;
+    const queued=await plans.run("campaign.bond",{
+      amount:damage.transferred,incoming:damage.incoming,retained:damage.retained,
+      ready:!oncePerTurnAlreadyUsed(item,context),limited:damageBondMode(item)==="oncePerTurn"&&!!context.data?.inCombat
+    },{
+      "target.select":async()=>{
+        const recipients=await availableRecipients(item,protectedActor);
+        if(!recipients.length)return false;
+        recipient=await chooseRecipient(item,protectedActor,recipients,damage);
+        return !!recipient;
+      },
+      "flow.current":()=>!oncePerTurnAlreadyUsed(item,context),
+      "turn.reserve":async()=>{
+        await stampOncePerTurn(item,context);
+        stamped=true;
+      },
+      // Leave the retained share in the typed workflow, including Death Ward.
+      "damage.prevent":({amount})=>adjustAppliedDamage(ditem,-amount),
+      "damage.defer":({amount})=>{
+        const entry={
+          status:"pending",item,itemId:item.id,itemUuid:item.uuid,protectedActor,protectedToken,
+          recipient,amount,incoming:damage.incoming,retained:damage.retained,context,previousStamps
+        };
+        workflowTransferQueue(workflow,{create:true}).push(entry);
+      }
+    });
+    if(!queued)return false;
     return;
   } catch (error) {
     Object.assign(ditem, previousDamage);

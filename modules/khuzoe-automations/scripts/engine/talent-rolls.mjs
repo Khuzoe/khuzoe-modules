@@ -1,6 +1,6 @@
 import {khuzoeLog} from "../diagnostics.mjs";
 import {values,mod,norm,prof,turnKey} from "./class-model.mjs";
-import {artisan,markSkills} from "./talent-model.mjs";
+import {plans,markSkills} from "../blocks/rolls.mjs";
 import {activeTalents,affinities,bloodied,doubleBlade,enabled,equipped,fightingStyles} from "./talent-passives.mjs";
 import {tagged} from "./subclass-effects.mjs";
 import {state,live} from "./spell-tools.mjs";
@@ -43,33 +43,53 @@ const manip=(r,fn)=>{
 const minimum=(r,n)=>manip(r,die=>die+"min"+n);
 const reroll=(r,n)=>manip(r,die=>die+"r<="+n);
 function hitDie(a,f,r){
- if(f.has(215))manip(r,(_,n,d)=>String(Number(n||1)*Number(d)));
- else if(f.has(230))minimum(r,3);
- if(f.has(24)&&typeof r.parts?.[0]==="string")r.parts[0]="max("+Math.max(2,2*mod(a,"con"))+", "+r.parts[0]+")";
+ if(!f.has(215)&&!f.has(230)&&!f.has(24))return;
+ const policy=plans.runSync("talentRoll.hitDie",{
+   bountiful:f.has(215),healer:f.has(230),durable:f.has(24),constitution:mod(a,"con")
+ });
+ if(policy.maximize)manip(r,(_,n,d)=>String(Number(n||1)*Number(d)));
+ else if(policy.minimum)minimum(r,policy.minimum);
+ if(policy.minimumTotal&&typeof r.parts?.[0]==="string")r.parts[0]="max("+policy.minimumTotal+", "+r.parts[0]+")";
 }
 function bonusCheck(c,f,p){
  const skill=c.skill??c.skillId,tool=c.tool??c.toolId;
  for(let k=0;k<markSkills.length;k++){
    if(!f.has(k+192))continue;
-   const keys=markSkills[k];
-   if(keys.includes(skill)||keys.includes(tool)||keys.includes("artisan")&&artisan.has(tool)){
-     p.push(f.has(k+240)?"1d6":"1d4");
-   }
+   const sides=plans.runSync("talentRoll.mark"+(k+192),{
+     skill:typeof skill==="string"?skill:null,tool:typeof tool==="string"?tool:null,greater:f.has(k+240)
+   });
+   if(sides)p.push("1d"+sides);
  }
 }
-function savingThrow(c,a,f,o,w,p,k){
+function savingThrow(c,a,f,o,w){
  const source=c.item??w?.item??c.activity?.item;
+ const poisonSave=f.has(81),sunEyes=f.has(267)||!!tagged(a,"sunEyes"),resolve=!!tagged(a,"resolve"),antiScry=f.has(212);
+ const tempest=source?.type==="spell"&&activeTalents(source.actor).has(228);
+ if(!poisonSave&&!sunEyes&&!resolve&&!antiScry&&!tempest)return;
  const against=id=>c.condition===id||values(source?.effects).some(e=>e.statuses?.has?.(id));
- if(f.has(81)&&against("poisoned")||(f.has(267)||tagged(a,"sunEyes"))&&against("blinded"))o.advantage=true;
- if(f.has(212)&&norm(source?.system?.identifier)==="scrying")o.disadvantage=true;
- if(tagged(a,"resolve")&&(against("charmed")||against("frightened")))o.advantage=true;
- if(source?.type==="spell"&&activeTalents(source.actor).has(228)&&
-    values((w?.activity??c.activity)?.damage?.parts).some(part=>values(part.types).some(k=>k==="lightning"||k==="thunder")))o.disadvantage=true;
+ const types=tempest?values((w?.activity??c.activity)?.damage?.parts).flatMap(part=>values(part.types)):[];
+ const save=plans.runSync("talentRoll.save",{
+   poisonSave,sunEyes,resolve,antiScry,tempest,
+   poisoned:poisonSave&&against("poisoned"),blind:sunEyes&&against("blinded"),
+   charmed:resolve&&against("charmed"),frightened:resolve&&against("frightened"),
+   scrying:antiScry&&norm(source?.system?.identifier)==="scrying",thunder:types.includes("thunder"),lightning:types.includes("lightning")
+ });
+ if(save.advantage)o.advantage=true;
+ if(save.disadvantage)o.disadvantage=true;
+}
+function finesse(a,it,k,p){
+ if(!doubleBlade(it)||k!=="str")return;
+ const bonus=plans.runSync("talentRoll.finesse",{doubleBlade:true,ability:k,dex:mod(a,"dex"),str:mod(a,"str")});
+ if(bonus)p.push(String(bonus));
 }
 function damage(c,w,it,a,f,k,style,fx){
  const r=c.rolls[0],o=r.options,p=r.parts;
- if(f.has(243)&&norm(it?.system?.identifier)==="curewounds"){
-   for(const heal of c.rolls)if(heal.options?.type==="healing")minimum(heal,3);
+ if(f.has(243)){
+   const spell=norm(it?.system?.identifier);
+   for(const heal of c.rolls){
+     const n=plans.runSync("talentRoll.healingDice",{greater:true,spell,type:heal.options?.type??null});
+     if(n)minimum(heal,n);
+   }
  }
  if(["temphp","healing"].includes(o.type))return;
  const melee=isMelee(it,c.subject),weapon=it?.type==="weapon",spell=it?.type==="spell",prop=k=>it?.system?.properties?.has?.(k);
@@ -83,12 +103,17 @@ function damage(c,w,it,a,f,k,style,fx){
    }
  }
  if(weapon){
-    if(style.has("dueling")&&melee&&!prop("two")&&equipped(a,"weapon").length===1)p.push("2");
-    if(style.has("thrown")&&!melee&&prop("thr"))p.push("2");
-    if(style.has("great")&&melee&&(prop("two")||prop("ver")&&c.versatile)){
-       if(f.has(117))minimum(r,3);else reroll(r,2);
+    if(style.has("dueling")||style.has("thrown")||style.has("great")){
+      const policy=plans.runSync("talentRoll.weapon",{
+        melee,two:!!prop("two"),throwable:!!prop("thr"),versatile:!!prop("ver"),bothHands:!!c.versatile,
+        dueling:style.has("dueling"),weapons:style.has("dueling")&&melee?equipped(a,"weapon").length:0,
+        thrown:style.has("thrown"),great:style.has("great"),modern:f.has(117)
+      });
+      if(policy.bonus)p.push(String(policy.bonus));
+      if(policy.minimum)minimum(r,policy.minimum);
+      else if(policy.reroll)reroll(r,policy.reroll);
     }
-    if(f.has(94)&&doubleBlade(it)&&k==="str"&&mod(a,"dex")>mod(a,"str"))p.push(String(mod(a,"dex")-mod(a,"str")));
+    if(f.has(94))finesse(a,it,k,p);
     if(active("powerSwing")||active("powerShot"))p.push("10");
     if(active("precise"))p.push("1d8");
     if(active("rally"))p.push("1d8");
@@ -123,12 +148,21 @@ export function talentRoll(kind,c){
  if(kind==="Damage")return damage(c,w,it,a,f,k,style,fx);
  const targets=values(w?.targets??game.user?.targets).map(t=>t.actor).filter(Boolean);
  const target=targets.length===1?targets[0]:null;
- if(f.has(68)&&["dex","int","wis","cha"].includes(k))o.elvenAccuracy=true;
- if(f.has(259)&&bloodied(a)||f.has(264)&&target?.statuses?.has("charmed"))o.advantage=true;
- if(target&&(c.isOpportunityAttack||w?.isOpportunityAttack)&&activeTalents(target).has(128))o.disadvantage=true;
- if(it?.type==="weapon"){
-   if(f.has(94)&&doubleBlade(it)&&k==="str"&&mod(a,"dex")>mod(a,"str"))p.push(String(mod(a,"dex")-mod(a,"str")));
-   if(style.has("archery")&&/R$/.test(it.system.type?.value))p.push("2");
+ const opportunity=!!target&&!!(c.isOpportunityAttack||w?.isOpportunityAttack);
+ const weapon=it?.type==="weapon";
+ const attack=f.has(68)||f.has(259)||f.has(264)||opportunity||style.has("archery")
+   ?plans.runSync("talentRoll.attack",{
+     elven:f.has(68),ability:typeof k==="string"?k:null,
+     desperate:f.has(259),bloodied:f.has(259)&&bloodied(a),alluring:f.has(264),charmed:!!target?.statuses?.has("charmed"),
+     opportunity,nimble:opportunity&&activeTalents(target).has(128),
+     archery:style.has("archery"),rangedWeapon:weapon&&/R$/.test(it.system.type?.value)
+   }):null;
+ if(attack?.accuracy)o.elvenAccuracy=true;
+ if(attack?.advantage)o.advantage=true;
+ if(attack?.disadvantage)o.disadvantage=true;
+ if(weapon){
+   if(f.has(94))finesse(a,it,k,p);
+   if(attack?.bonus)p.push(String(attack.bonus));
    if(["powerSwing","powerShot"].some(key=>fx.has(key)&&applies(key,it,act)))p.push("-5");
    if(fx.has("precise"))o.advantage=true;
  }
@@ -137,8 +171,11 @@ export function talentRoll(kind,c){
  const reasons=values(c.disadvantageSources??w?.disadvantageSources);
  if(reasons.length===1){
    const cause=norm(reasons[0]?.id??reasons[0]);
-   const ignore=cause==="longrange"&&(f.has(14)&&it?.type==="weapon"||f.has(231)&&it?.system.properties?.has?.("thr"))||
-     cause==="nearbyfoe"&&(f.has(21)||f.has(80))||cause==="invisible"&&(fx.has("seeInvisible")||tagged(target,"revealed",a));
+   const ignore=plans.runSync("talentRoll.range",{
+     cause,count:reasons.length,weapon,throwable:!!it?.system?.properties?.has?.("thr"),
+     sharpshooter:f.has(14),bomber:f.has(231),crossbow:f.has(21),gunner:f.has(80),
+     revealed:cause==="invisible"&&(fx.has("seeInvisible")||!!tagged(target,"revealed",a))
+   });
    if(ignore){o.disadvantage=false;c.disadvantage=false;}
  }
 }
@@ -159,18 +196,25 @@ export function calculate(a,damages,options={}){
  const f=activeTalents(a);
  const item=options.item??options.workflow?.item??options.activity?.item;
  const from=activeTalents(item?.actor),spell=item?.type==="spell";
- let armor=f.has(10)&&equipped(a,"equipment").some(t=>t.system.type?.value==="heavy")&&!spell?3:0;
+ let armor=f.has(10)?plans.runSync("talentRoll.armor",{
+   heavy:equipped(a,"equipment").some(t=>t.system.type?.value==="heavy"),spell
+ }):0;
  const affinity=affinities(from);
  let used=false;
  for(const t of damages){
    if(t.value<=0)continue;
-   if(t.type==="healing"&&options.only!=="damage"&&options.invertHealing!==false&&f.has(144)&&!used&&mod(a,"con")>0&&(!turnKey()||turns.get(a)?.get("fortitude")!==turnKey())){
-     t.value+=mod(a,"con");used=true;
+   if((t.type==="healing"&&f.has(144))||(t.type==="temphp"&&f.has(215))){
+     const turn=turnKey();
+     const bonus=plans.runSync("talentRoll.restore",{
+       type:t.type,fortitude:f.has(144),bountiful:f.has(215),constitution:mod(a,"con"),used,
+       eligible:options.only!=="damage"&&options.invertHealing!==false&&(!turn||turns.get(a)?.get("fortitude")!==turn)
+     });
+     if(bonus){t.value+=bonus;if(t.type==="healing")used=true;}
    }
-   if(t.type==="temphp"&&f.has(215))t.value+=5;
-   if(armor&&physical.has(t.type)&&!t.properties?.has?.("mgc")&&!item?.system?.properties?.has?.("mgc")&&!item?.system?.magicalBonus){
-      const amount=Math.min(armor,t.value);
-      armor-=amount;t.value-=amount;
+   if(armor&&physical.has(t.type)){
+     const amount=plans.runSync("talentRoll.physical",{type:t.type,budget:armor,amount:t.value,
+       magical:!!(t.properties?.has?.("mgc")||item?.system?.properties?.has?.("mgc")||item?.system?.magicalBonus)});
+     armor-=amount;t.value-=amount;
    }
    if(physical.has(t.type)&&from.has(135)||t.type==="poison"&&from.has(91)||t.type==="radiant"&&from.has(262)||
      t.type==="necrotic"&&from.has(211)&&norm(item?.system.identifier)==="chilltouch"||spell&&affinity.includes(t.type)){

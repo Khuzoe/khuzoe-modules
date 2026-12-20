@@ -1,3 +1,4 @@
+import {plans as combatPlans} from "./blocks/combat.mjs";
 import {preserveItem} from "./runtime/compatibility.mjs";
 import {actionChoices, playerActivities, registerActivityChoices} from "./activity-choices.mjs";
 import {prepareCatalogAttack, registerCatalogFocus} from "./catalog-spell-focus.mjs";
@@ -14,6 +15,8 @@ import {oldModules} from "./runtime/compat-cast.mjs";
 import {listen as onCombat,combat as combatService} from "./runtime/combat-provider.mjs";
 import {toolkit,nativeActive} from "./runtime/provider.mjs";
 import {effectStatus} from "./runtime/effects.mjs";
+import {renderMfCommands} from "./mf-dispatch.mjs";
+import {installCampaign} from "./campaign-adapter.mjs";
 import {installRuntime,runtimeInfo} from "./runtime/index.mjs";
 import {registerMidiRollConfig} from "./midi-roll-config.mjs";
 import {applySummonAlias, prepareSummonUpdate, summonDefinition} from "./summon-profiles.mjs";
@@ -27,6 +30,7 @@ import {getCampaignAutomation, prepareCampaignItemUpdate, applyCampaignAlias, re
 import {confirmManualDamage, rememberDamagePhase} from "./damage-adjustment.mjs";
 import {checkNative, passive} from "./engine/programs.mjs";
 import {dispatchFinished, eligible, useBasicAction} from "./engine/extension.mjs";
+import {plans as progression} from "./blocks/classes.mjs";
 import {engineApi, registerEngineSettings, routeEngineMacro} from "./engine/index.mjs";
 import {diagnostics, registerDiagnostics} from "./automation-runtime.mjs";
 import {abortVerdictSmite, finishVerdictSmite, prepareVerdictCritical} from "./radiant-verdict.mjs";
@@ -42,6 +46,7 @@ import {applySpellSightRules, checkShadowBladeQuantity, breakCharmOnHarm, enhanc
 import {clearSpellConsent, expandedFlameMotion, resolveWardingBondTransfers} from "./expanded-spells-2014.mjs";
 import {triggerZone} from "./engine/zones.mjs";
 import {registerSpellTerrainType, registerPersistentSpellAreas, moveSpellAreas} from "./persistent-spell-areas.mjs";
+import {registerLegacyRegionLight} from "./runtime/legacy-region-light.mjs";
 import {reserveResources, refundResources, commitResources} from "./resource-transactions.mjs";
 import {runSyntheticActivityData, runSyntheticActivity, khuzoeRegistrationApi, markSnapshotActivityAborted, prepareManualActivity, preferOwnEffect} from "./activity-compat.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
@@ -177,12 +182,7 @@ const MOBILE_FLOURISH_ACTIVITY_ID = "KhzBladeMobl0001";
 const SLASHING_FLOURISH_ACTIVITY_ID = "KhzBladeSlsh0001";
 const DEFENSIVE_FLOURISH_EFFECT_ID = "KhzBladeDefnEf01";
 const BLADE_FLAG_SCOPE = "bladeFlourish";
-const BLADE_EXCLUDED_ATTACKS = new Set([
-  "booming-blade",
-  "boomingBlade",
-  "green-flame-blade",
-  "greenFlameBlade"
-]);
+import {plans as reactionPlans} from "./blocks/reactions.mjs";
 const SUPPORTED_AUTOMATIONS = new Map([
   ["2014:bless", {version: BLESS_VERSION, uuid: BLESS_UUID}],
   ["2014:armor-of-agathys", {version: ARMOR_OF_AGATHYS_VERSION, uuid: ARMOR_OF_AGATHYS_UUID_2014}],
@@ -264,6 +264,7 @@ const SUPPORTED_AUTOMATIONS = new Map([
 let registrationComplete = false;
 
 Hooks.once("init", () => {
+  registerLegacyRegionLight();
   installRuntime(getSupportedAutomation);
   installEditor();
   registerMigration(getSupportedAutomation);
@@ -290,6 +291,7 @@ Hooks.once("i18nInit", () => {
 Hooks.once("setup", () => {
   registerSpellTerrainType();
   registerActivityChoices(getSupportedAutomation);
+  if(combatService()?.source==="khuzoe")installCampaign();
 });
 Hooks.on("dnd5e.preRollAttackV2", prepareVerdictCritical);
 onCombat("midi-qol.preAbort", abortVerdictSmite);
@@ -452,10 +454,7 @@ function getBardicInspirationFormula(actor) {
   const bardClass = actor?.classes?.bard
     ?? collectionValues(actor?.items).find(item => item.type === "class" && item.system?.identifier === "bard");
   const level = Number(bardClass?.system?.levels ?? 1);
-  if (level >= 15) return "1d12";
-  if (level >= 10) return "1d10";
-  if (level >= 5) return "1d8";
-  return "1d6";
+  return "1d"+progression.runSync("class.inspiration",{rank:Number.isFinite(level)?level:1}).die;
 }
 
 function getWorkflowTargetDocuments(workflow, key = "targets") {
@@ -488,7 +487,7 @@ async function applyBardicInspiration({workflow, actor, item}) {
   if(errors.length)throw new AggregateError(errors,"Verifica i destinatari di Ispirazione Bardica");
 }
 
-async function inspireOne(targetActor,actor,item) {
+export async function inspireOne(targetActor,actor,item) {
   const formula = getBardicInspirationFormula(actor);
   const {documentUtils, effectUtils} = toolkit().utils;
   const existing = collectionValues(targetActor.effects)
@@ -507,7 +506,7 @@ async function inspireOne(targetActor,actor,item) {
     img: item.img,
     origin: item.uuid,
     type: "base",
-    duration: timedEffectDuration(600),
+    duration: timedEffectDuration(progression.runSync("class.inspiration",{rank:1}).seconds),
     description: `<p>Puoi aggiungere <strong>${formula}</strong> a un tiro per colpire, una prova di caratteristica, una prova di abilità o un tiro salvezza. Il dado viene consumato quando confermi il bonus.</p>`,
     showIcon: 1,
     flags: {
@@ -547,9 +546,14 @@ function provideBardicInspirationBonus({document, actor, D20Bonus}) {
 }
 
 function isEligibleBladeAttack(workflow) {
-  if (!workflow || workflow.workflowOptions?.khuzoeWeaponCantrip || workflow.item?.flags?.[MODULE_ID]?.weaponCantrip || BLADE_EXCLUDED_ATTACKS.has(workflow.item?.system?.identifier)) return false;
-  if (workflow.aborted || /^(bonus|reaction)/.test(workflow.activity?.activation?.type ?? "") || /offhand/i.test(workflow.attackMode ?? "")) return false;
-  return Boolean(toolkit().utils.workflowUtils.isAttackType(workflow, "weaponAttack"));
+  if(!workflow)return false;
+  const activation=workflow.activity?.activation?.type??"";
+  return reactionPlans.runSync("reaction.flourish",{
+    cantrip:!!(workflow.workflowOptions?.khuzoeWeaponCantrip||workflow.item?.flags?.[MODULE_ID]?.weaponCantrip),
+    id:workflow.item?.system?.identifier??null,aborted:!!workflow.aborted,bonus:/^bonus/.test(activation),
+    reaction:/^reaction/.test(activation),offhand:/offhand/i.test(workflow.attackMode??""),
+    weapon:!!toolkit().utils.workflowUtils.isAttackType(workflow,"weaponAttack")
+  });
 }
 
 function getCombatContext(token) {
@@ -560,7 +564,7 @@ function getCombatContext(token) {
 }
 
 function canUseBladeFlourishNow(token, combatData) {
-  return !combatData.inCombat || toolkit().utils.combatUtils.isOwnTurn(token);
+  return reactionPlans.runSync("reaction.flourish-turn",{combat:!!combatData.inCombat,own:!!(combatData.inCombat&&toolkit().utils.combatUtils.isOwnTurn(token))});
 }
 
 function bladeTurnStamps(item, key) {
@@ -704,7 +708,7 @@ async function applyDefensiveFlourish(item, token, result) {
   );
 }
 
-async function applyMobileFlourish(item, sourceToken, targetToken, result, native = false) {
+async function applyMobileFlourish(item, sourceToken, targetToken, distance, native = false) {
   const activity = itemActivity(item, MOBILE_FLOURISH_ACTIVITY_ID);
   if (!activity || !targetToken) return;
 
@@ -714,13 +718,13 @@ async function applyMobileFlourish(item, sourceToken, targetToken, result, nativ
     {consumeUsage: false, consumeResources: false, spellSlot: false}
   );
 
-  const distance = 5 + result;
   const confirmed = await toolkit().utils.dialogUtils.confirm(
     "Mobile Flourish",
     `<p>Spingere <strong>${escapeHtml(targetToken.name)}</strong> fino a <strong>${distance} ft</strong> lontano dal bardo?</p>`
   );
   if (!confirmed) return;
   await slideTokenFeet(targetToken, {
+    item,
     sourceToken,
     distance,
     action: "catForce"
@@ -787,44 +791,37 @@ async function chooseBladeDie({workflow, document, actor, token}) {
   const bardicInspiration = findActorItem(actor, ["bardic-inspiration"]);
   const mastersFlourish = passive("masters-flourish", {items:actor?.items}, () => findActorItem(actor, ["masters-flourish"]));
   const usesRemaining = itemUsesRemaining(bardicInspiration);
-  if (!bardicInspiration && !mastersFlourish) return;
-  if (usesRemaining <= 0 && !mastersFlourish) return;
-
-  const flourish = await chooseBladeFlourish();
-  if (!flourish) return;
-
-  let free = false;
-  if (mastersFlourish) {
-    if (workflow.wrapDamageRoll && usesRemaining > 0) {
-      const die = await toolkit().utils.dialogUtils.buttonDialog(
+  let receipt;
+  const formula=getBardicInspirationFormula(actor);
+  const choice=await combatPlans.run("combat.flourish",{
+    master:!!mastersFlourish,remaining:usesRemaining,hits:hitTargets.length,formula
+  },{
+    "choice.pick":async({options})=>{
+      if(!options.includes("free"))return chooseBladeFlourish();
+      if(!workflow.wrapDamageRoll)return await chooseMastersFlourish(document,usesRemaining)?"free":"inspiration";
+      return toolkit().utils.dialogUtils.buttonDialog(
         "Master's Flourish", "<p>Scegli il dado da aggiungere ai danni.</p>",
-        [["1d6 gratuito", "free"], [getBardicInspirationFormula(actor) + " · Bardic Inspiration", "inspiration"]]
+        [["1d6 gratuito","free"],[formula+" · Bardic Inspiration","inspiration"]]
       );
-      if (!die) return;
-      free = die === "free";
-    } else free = await chooseMastersFlourish(document, usesRemaining);
-  }
-  if (workflow.done || workflow.aborted || !canUseBladeFlourishNow(context.token, context.combatData)) return;
-  const formula = free ? "1d6" : getBardicInspirationFormula(actor);
-  const receipt = free ? null : await reserveResources(actor, {item: bardicInspiration, workflow});
-  if (!free && !receipt) {
-    khuzoeLog.warn("Blade Flourish · Ispirazione bardica non disponibile.");
-    return;
-  }
-  return {context, flourish, formula, receipt, target: hitTargets[0]};
+    },
+    "turn.valid":()=>!workflow.done&&!workflow.aborted&&canUseBladeFlourishNow(context.token,context.combatData),
+    "resource.reserve":async({amount})=>{
+      receipt=await reserveResources(actor,{item:bardicInspiration,amount,workflow});
+      if(!receipt)khuzoeLog.warn("Blade Flourish · Ispirazione bardica non disponibile.");
+      return !!receipt;
+    }
+  });
+  if(choice)return {context,flourish:choice.style,formula:choice.formula,receipt,target:hitTargets[0]};
 }
 
-async function finishBladeFlourish(document, {context, flourish, target}, result, damageType, nativeRoll) {
-  await stampBladeUse(document, "flourishStamps", context.tokenId, context.combatData);
-
-  if (flourish === "defensive") {
-    if (nativeRoll) return createBladeEffect(document, DEFENSIVE_FLOURISH_EFFECT_ID, result);
-    await applyDefensiveFlourish(document, context.token, result);
-  } else if (flourish === "mobile") {
-    await applyMobileFlourish(document, context.token, target, result, !!nativeRoll);
-  } else if (flourish === "slashing") {
-    await applySlashingFlourish(document, context.token, target, result, damageType, nativeRoll);
-  }
+async function finishBladeFlourish(document,{context,flourish,target},result,damageType,nativeRoll){
+  return combatPlans.run("combat.flourish.result",{style:flourish,amount:result,type:damageType??null},{
+    "turn.mark":()=>stampBladeUse(document,"flourishStamps",context.tokenId,context.combatData),
+    "defence.raise":({amount})=>nativeRoll?createBladeEffect(document,DEFENSIVE_FLOURISH_EFFECT_ID,amount):
+      applyDefensiveFlourish(document,context.token,amount),
+    "movement.push":({feet})=>applyMobileFlourish(document,context.token,target,feet,!!nativeRoll),
+    "damage.secondary":({amount,type})=>applySlashingFlourish(document,context.token,target,amount,type,nativeRoll)
+  });
 }
 
 // The player may change the weapon's damage type in the dialog. Match the
@@ -900,51 +897,24 @@ async function reflectArmorOfAgathys({workflow, sourceToken, document, actor}) {
 
   const protectedTokenId = tokenId(sourceToken);
   const wasHit = Array.from(workflow.hitTargets ?? []).some(target => tokenId(target) === protectedTokenId);
-  if (!wasHit) return;
-
-  // Nei passaggi targetOnHit CAT espone `actor` come attore del workflow,
-  // cioè l'attaccante. I PF temporanei da controllare appartengono invece
-  // sempre all'attore che possiede l'effetto Armor of Agathys.
-  const protectedActor = document.parent ?? actor;
-  const remainingTempHp = Number(protectedActor?.system?.attributes?.hp?.temp ?? 0);
-  if (remainingTempHp <= 0 || (document.flags?.[MODULE_ID]?.armorOfAgathys?.trackTempSource
-    && protectedActor.flags?.[MODULE_ID]?.temporaryHPSource !== document.uuid)) {
-    await toolkit().utils.documentUtils.deleteDocument(document); return;
-  }
-  const actionType = workflow.activity?.getActionType?.(workflow.attackMode) ?? workflow.activity?.actionType ?? workflow.item?.system?.actionType;
-  const isMeleeAttack = actionType === "mwak" || actionType === "msak";
-
-  if (isMeleeAttack && workflow.token) {
-    // Midi espone normalmente l'attaccante come placeable Canvas, mentre CAT
-    // richiede un TokenDocument per ricavarne l'UUID del bersaglio sintetico.
-    const attacker = tokenDocument(workflow.token);
-    if (!attacker?.uuid) {
-      console.warn(`${MODULE_TITLE} | Impossibile determinare l'UUID dell'attaccante per Armor of Agathys.`, workflow.token);
-    } else {
-      const originItem = await fromUuid(document.origin);
-      const reflectActivity = originItem?.system?.activities?.get(ARMOR_REFLECT_ACTIVITY_ID);
-      if (reflectActivity) {
-        const castLevel = Number(document.flags.cat?.castData?.castLevel ?? 1);
-        await runSyntheticActivity(
-          reflectActivity,
-          [attacker],
-          {
-            atLevel: castLevel,
-            consumeUsage: false,
-            consumeResources: false,
-            spellSlot: false
-          }
-        );
-      }
+  // The target owns the temporary HP. The actor in CAT context may be the attacker.
+  const owner=document.parent??actor;
+  const action=workflow.activity?.getActionType?.(workflow.attackMode)??workflow.activity?.actionType??workflow.item?.system?.actionType;
+  const attacker=tokenDocument(workflow.token);
+  return combatPlans.run("combat.retaliation",{
+    hit:wasHit,temporary:Number(owner?.system?.attributes?.hp?.temp??0),
+    sameSource:!document.flags?.[MODULE_ID]?.armorOfAgathys?.trackTempSource||
+      owner.flags?.[MODULE_ID]?.temporaryHPSource===document.uuid,
+    action:action??null,attacker:!!attacker,level:Number(document.flags?.cat?.castData?.castLevel??1)
+  },{
+    "effect.remove":()=>toolkit().utils.documentUtils.deleteDocument(document),
+    "activity.use":async({level})=>{
+      if(!attacker?.uuid){console.warn(MODULE_TITLE+" | Attaccante non disponibile.");return;}
+      const item=await fromUuid(document.origin);
+      const activity=item?.system?.activities?.get(ARMOR_REFLECT_ACTIVITY_ID);
+      if(activity)await runSyntheticActivity(activity,[attacker],{atLevel:level,consumeUsage:false,consumeResources:false,spellSlot:false});
     }
-  }
-
-  // Il colpo è avvenuto mentre l'armatura era attiva: il danno riflesso viene
-  // risolto prima di terminare l'effetto che ha appena esaurito i PF temporanei.
-  if (remainingTempHp <= 0) {
-    await toolkit().utils.documentUtils.deleteDocument(document);
-  }
-
+  });
 }
 
 function packAutomation(item) {
@@ -1721,6 +1691,7 @@ Hooks.on("updateCombat", (combat, changes, options) => {
 Hooks.on("renderApplicationV2", (app, html) => {
   enhanceActorMedkit(app, html);
   automationToolbar.render(app, html);
+  renderMfCommands(app);
 });
 Hooks.on("renderActorSheet", (app, html) => automationToolbar.render(app, html));
 Hooks.on("closeApplicationV2", app => automationToolbar.close(app));

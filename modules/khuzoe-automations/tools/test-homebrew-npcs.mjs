@@ -159,6 +159,34 @@ assert.deepEqual(installedAuras[0].triggers.map(trigger => `${trigger.event}:${t
 assert.equal(installedAuras[0].actions[0].type, "healing");
 assert.equal(installedAuras[0].actions[0].formula, "1d6");
 
+{
+  const saved = {...auraApi};
+  let writes = 0, stored = [];
+  auraApi.getAuras = () => stored;
+  auraApi.getAura = (_t, id) => stored.find(a => a.id === id);
+  auraApi.setAuras = async (_t, auras) => {
+    writes++;
+    await Promise.resolve();
+    stored = structuredClone(auras);
+    stored[0].visualOnly = false;
+    Object.assign(stored[0].actions[0].save, {
+      immunityOnSuccess: false, failureEffects: [], effectDurationRounds: 1, showFailureEffectIcon: true
+    });
+  };
+  await Promise.all([ensureHomebrewNpcAuras(token), ensureHomebrewNpcAuras(token)]);
+  assert.equal(writes, 1, "Una sola installazione anche con createToken ed evocazione concorrenti");
+  stored[0].enabled = false;
+  assert.equal(await ensureHomebrewNpcAuras(token), false, "I dati normalizzati non richiedono altre scritture");
+  assert.equal(writes, 1);
+  stored[0].actions.push(structuredClone(stored[0].actions[0]));
+  assert.equal(await ensureHomebrewNpcAuras(token), true);
+  assert.equal(stored[0].actions.length, 1);
+  assert.equal(stored[0].enabled, false);
+  assert.equal(await ensureHomebrewNpcAuras({...token, parent:{tokens:new Map()}}), false);
+  assert.equal(writes, 2);
+  Object.assign(auraApi, saved);
+}
+
 const scene = globalThis.canvas.scene;
 const spiritHp = {value: 20, temp: 5};
 const spiritActor = {

@@ -1,3 +1,5 @@
+import {plans as events,specialEvent} from "./blocks/spells.mjs";
+import {plans as ongoing} from "./blocks/ongoing.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {activityKey, fixedSpellSlot, heatTurn} from "./activity-keys.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
@@ -12,7 +14,7 @@ const MODULE = "khuzoe-automations";
 const STATE = "specialSpell";
 const locks = new Map();
 const workflowState = new WeakMap();
-const DAMAGE_TYPES = ["acid", "cold", "fire", "force", "lightning", "poison", "psychic", "thunder"];
+
 
 export const SPECIAL_SPELL_AUTOMATIONS = Object.freeze(SPECIAL_SPELL_CATALOG.map(spell => Object.freeze({
   source: MODULE, rules: "2014", type: "spell", identifier: spell.identifier,
@@ -171,6 +173,7 @@ function within(source, target, range) {
 async function runActivity(item, key, targets, {castLevel = item.system.level, chain, damageType} = {}) {
   const original = activityFor(item, key);
   if (!original) throw new Error(`${item.name}: attività ${key} mancante; riapplica l'automazione.`);
+  const rider=events.runSync(specialEvent("activity.rider",key),{level:Number(castLevel),base:Number(item.system.level)});
   const data = original.toObject ? original.toObject() : clone(original);
   data.flags ??= {};
   data.flags.cat = {...data.flags.cat, hidden: false};
@@ -181,7 +184,7 @@ async function runActivity(item, key, targets, {castLevel = item.system.level, c
   // Bake scaling into this isolated copy. Works for NPC innate/pact casts too,
   // without selecting or consuming an unavailable slot on subsequent uses.
   for (const part of data.damage?.parts ?? []) {
-    if (part.scaling?.mode === "whole") part.number += Math.max(0, castLevel - Number(item.system.level)) * (Number(part.scaling.number) || 1);
+    if (part.scaling?.mode === "whole") part.number += rider.slotGrowth * (Number(part.scaling.number) || 1);
     part.scaling = {mode: "", number: null, formula: ""};
     if (damageType) part.types = [damageType];
   }
@@ -198,68 +201,68 @@ async function runActivity(item, key, targets, {castLevel = item.system.level, c
   // usage dialog, independently of the damage roll and target's saving throw.
   // Chaos Bolt needs its own damage and completion hooks for the next bounce.
   return utils().workflowUtils.syntheticActivityRoll(runnable, targets.map(doc), {
-    userId: globalThis.game.user.id, consumeUsage: false, consumeResources: false, spellSlot: false,
-    dialog: {configure: false}, config: {scaling: false, consume: {action: false}},
+    userId:globalThis.game.user.id,consumeUsage:false,consumeResources:rider.consume.resources,spellSlot:rider.consume.spellSlot,
+    dialog:{configure:rider.configure},config:{scaling:rider.scaling,consume:{action:rider.consume.action}},
     options: {workflowOptions: {
-      targetConfirmation: "none", khuzoeInternalActivity: key !== "chaosBoltBounce",
-      ...(key === "chaosBoltBounce" ? {autoRollDamage: "onHit"} : {}),
+      targetConfirmation: "none", khuzoeInternalActivity:rider.internal,
+      ...(rider.autoRoll?{autoRollDamage:rider.autoRoll}:{}),
       khuzoeSpecial: {internal: key, castLevel, chain}
     }}
   });
 }
 
+function currentTurn(actor){
+  const turn=heatTurn(),active=globalThis.game?.combat?.combatant?.actor;
+  return {turn,otherTurn:!!(turn&&active&&active.uuid!==actor?.uuid)};
+}
+
 export async function prepareSpecialUse(context = {}) {
-  const item = itemFrom(context);
-  const key = activityKey(item, context.activity);
-  if (!item) return;
-  if (key === "dragonBreath") {
-    const effect = await resolve(item.flags?.[MODULE]?.grantedBy);
-    if (!effect || !activeEffect(effect)) { warn("il soffio non è più attivo."); return true; }
-    return;
-  }
-  if (!["heatMetalPulse", "holyWeaponDismiss", "vampiricTouchAttack"].includes(key)) return;
-  const effect = rootEffect(item);
-  if (!effect) { warn(`${item.name}: l'incantesimo non è attivo.`); return true; }
-  const concentration = await resolve(effectState(effect).concentrationUuid);
-  if (!concentration || !activeEffect(concentration)) { warn(`${item.name}: la concentrazione è terminata.`); return true; }
-  if (context.dialog) context.dialog.configure = false;
-  if (context.config) {
-    context.config.consume = {...context.config.consume, spellSlot: false, resources: false};
-    context.config.consumeUsage = false;
-    const castLevel = Number(effectState(effect).castLevel) || Number(item.system.level);
-    context.config.scaling = Math.max(0, castLevel - Number(item.system.level));
-    context.config.spell = {...context.config.spell, slot: fixedSpellSlot(item.actor, castLevel)};
-    context.config.midiOptions ??= {};
-    context.config.midiOptions.workflowOptions ??= {};
-    context.config.midiOptions.workflowOptions.khuzoeSpecial = {castLevel};
-  }
+  const item=itemFrom(context),key=activityKey(item,context.activity);
+  const program=specialEvent("activity.use",key);
+  if(!program||!item)return;
+  const source=rootEffect(item),st=effectState(source);
+  const grant=await resolve(item.flags?.[MODULE]?.grantedBy);
+  const concentration=await resolve(st.concentrationUuid);
+  const result=events.runSync(program,{
+    active:!!source,granted:!!grant&&activeEffect(grant),concentration:!!concentration&&activeEffect(concentration),
+    level:Number(st.castLevel)||Number(item.system.level)||0,base:Number(item.system.level)||0,
+    previous:st.lastPulseTurn??null,...currentTurn(item.actor)
+  });
+  if(result.reason){warn(item.name+": "+result.reason);return true;}
+  if(result.granted)return;
+  if(context.dialog)context.dialog.configure=result.configure;
+  const config=context.config;
+  if(!config)return;
+  config.consume={...config.consume,...result.consume};
+  config.consumeUsage=result.consumeUsage;
+  config.scaling=result.scaling;
+  config.spell={...config.spell,slot:fixedSpellSlot(item.actor,result.level)};
+  config.midiOptions??={};
+  config.midiOptions.workflowOptions??={};
+  config.midiOptions.workflowOptions.khuzoeSpecial={castLevel:result.level};
 }
 
 export async function prepareSpecialSpell({workflow} = {}) {
-  if (!workflow) return;
-  const item = workflow.item;
-  const key = activityKey(item, workflow.activity);
-  const local = state(workflow);
-  if (key === "heatMetal") {
-    if (!tokens(workflow).length) { warn("Heat Metal: seleziona chi è in contatto con l'oggetto metallico."); return true; }
-  }
-  if (key === "dragonsBreath" || key === "holyWeapon") {
-    const targets = tokens(workflow);
-    if (targets.length !== 1) { warn(`${item.name}: seleziona una sola creatura.`); return true; }
-    if (key === "dragonsBreath") {
-      const chosen = await buttons(item, "Scegli il tipo di danno del soffio.",
-        ["acid", "cold", "fire", "lightning", "poison"].map(type => [globalThis.CONFIG?.DND5E?.damageTypes?.[type]?.label ?? type, type]));
-      if (!chosen) return true;
-      local.damageType = chosen;
-    } else {
-      const weapons = values(targets[0].actor.items).filter(weapon => weapon.type === "weapon");
-      if (!weapons.length) { warn("Holy Weapon: il bersaglio non possiede armi."); return true; }
-      const weapon = weapons.length === 1 ? weapons[0] : await utils().dialogUtils.selectDocumentDialog(
-        item.name, "Scegli l'arma da potenziare.", weapons, {userId: owner(item.actor)});
-      if (!weapon) return true;
-      local.weaponUuid = weapon.uuid;
+  if(!workflow)return;
+  const item=workflow.item,key=activityKey(item,workflow.activity),program=specialEvent("spell.prepare",key);
+  if(!program)return;
+  const targets=tokens(workflow);
+  let entries=[];
+  const choice=await events.run(program,{count:targets.length},{
+    "choice.pick":({prompt,options})=>buttons(item,prompt,options.map(type=>[globalThis.CONFIG?.DND5E?.damageTypes?.[type]?.label??type,type])),
+    "item.list":({type})=>{
+      entries=values(targets[0].actor.items).filter(weapon=>weapon.type===type);
+      return entries.map(x=>x.uuid);
+    },
+    "item.choose":async({single,prompt})=>{
+      const selected=single&&entries.length===1?entries[0]:await utils().dialogUtils.selectDocumentDialog(
+        item.name,prompt,entries,{userId:owner(item.actor)});
+      return selected?.uuid??null;
     }
-  }
+  });
+  if(choice?.reason)warn(item.name+": "+choice.reason);
+  if(!choice||choice.reason)return true;
+  Object.assign(state(workflow),choice);
 }
 
 import {eachPersonal} from "./engine/selection.mjs";
@@ -268,24 +271,33 @@ export async function castMirrorImage(workflow) {
   return eachPersonal(workflow,view=>{
     const recipient=view.actor??item.actor;
     return locked(`mirror:${recipient.uuid}`, async () => {
-    for (const effect of values(recipient.effects).filter(e => effectState(e).kind === "mirror-image")) await remove(effect);
-    await createEffect(recipient, item, {kind: "mirror-image", name: `${item.name} (3)`,
-      data: {duplicates: 3, baseName: item.name}, groups: ["roll"]});
+      await events.run("spell.proc.mirror-image.cast",{},{
+        "effect.remove":async({kind})=>{
+          for(const e of values(recipient.effects).filter(e=>effectState(e).kind===kind))await remove(e);
+        },
+        "effect.apply":({kind,duplicates,seconds})=>createEffect(recipient,item,{
+          kind,seconds,name:item.name+" ("+duplicates+")",data:{duplicates,baseName:item.name},groups:["roll"]
+        })
+      });
     });
   });
 }
 
 export async function redirectMirrorAttack({document: effect, workflow} = {}) {
   if (!effect || !workflow || effectState(effect).kind !== "mirror-image" || !activeEffect(effect)) return;
-  if (workflow.activity?.type !== "attack" || !workflow.attackRoll || workflow.isFumble) return;
-  const target = tokens(workflow).find(token => token.actor?.uuid === effect.parent?.uuid);
-  const attacker = casterToken(workflow);
-  if (!target || !attacker || !canSee(attacker, target)) return;
-  if (combatService()?.canSense?.(attacker.object ?? attacker, target.object ?? target, ["blindsight", "seeAll"])) return;
-  // Truesight configured on the actor may not have been added as a token mode.
-  const ranges = attacker.actor?.system?.attributes?.senses?.ranges ?? {};
-  const specialSense = Math.max(Number(ranges.truesight) || 0, Number(ranges.blindsight) || 0);
-  if (specialSense && within(attacker, target, specialSense)) return;
+  const target=tokens(workflow).find(token=>token.actor?.uuid===effect.parent?.uuid);
+  const attacker=casterToken(workflow);
+  if(!target||!attacker)return;
+  const ranges=attacker.actor?.system?.attributes?.senses?.ranges??{};
+  const eligible=events.runSync("spell.proc.mirror-image.check",{
+    activity:workflow.activity?.type??null,attack:!!workflow.attackRoll,fumble:!!workflow.isFumble,
+    trueSight:Number(ranges.truesight)||0,blindSight:Number(ranges.blindsight)||0
+  },{
+    "target.visible":()=>canSee(attacker,target),
+    "target.sense":({modes})=>!!combatService()?.canSense?.(attacker.object??attacker,target.object??target,modes),
+    "token.within":({feet})=>within(attacker,target,feet)
+  });
+  if(!eligible)return;
   await locked(`mirror:${effect.parent.uuid}`, async () => {
     const current = await resolve(effect.uuid);
     if (!current || !activeEffect(current)) return;
@@ -293,21 +305,27 @@ export async function redirectMirrorAttack({document: effect, workflow} = {}) {
     local.mirrors ??= new Set();
     if (local.mirrors.has(effect.uuid)) return;
     local.mirrors.add(effect.uuid);
-    const duplicates = Number(effectState(current).duplicates);
-    if (duplicates < 1) return;
-    const RollClass = globalThis.foundry?.dice?.Roll ?? globalThis.Roll;
-    const roll = await new RollClass("1d20").evaluate();
-    await roll.toMessage({speaker: globalThis.ChatMessage.implementation.getSpeaker({actor: target.actor}), flavor: current.name});
-    if (roll.total < (duplicates >= 3 ? 6 : duplicates === 2 ? 8 : 11)) return;
-    for (const key of ["hitTargets", "hitTargetsEC"]) {
-      for (const entry of values(workflow[key])) if (sameToken(entry, target)) workflow[key].delete(entry);
-    }
-    const duplicateAC = 10 + Number(target.actor.system?.abilities?.dex?.mod ?? 0);
-    if (!workflow.isCritical && Number(workflow.attackTotal ?? workflow.attackRoll.total) < duplicateAC) return;
-    if (duplicates === 1) await remove(current);
-    else await updateDocumentSafely(current, {
-      name: `${effectState(current).baseName} (${duplicates - 1})`,
-      [`flags.${MODULE}.${STATE}.duplicates`]: duplicates - 1
+    const duplicates=Number(effectState(current).duplicates);
+    const attack=Number(workflow.attackTotal??workflow.attackRoll.total);
+    await ongoing.run("ongoing.mirror",{
+      duplicates,attack,critical:!!workflow.isCritical,dexterity:Number(target.actor.system?.abilities?.dex?.mod??0)
+    },{
+      "dice.roll":async ({formula})=>{
+        const RollClass=globalThis.foundry?.dice?.Roll??globalThis.Roll;
+        const roll=await new RollClass(formula).evaluate();
+        await roll.toMessage({speaker:globalThis.ChatMessage.implementation.getSpeaker({actor:target.actor}),flavor:current.name});
+        return roll.total;
+      },
+      "hit.remove":({groups})=>{
+        for(const key of groups){
+          for(const entry of values(workflow[key]))if(sameToken(entry,target))workflow[key].delete(entry);
+        }
+      },
+      "effect.remove":()=>remove(current),
+      "effect.update":({duplicates})=>updateDocumentSafely(current,{
+        name:effectState(current).baseName+" ("+duplicates+")",
+        [`flags.${MODULE}.${STATE}.duplicates`]:duplicates
+      })
     });
   });
 }
@@ -320,141 +338,168 @@ export async function castDragonBreath(workflow) {
   if (!concentration) { warn(`${item.name}: manca la concentrazione.`); return; }
   const damageType = state(workflow).damageType;
   if (!damageType) return;
-  // An identical named spell cannot stack; old granted items are dependents.
-  for (const old of values(target.actor.effects).filter(effect => effectState(effect).kind === "dragons-breath")) await remove(old);
-  const effect = await createEffect(target.actor, item, {kind: "dragons-breath", parent: concentration,
-    activity: workflow.activity, data: {castLevel: level(workflow), damageType}});
-  const activity = specialActivity("dragonBreath", {name: "Soffio del drago", type: "save", activation: "action",
-    range: "self", count: "", save: "dex", dc: saveDC(item), parts: [specialDamage(level(workflow) + 1, 6, damageType)]});
-  activity.img = item.img;
-  activity.target.template = {...activity.target.template, type: "cone", size: "15", count: "1"};
-  const data = {
-    name: `${item.name} — Soffio`, img: item.img, type: "feat", effects: [],
-    system: {
-      identifier: "dragons-breath-exhale", type: {value: "monster"},
-      source: {rules: "2014", custom: "Khuzoe Automations"},
-      description: {value: "Capacità temporanea concessa da Dragon's Breath. Usa la CD e il livello dello slot dell'incantatore originale."},
-      activities: {[activity._id]: activity}, uses: {max: "", spent: 0, recovery: []}
+  let effect;
+  await ongoing.run("ongoing.breath",{type:damageType,level:level(workflow),dc:saveDC(item)},{
+    "effect.remove":async ({kind})=>{
+      for(const old of values(target.actor.effects).filter(e=>effectState(e).kind===kind))await remove(old);
     },
-    flags: {[MODULE]: {grantedBy: effect.uuid, activityIdentifiers: {dragonBreath: activity._id}},
-      cat: {macros: {roll: [{source: MODULE, rules: "2014", identifier: "dragons-breath"}]}}}
-  };
-  let created = [];
+    "effect.apply":async ({kind,level:castLevel,type:damageType})=>{
+      effect=await createEffect(target.actor,item,{kind,parent:concentration,activity:workflow.activity,data:{castLevel,damageType}});
+    },
+    "action.grant":spec=>grantBreath(item,target,effect,spec)
+  });
+}
+
+async function grantBreath(item,target,effect,{key,dc,ability,number,faces,type,shape,feet}){
+  let created=[];
   try {
-    created = await utils().documentUtils.createEmbeddedDocuments(target.actor, "Item", [data]);
-    if (!created?.length) throw new Error("Il soffio temporaneo non è stato creato.");
-    await utils().documentUtils.makeDependent(effect, created);
-  } catch (error) {
-    for (const item of created ?? []) await remove(item);
+    const activity=specialActivity(key,{name:"Soffio del drago",type:"save",activation:"action",
+      range:"self",count:"",save:ability,dc,parts:[specialDamage(number,faces,type)]});
+    activity.img=item.img;
+    activity.target.template={...activity.target.template,type:shape,size:String(feet),count:"1"};
+    const data={
+      name:item.name+" — Soffio",img:item.img,type:"feat",effects:[],
+      system:{
+        identifier:"dragons-breath-exhale",type:{value:"monster"},
+        source:{rules:"2014",custom:"Khuzoe Automations"},
+        description:{value:"Capacità temporanea concessa da Dragon's Breath. Usa la CD e il livello dello slot dell'incantatore originale."},
+        activities:{[activity._id]:activity},uses:{max:"",spent:0,recovery:[]}
+      },
+      flags:{[MODULE]:{grantedBy:effect.uuid,activityIdentifiers:{[key]:activity._id}},
+        cat:{macros:{roll:[{source:MODULE,rules:"2014",identifier:"dragons-breath"}]}}}
+    };
+    created=await utils().documentUtils.createEmbeddedDocuments(target.actor,"Item",[data]);
+    if(!created?.length)throw new Error("Il soffio temporaneo non è stato creato.");
+    await utils().documentUtils.makeDependent(effect,created);
+  }catch(error){
+    for(const entry of created??[])await remove(entry);
     await remove(effect);
     throw error;
   }
 }
 
-
-async function heatContact(workflow, source, target) {
-  const item = workflow.item;
-  const choices = [["Lo lascio cadere", "drop"], ["Provo a trattenerlo (TS COS)", "hold"], ["Non posso toglierlo (es. armatura)", "unable"]];
-  const choice = await buttons(item, `${target.name}: l'oggetto è rovente.`, choices, target.actor);
-  if (!choice) return {uuid: target.uuid, contact: true};
-  let dropped = choice === "drop";
-  if (choice === "hold" || choice === "unable") {
-    const result = await runActivity(item, "heatMetalHeld", [target], {castLevel: effectState(source).castLevel});
-    if (!result || result.aborted) return {uuid: target.uuid, contact: true};
-    dropped = choice !== "unable" && tokens(result, "failedSaves").some(t => sameToken(t, target));
-  }
-  const previous = values(target.actor.effects).filter(effect => effectState(effect).kind === "heat-metal-held"
-    && effectState(effect).itemUuid === item.uuid);
-  for (const effect of previous) await remove(effect);
-  if (!dropped) await createEffect(target.actor, item, {
-    kind: "heat-metal-held", name: `${item.name} — Oggetto trattenuto`, parent: source,
-    specialDuration: ["turnStartSource"], seconds: 12,
-    changes: ["flags.midi-qol.disadvantage.attack.all", "flags.midi-qol.disadvantage.ability.check.all"]
-      .map(key => ({key, value: "1", type: "override", priority: 20}))
+async function heatContact(program,item,source,target,damage) {
+  const level=effectState(source).castLevel??item.system.level;
+  const contact=await ongoing.run(program,{level,damage},{
+    "choice.pick":({prompt,labels,options})=>buttons(item,target.name+": "+prompt,
+      options.map((v,j)=>[labels[j],v]),target.actor),
+    "save.roll":async ({key,level})=>{
+      const result=await runActivity(item,key,[target],{castLevel:level});
+      if(!result||result.aborted)return null;
+      return !tokens(result,"failedSaves").some(t=>sameToken(t,target));
+    },
+    "effect.remove":async ({kind,sameItem})=>{
+      const prior=values(target.actor.effects).filter(e=>effectState(e).kind===kind&&(!sameItem||effectState(e).itemUuid===item.uuid));
+      for(const effect of prior)await remove(effect);
+    },
+    "effect.apply":({kind,label,seconds,dependent,expiry,changes})=>createEffect(target.actor,item,{
+      kind,name:item.name+" — "+label,seconds,parent:dependent?source:undefined,specialDuration:expiry,
+      changes:changes.map(([,key])=>({key:"flags.midi-qol.disadvantage."+key,value:"1",type:"override",priority:20}))
+    }),
+    "notice.show":({text})=>khuzoeLog.info(target.name+" "+text)
   });
-  if (dropped) khuzoeLog.info(`${target.name} lascia l'oggetto riscaldato. Gli impulsi non lo danneggeranno finché non torna in contatto.`);
-  return {uuid: target.uuid, contact: !dropped};
+  return {uuid:target.uuid,contact};
 }
 
-export async function pulseHeatMetal(workflow, source) {
+export async function pulseHeatMetal(workflow, source, program="ongoing.heat",initial=false) {
   if (!source) return;
   await locked(`pulse:${source.uuid}`, async () => {
-    const sourceState = effectState(source);
-    let contacts = (await Promise.all((sourceState.contacts ?? []).filter(c => c.contact).map(c => resolve(c.uuid))))
-      .map(doc).filter(token => token?.actor && currentScene(token));
-    if (!contacts.length) {
-      const candidates = values(globalThis.game.user.targets).map(doc).filter(token => token?.actor && currentScene(token));
-      if (!candidates.length) { warn("nessuna creatura ancora a contatto. Per un nuovo contatto, bersaglia chi sta toccando lo stesso oggetto."); return; }
-      contacts = candidates;
-    }
-    const turn = heatTurn();
-    const damage = await runActivity(workflow.item, "heatMetalDamage", contacts, {castLevel: sourceState.castLevel});
-    if (!damage || damage.aborted) return;
-    const remaining = [];
-    for (const target of contacts) {
-      // Immunity to fire also prevents the forced drop/disadvantage rider.
-      remaining.push(damageDealt(damage, target, "fire") > 0
-        ? await heatContact(workflow, source, target) : {uuid: target.uuid, contact: true});
-    }
-    if (await resolve(source.uuid)) await updateDocumentSafely(source, {
-      [`flags.${MODULE}.${STATE}.contacts`]: remaining,
-      [`flags.${MODULE}.${STATE}.lastPulseTurn`]: turn
+    const current=await resolve(source.uuid);
+    if(!current||!activeEffect(current)||workflow.aborted)return;
+    const sourceState=effectState(current),item=workflow.item;
+    const known=new Map();
+    let damage;
+    await ongoing.run(program,{level:sourceState.castLevel??item.system.level,initial,
+      previous:sourceState.lastPulseTurn??null,...currentTurn(item.actor)},{
+      "target.resolve":async ({fallback})=>{
+        const valid=t=>t?.actor&&currentScene(t);
+        const prior=(sourceState.contacts??[]).filter(c=>c.contact);
+        let contacts=(await Promise.all(prior.map(c=>resolve(c.uuid)))).map(doc).filter(valid);
+        if(!contacts.length&&fallback==="selected")contacts=values(globalThis.game.user.targets).map(doc).filter(valid);
+        if(!contacts.length)warn("nessuna creatura ancora a contatto. Per un nuovo contatto, bersaglia chi sta toccando lo stesso oggetto.");
+        for(const t of contacts)known.set(t.uuid,t);
+        return [...known.keys()];
+      },
+      "activity.roll":async ({key,targets,level})=>{
+        damage=await runActivity(item,key,targets.map(id=>known.get(id)),{castLevel:level});
+        return Boolean(damage&&!damage.aborted);
+      },
+      "target.each":async ({program,targets,damageType})=>{
+        const outcomes=[];
+        for(const id of targets){
+          const t=known.get(id);
+          outcomes.push(await heatContact(program,item,current,t,damageDealt(damage,t,damageType)));
+        }
+        return outcomes;
+      },
+      "effect.update":async ({contacts,lastPulseTurn})=>{
+        if(await resolve(current.uuid))await updateDocumentSafely(current,{
+          [`flags.${MODULE}.${STATE}.contacts`]:contacts,
+          [`flags.${MODULE}.${STATE}.lastPulseTurn`]:lastPulseTurn
+        });
+      }
     });
   });
 }
 
 export async function castHolyWeapon(workflow) {
-  const item = workflow.item;
-  const bearer = tokens(workflow)[0];
-  const weapon = await resolve(state(workflow).weaponUuid);
-  if (!bearer || !weapon) return;
-  // Same named spell on a weapon never adds a second radiant damage rider.
-  for (const old of values(bearer.actor.effects).filter(effect => effectState(effect).kind === "holy-weapon-target"
-    && effectState(effect).weaponUuid === weapon.uuid)) {
-    await remove(await resolve(effectState(old).sourceUuid) ?? old);
-  }
-  const source = await startEffect(workflow, {seconds: 3600, unhide: ["holyWeaponDismiss"],
-    data: {targetUuid: bearer.uuid, weaponUuid: weapon.uuid}});
-  if (!source) return;
-  let enchantments = [];
+  const item=workflow.item,bearer=tokens(workflow)[0],weapon=await resolve(state(workflow).weaponUuid);
+  let source,enchantments=[];
   try {
-    enchantments = await utils().itemUtils.enchantItem(weapon, {
-      name: item.name, img: item.img, origin: workflow.activity.uuid ?? item.uuid,
-      duration: {value: 3600, units: "seconds", expiry: "turnStart", expired: false},
-      system: {changes: [{key: "system.properties", value: "mgc", type: "add", priority: 20}]},
-      flags: {[MODULE]: {[STATE]: {kind: "holy-weapon-enchantment", itemUuid: item.uuid}}}
+    await events.run("spell.proc.holy-weapon.cast",{weapon:!!weapon,bearer:!!bearer},{
+      "effect.remove":async({kind,sameWeapon})=>{
+        for(const old of values(bearer.actor.effects).filter(e=>effectState(e).kind===kind&&(!sameWeapon||effectState(e).weaponUuid===weapon.uuid)))
+          await remove(await resolve(effectState(old).sourceUuid)??old);
+      },
+      "effect.start":async({seconds,unhide})=>{
+        source=await startEffect(workflow,{seconds,unhide:[...unhide],data:{targetUuid:bearer.uuid,weaponUuid:weapon.uuid}});
+        return !!source;
+      },
+      "item.enchant":async({seconds,property,kind})=>{
+        enchantments=await utils().itemUtils.enchantItem(weapon,{
+          name:item.name,img:item.img,origin:workflow.activity.uuid??item.uuid,
+          duration:{value:seconds,units:"seconds",expiry:"turnStart",expired:false},
+          system:{changes:[{key:"system.properties",value:property,type:"add",priority:20}]},
+          flags:{[MODULE]:{[STATE]:{kind,itemUuid:item.uuid}}}
+        });
+        if(!enchantments?.length)throw Error("Holy Weapon: potenziamento dell'arma non riuscito.");
+        await utils().documentUtils.makeDependent(source,enchantments);
+      },
+      "effect.apply":async({kind,seconds,bright:brightFeet,dim:dimFeet})=>{
+        const bright=distanceInScene(brightFeet,bearer),dim=distanceInScene(dimFeet,bearer);
+        const atl=globalThis.game.modules?.get?.("ATL")?.active;
+        const changes=atl?[
+          {key:"ATL.light.bright",value:String(bright),type:"upgrade",priority:20},
+          {key:"ATL.light.dim",value:String(dim),type:"upgrade",priority:20}
+        ]:[];
+        const buff=await createEffect(bearer.actor,item,{
+          kind,seconds,parent:source,groups:["roll","effect"],changes,
+          data:{weaponUuid:weapon.uuid,sourceUuid:source.uuid,tokenUuid:bearer.uuid}
+        });
+        if(atl)return;
+        const before={bright:Number(bearer.light?.bright??0),dim:Number(bearer.light?.dim??0)};
+        const applied=events.runSync("spell.proc.holy-weapon.light",{bright,dim,currentBright:before.bright,currentDim:before.dim});
+        await updateDocumentSafely(buff,{[`flags.${MODULE}.${STATE}.light`]:{before,applied}});
+        await updateDocumentSafely(bearer,{"light.bright":applied.bright,"light.dim":applied.dim});
+      }
     });
-    if (!enchantments?.length) throw new Error("Holy Weapon: potenziamento dell'arma non riuscito.");
-    await utils().documentUtils.makeDependent(source, enchantments);
-    const bright = distanceInScene(30, bearer), dim = distanceInScene(60, bearer);
-    const lightChanges = [{key: "ATL.light.bright", value: String(bright), type: "upgrade", priority: 20},
-      {key: "ATL.light.dim", value: String(dim), type: "upgrade", priority: 20}];
-    const buff = await createEffect(bearer.actor, item, {
-      kind: "holy-weapon-target", seconds: 3600, parent: source, groups: ["roll", "effect"],
-      data: {weaponUuid: weapon.uuid, sourceUuid: source.uuid, tokenUuid: bearer.uuid},
-      changes: globalThis.game.modules?.get?.("ATL")?.active ? lightChanges : []
-    });
-    if (!globalThis.game.modules?.get?.("ATL")?.active) {
-      const before = {bright: Number(bearer.light?.bright ?? 0), dim: Number(bearer.light?.dim ?? 0)};
-      const applied = {bright: Math.max(bright, before.bright), dim: Math.max(dim, before.dim)};
-      await updateDocumentSafely(buff, {[`flags.${MODULE}.${STATE}.light`]: {before, applied}});
-      await updateDocumentSafely(bearer, {"light.bright": applied.bright, "light.dim": applied.dim});
-    }
-  } catch (error) {
-    for (const effect of enchantments ?? []) await remove(effect);
-    await remove(source);
+  } catch(error) {
+    for(const effect of enchantments??[])await remove(effect);
+    if(source)await remove(source);
     throw error;
   }
 }
 
 export async function holyWeaponDamage({document: effect, workflow} = {}) {
   if (!effect || !workflow || effectState(effect).kind !== "holy-weapon-target" || !activeEffect(effect)) return;
-  if (workflow.item?.uuid !== effectState(effect).weaponUuid || workflow.activity?.type !== "attack") return;
-  if (workflow.activity.attack?.type?.classification && workflow.activity.attack.type.classification !== "weapon") return;
-  const local = state(workflow);
-  if (local.holyDamage) return;
-  local.holyDamage = true;
-  await utils().workflowUtils.bonusDamage(workflow, "2d8", {damageType: "radiant"});
+  const local=state(workflow),classification=workflow.activity?.attack?.type?.classification;
+  await ongoing.run("ongoing.holy",{
+    sameWeapon:workflow.item?.uuid===effectState(effect).weaponUuid,
+    weaponAttack:workflow.activity?.type==="attack"&&(!classification||classification==="weapon")
+  },{
+    "event.claim":()=>{if(local.holyDamage)return false;local.holyDamage=true;return true;},
+    "damage.addDice":({count,sides,type})=>utils().workflowUtils.bonusDamage(workflow,count+"d"+sides,{damageType:type})
+  });
 }
 
 export async function restoreSpecialLight({document: effect} = {}) {
@@ -480,20 +525,29 @@ export async function detonateHolyWeapon(workflow) {
     const caster = casterToken(workflow);
     if (!bearer || !currentScene(bearer) || !currentScene(caster)) { warn("l'arma sacra non è nella scena corrente."); return; }
     const candidates = sceneCreatureChoices(bearer);
-    const selected = candidates.length ? await selectTokens(item, "Scegli le creature da colpire. Conferma senza selezioni per terminarla senza bersagli.", candidates, true) : [];
-    if (selected === null) return;
-    const result = selected.length ? await runActivity(item, "holyWeaponBurst", selected, {castLevel: effectState(source).castLevel}) : null;
-    if (selected.length && (!result || result.aborted)) return;
-    for (const target of tokens(result, "failedSaves")) {
-      // The blindness outlives concentration; do not make it a dependent.
-      await createEffect(target.actor, item, {
-        kind: "holy-weapon-blind", name: `${item.name} — Accecato`, statuses: ["blinded"], seconds: 60,
-        changes: [{key: "flags.midi-qol.OverTime", type: "add", priority: 20,
-          value: `turn=end,allowIncapacitated=true,label=Holy Weapon,saveAbility=con,saveDC=${saveDC(item)},saveMagic=true,saveCount=1-`}]
-      });
-    }
-    await remove(source);
-    await remove(await resolve(effectState(source).concentrationUuid));
+    const indexed=new Map(candidates.map(t=>[tokenUuid(t),t]));
+    let result;
+    await ongoing.run("ongoing.holy.burst",{level:effectState(source).castLevel??item.system.level},{
+      "target.choose":async ({prompt,multiple})=>{
+        const chosen=candidates.length?await selectTokens(item,prompt,candidates,multiple):[];
+        if(!chosen||chosen.some(t=>!indexed.has(tokenUuid(t))))return null;
+        return [...new Set(chosen.map(tokenUuid))];
+      },
+      "activity.roll":async ({key,targets,level})=>{
+        result=await runActivity(item,key,targets.map(id=>indexed.get(id)),{castLevel:level});
+        return Boolean(result&&!result.aborted);
+      },
+      "effect.apply":async ({kind,group,label,statuses,seconds,repeat})=>{
+        // Blindness is independent of the source and survives concentration.
+        for(const target of tokens(result,group))await createEffect(target.actor,item,{
+          kind,name:item.name+" — "+label,statuses,seconds,
+          changes:[{key:"flags.midi-qol.OverTime",type:"add",priority:20,
+            value:`turn=${repeat.turn},allowIncapacitated=true,label=Holy Weapon,saveAbility=${repeat.ability},saveDC=${saveDC(item)},saveMagic=${repeat.magic},saveCount=1-`}]
+        });
+      },
+      "effect.remove":()=>remove(source),
+      "concentration.end":async ()=>remove(await resolve(effectState(source).concentrationUuid))
+    });
   });
 }
 
@@ -504,15 +558,16 @@ export async function healVampiricTouch(workflow) {
 }
 
 async function healVampiricDamage(workflow, target, applied) {
-  if (state(workflow).healed) return;
-  const amount = Math.floor(damageDealt(applied, target, "necrotic") / 2);
-  const caster = casterToken(workflow);
-  if (!amount || !caster?.object) return;
-  state(workflow).healed = true;
-  // Midi applies healing normally, including effects that block it. No HP
-  // overwrite and no intervention in the attack's damage-application hook.
-  await combatService().applyTokenDamage([{value: amount, type: "healing", properties: new Set(["mgc"])}], amount,
-    new Set([caster.object]), workflow.item, new Set(), {forceApply: true, noConcentrationCheck: true});
+  const caster=casterToken(workflow),local=state(workflow);
+  if(!caster?.object||local.healed)return;
+  await ongoing.run("ongoing.touch",{},{
+    "damage.measure":({type})=>damageDealt(applied,target,type),
+    "event.claim":()=>{if(local.healed)return false;local.healed=true;return true;},
+    // Preserve native healing modifiers and immunities.
+    "healing.grant":({amount,magic})=>combatService().applyTokenDamage([
+      {value:amount,type:"healing",properties:new Set(magic?["mgc"]:[])}
+    ],amount,new Set([caster.object]),workflow.item,new Set(),{forceApply:true,noConcentrationCheck:true})
+  });
 }
 
 export function chaosDice(workflow) {
@@ -529,15 +584,16 @@ export async function changeChaosDamage({workflow} = {}) {
   const local = state(workflow);
   if (local.chaos) return;
   const [first, second] = chaosDice(workflow);
-  if (!DAMAGE_TYPES[first - 1] || !DAMAGE_TYPES[second - 1]) return;
-  const choices = [...new Set([DAMAGE_TYPES[first - 1], DAMAGE_TYPES[second - 1]])];
-  const chosen = choices.length === 1 ? choices[0] : await buttons(workflow.item, "Scegli il tipo di danno fra i due d8.",
-    choices.map(type => [globalThis.CONFIG?.DND5E?.damageTypes?.[type]?.label ?? type, type]));
-  const damageType = choices.includes(chosen) ? chosen : choices[0];
-  for (const roll of values(workflow.damageRolls)) roll.options.type = damageType;
-  workflow.defaultDamageType = damageType;
-  await workflow.setDamageRolls(workflow.damageRolls);
-  local.chaos = {bounce: first === second, damageType};
+  if(!Number.isInteger(first)||!Number.isInteger(second))return;
+  local.chaos=await ongoing.run("ongoing.chaos",{first,second},{
+    "choice.pick":({prompt,options})=>buttons(workflow.item,prompt,
+      options.map(type=>[globalThis.CONFIG?.DND5E?.damageTypes?.[type]?.label??type,type])),
+    "damage.retype":async ({type})=>{
+      for(const roll of values(workflow.damageRolls))roll.options.type=type;
+      workflow.defaultDamageType=type;
+      await workflow.setDamageRolls(workflow.damageRolls);
+    }
+  });
 }
 
 export async function bounceChaosBolt(workflow) {
@@ -549,34 +605,44 @@ export async function bounceChaosBolt(workflow) {
   const inherited = workflow.workflowOptions?.khuzoeSpecial ?? {};
   const visited = new Set(inherited.chain?.visited ?? []);
   for (const token of tokens(workflow)) visited.add(token.uuid);
-  const candidates = sceneCreatureChoices(target).filter(token => !visited.has(token.uuid));
-  if (!candidates.length) return;
-  const next = (await selectTokens(workflow.item, "I d8 sono uguali: scegli il prossimo bersaglio del rimbalzo, oppure annulla.", candidates))?.[0];
-  if (!next || !candidates.some(candidate => sameToken(candidate, next))) return;
-  await runActivity(workflow.item, "chaosBoltBounce", [next], {
-    castLevel: inherited.castLevel ?? level(workflow), chain: {visited: [...visited]}
+  const choices=new Map();
+  await ongoing.run("ongoing.chaos.bounce",{level:inherited.castLevel??level(workflow),visited:[...visited]},{
+    "target.choose":async ({excluded,prompt})=>{
+      const skip=new Set(excluded);
+      const candidates=sceneCreatureChoices(target).filter(token=>!skip.has(token.uuid));
+      if(!candidates.length)return null;
+      for(const t of candidates)choices.set(tokenUuid(t),t);
+      const next=(await selectTokens(workflow.item,prompt,candidates))?.[0];
+      return choices.has(tokenUuid(next))?tokenUuid(next):null;
+    },
+    "activity.roll":({key,targets,level,visited})=>runActivity(workflow.item,key,targets.map(id=>choices.get(id)),{
+      castLevel:level,chain:{visited:[...visited]}
+    })
   });
 }
 
 // A secondary activity only performs its own operation. It must not restart
 // the parent effect or pay for a second cast.
-const activities = new Map([
-  ["mirrorImage", castMirrorImage],
-  ["dragonsBreath", castDragonBreath],
-  ["heatMetal", async workflow => {
-    const source = await startEffect(workflow, {unhide: ["heatMetalPulse"], data: {contacts: tokens(workflow).map(token => ({uuid: token.uuid, contact: true}))}});
-    if (source) await pulseHeatMetal(workflow, source);
-  }],
-  ["heatMetalPulse", workflow => pulseHeatMetal(workflow, rootEffect(workflow.item))],
-  ["holyWeapon", castHolyWeapon],
-  ["holyWeaponDismiss", detonateHolyWeapon],
-  ["vampiricTouch", async workflow => {
-    await startEffect(workflow, {unhide: ["vampiricTouchAttack"]});
-    await healVampiricTouch(workflow);
-  }],
-  ["vampiricTouchAttack", healVampiricTouch],
-  ["chaosBolt", bounceChaosBolt],
-  ["chaosBoltBounce", bounceChaosBolt]
+async function startSpecial(workflow){
+  const key=activityKey(workflow.item,workflow.activity),program=specialEvent("spell.cast",key);
+  const targets=tokens(workflow).map(t=>t.uuid);
+  let source;
+  await events.run(program,{targets,level:level(workflow),turn:heatTurn()},{
+    "effect.start":async({seconds,unhide,contacts})=>{
+      const data=contacts?{contacts:contacts.map(uuid=>({uuid,contact:true}))}:{};
+      source=await startEffect(workflow,{seconds,unhide:[...unhide],data});
+      return !!source;
+    },
+    "program.run":({program,input})=>program==="ongoing.touch"?healVampiricTouch(workflow):
+      pulseHeatMetal(workflow,source,program,input.initial)
+  });
+}
+const activities=new Map([
+  ["mirrorImage",castMirrorImage],["dragonsBreath",castDragonBreath],
+  ["heatMetal",startSpecial],["heatMetalPulse",workflow=>pulseHeatMetal(workflow,rootEffect(workflow.item))],
+  ["holyWeapon",castHolyWeapon],["holyWeaponDismiss",detonateHolyWeapon],
+  ["vampiricTouch",startSpecial],["vampiricTouchAttack",healVampiricTouch],
+  ["chaosBolt",bounceChaosBolt],["chaosBoltBounce",bounceChaosBolt]
 ]);
 export async function finishSpecialSpell({workflow} = {}) {
   if (!workflow || workflow.aborted) return;

@@ -555,6 +555,16 @@ for (const actor of [auraActor, firstAlly, secondAlly]) {
 }
 assert.equal(enemy.effects.length, 0, "I nemici non devono ricevere le aure");
 assert.equal(firstAlly.effects.length, 2, "Le tre copie importate devono convergere a un solo effetto per aura");
+{
+  const old = game.actors;
+  const gone = {...firstAlly, documentName:"Actor",id:"dismissed",uuid:"Actor.dismissed",
+    effects:[...firstAlly.effects],isToken:false,deleteEmbeddedDocuments(){assert.fail("Evocazione già congedata");}};
+  game.actors = new Map(auraScene.tokens.map(t=>[t.actor?.id,t.actor]));
+  try {
+    await reconcilePaladinAuras(auraScene,{extraActors:[gone]});
+    assert.equal(gone.effects.length,2);
+  } finally { game.actors = old; }
+}
 assert.equal(firstAlly.effects.some(effect => effect.flags?.cat?.auraEffect), false);
 assert.equal(firstAlly.effects.some(effect => effect.flags?.["chris-premades"]?.aura), false);
 assert.ok(auraDeleteBatches.some(ids => ids.length === 2), "I duplicati preesistenti devono essere rimossi in un'unica operazione");

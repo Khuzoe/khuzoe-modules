@@ -1,3 +1,5 @@
+import {plans as legacy} from "./blocks/legacy-spells.mjs";
+import {standardPlan,standardId} from "./blocks/standard.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {aidClaim} from "./runtime/variants.mjs";
@@ -186,7 +188,8 @@ function actorLevel(actor, spell) {
   return Number.isFinite(fromCat) && fromCat >= 0 ? fromCat : 0;
 }
 
-const boomingMovementDice = level => 1 + [5, 11, 17].filter(threshold => level >= threshold).length;
+const boomingScale = level => legacy.runSync("legacy.booming-blade", {level:Number(level) || 0});
+const boomingMovementDice = level => boomingScale(level).movement;
 
 function savedBoomingMovementDice(effect, spell) {
   const saved = effect.flags?.[MODULE_ID]?.boomingBlade;
@@ -306,8 +309,8 @@ export async function useBoomingBlade({workflow, document, item}) {
   if (!spell || !actor || workflow?.activity?.id !== SPELL_2014_ACTIVITY_IDS.boomingCast || targets.length !== 1) return;
 
   const level = actorLevel(actor, spell);
-  const initialDice = boomingMovementDice(level) - 1;
-  const attack = await weaponCantripAttack(workflow, spell, {dice: initialDice, damageType: "thunder"});
+  const scale = boomingScale(level);
+  const attack = await weaponCantripAttack(workflow, spell, {dice: scale.initial, damageType: scale.type});
   if (!attack) {
     khuzoeLog.warn(`${spell.name}: nessun risultato per il tiro di attacco.`);
     return;
@@ -316,7 +319,7 @@ export async function useBoomingBlade({workflow, document, item}) {
 
   const existing = effectByIdentifier(targets[0].actor, SPELL_2014_EFFECT_IDS.boomingMoved);
   if (existing) await removeEffect(existing);
-  const movementDice = initialDice + 1;
+  const movementDice = scale.movement;
   await createEffects(targets[0].actor, [{
     name: spell.name,
     img: spell.img,
@@ -341,29 +344,31 @@ export async function useBoomingBlade({workflow, document, item}) {
 export async function triggerBoomingBladeMovement({document, token, options, teleport} = {}) {
   if (teleport || options?.khuzoeForced || !document?.parent) return;
   return withDocumentLock(document, "booming-movement", async () => {
-  if (document.deleted || document.disabled || document.isSuppressed || document.duration?.expired
-      || (document.parent.effects?.get && !document.parent.effects.get(document.id))) return false;
-  const actor = document.parent;
-  const movedToken = tokenDocument(token) ?? toolkit().utils.actorUtils.getFirstToken(actor);
-  if (!movedToken) return;
-  const willing = await toolkit().utils.dialogUtils.confirm(
-    document.name,
-    `<p>Il movimento di <strong>${escapeHtml(actor.name)}</strong> è volontario, di almeno 5 piedi, e deve attivare Booming Blade?</p>`,
-    {userId: ownerUserId(actor)}
-  );
-  if (!willing) return;
-  const spell = await fromUuid(document.origin);
-  const activity = itemActivity(spell, SPELL_2014_ACTIVITY_IDS.boomingMoved);
-  if (!spell || !activity) return;
-  const activityData = activity.toObject();
-  const dice = savedBoomingMovementDice(document, spell);
-  if (!setDamageFormula(activityData, `${dice}d8`)) return;
-  const result = await runSnapshotActivityData(activityData, spell, [movedToken], {
-    userId: ownerUserId(spell.actor)
-  });
-  if (!result || result.aborted) return false;
-  await removeEffect(document);
-  return true;
+    if (document.deleted || document.disabled || document.isSuppressed || document.duration?.expired
+        || (document.parent.effects?.get && !document.parent.effects.get(document.id))) return false;
+    const actor = document.parent;
+    const movedToken = tokenDocument(token) ?? toolkit().utils.actorUtils.getFirstToken(actor);
+    if (!movedToken) return;
+    return legacy.run("legacy.booming-blade.move", {teleport:Boolean(teleport),forced:Boolean(options?.khuzoeForced)}, {
+      "choice.confirm":({feet}) => toolkit().utils.dialogUtils.confirm(
+        document.name,
+        `<p>Il movimento di <strong>${escapeHtml(actor.name)}</strong> è volontario, di almeno ${feet} piedi, e deve attivare Booming Blade?</p>`,
+        {userId: ownerUserId(actor)}
+      ),
+      "activity.roll":async ({sides}) => {
+        const spell = await fromUuid(document.origin);
+        const activity = itemActivity(spell, SPELL_2014_ACTIVITY_IDS.boomingMoved);
+        if (!spell || !activity) return null;
+        const activityData = activity.toObject();
+        const dice = savedBoomingMovementDice(document, spell);
+        if (!setDamageFormula(activityData, `${dice}d${sides}`)) return null;
+        const result = await runSnapshotActivityData(activityData, spell, [movedToken], {
+          userId: ownerUserId(spell.actor)
+        });
+        return Boolean(result && !result.aborted);
+      },
+      "effect.remove":() => removeEffect(document)
+    });
   });
 }
 
@@ -391,43 +396,43 @@ function workflowConditionContext(workflow) {
   ].filter(Boolean).join(" ").toLowerCase();
 }
 
+import {plans as nativePlans} from "./blocks/native.mjs";
 export function protectionSaveAdvantage({workflow} = {}) {
-  if (!workflow || !PROTECTION_CREATURE_TYPES.has(sourceCreatureType(workflow.actor))) return;
-  if (!/(charm|charmed|fright|frightened|possess|paura|affascinat)/i.test(workflowConditionContext(workflow))) return;
-  return {label: "Protection from Evil and Good", type: "advantage"};
+  if(!workflow)return;
+  return nativePlans.runSync("native.protection-from-evil-and-good.save",{
+    type:sourceCreatureType(workflow.actor)??null,
+    control:/(charm|charmed|fright|frightened|possess|paura|affascinat)/i.test(workflowConditionContext(workflow))
+  })||undefined;
 }
 
 export function blockMagicMissile({workflow, ditem} = {}) {
   const identifier = String(workflow?.item?.system?.identifier ?? "").toLowerCase();
   const name = String(workflow?.item?.name ?? "").toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replaceAll(/^-|-$/g, "");
-  if (!ditem || (identifier !== "magic-missile" && name !== "magic-missile")) return;
-  // HP deltas are capped by current HP. Shield blocks the entire dart.
-  const damage = appliedDamageAmount(ditem);
-  if (damage > 0) adjustAppliedDamage(ditem, -damage);
+  if (!ditem) return;
+  nativePlans.runSync("native.shield.darts",{identifier,normalized:name,amount:appliedDamageAmount(ditem)},{
+    "damage.prevent":({amount})=>adjustAppliedDamage(ditem,-amount)
+  });
 }
 
-export async function applySanctuary({workflow, document, item}) {
-  const spell = document?.documentName === "Item" ? document : item ?? workflow?.item;
-  if (!spell) return;
-  for (const target of targetDocuments(workflow)) {
-    const existing = effectByIdentifier(target.actor, SPELL_2014_EFFECT_IDS.sanctuarySafe);
-    if (existing) await removeEffect(existing);
-    await createEffects(target.actor, [{
-      name: spell.name,
-      img: spell.img,
-      origin: spell.uuid,
-      type: "base",
-      duration: effectDuration(60),
-      showIcon: 1,
-      flags: {
-        cat: {
-          identifier: SPELL_2014_EFFECT_IDS.sanctuarySafe,
-          macros: {roll: [macroReference(SPELL_2014_EFFECT_IDS.sanctuarySafe)]}
-        },
-        dae: {stackable: "noneNameOnly", specialDuration: [], expiryMode: "delete"}
-      }
-    }]);
+async function applyProtection({workflow,document,item},program,identifier){
+  const spell=document?.documentName==="Item"?document:item??workflow?.item;
+  if(!spell)return;
+  for(const target of targetDocuments(workflow)){
+    const existing=effectByIdentifier(target.actor,identifier);
+    await legacy.run(program,{existing:!!existing},{
+      "effect.remove":()=>removeEffect(existing),
+      "effect.apply":({seconds,stack})=>createEffects(target.actor,[{
+        name:spell.name,img:spell.img,origin:spell.uuid,type:"base",duration:effectDuration(seconds),showIcon:1,
+        flags:{
+          cat:{identifier,macros:{roll:[macroReference(identifier)]}},
+          dae:{stackable:stack?"multi":"noneNameOnly",specialDuration:[],expiryMode:"delete"}
+        }
+      }])
+    });
   }
+}
+export function applySanctuary(context){
+  return applyProtection(context,"legacy.sanctuary.cast",SPELL_2014_EFFECT_IDS.sanctuarySafe);
 }
 
 function isAreaActivity(activity) {
@@ -443,26 +448,28 @@ function hostile(sourceToken, targetToken) {
 
 export async function sanctuaryTargeted({document, workflow} = {}) {
   if (!document || !workflow || workflow.activity?.id === SPELL_2014_ACTIVITY_IDS.sanctuarySave) return;
-  if (isAreaActivity(workflow.activity)) return;
   const allTargets = targetDocuments(workflow);
   const protectedToken = allTargets.find(target => target?.actor?.id === document.parent?.id);
   const attacker = tokenDocument(workflow.token);
   if (!attacker || !protectedToken) return;
-  const harmful = workflow.activity?.type === "attack" || ["mwak", "rwak", "msak", "rsak"].includes(workflow.activity?.actionType)
-    || workflow.item?.type === "spell" && (workflow.activity?.type === "save" || workflow.activity?.type === "damage");
-  if (!harmful) return;
-
-  const spell = await fromUuid(document.origin);
-  const save = itemActivity(spell, SPELL_2014_ACTIVITY_IDS.sanctuarySave);
-  if (!spell || !save) return;
-  const result = await runSyntheticActivity(save, [attacker], {
-    consumeUsage: false,
-    consumeResources: false,
-    spellSlot: false,
-    userId: ownerUserId(spell.actor)
+  let spell;
+  const decision = await legacy.run("legacy.sanctuary", {
+    area:isAreaActivity(workflow.activity), type:workflow.activity?.type ?? null,
+    action:workflow.activity?.actionType ?? null, spell:workflow.item?.type === "spell"
+  }, {
+    "save.roll":async ({consume}) => {
+      spell = await fromUuid(document.origin);
+      const save = itemActivity(spell, SPELL_2014_ACTIVITY_IDS.sanctuarySave);
+      if (!spell || !save) return true;
+      const result = await runSyntheticActivity(save, [attacker], {
+        consumeUsage:consume, consumeResources:consume, spellSlot:consume, userId:ownerUserId(spell.actor)
+      });
+      if (!result || result.aborted) return null;
+      return !targetDocuments(result,"failedSaves").some(target => sameToken(target,attacker));
+    }
   });
-  if (!result || result.aborted) { workflow.aborted = true; return; }
-  if (!targetDocuments(result, "failedSaves").some(target => sameToken(target, attacker))) return;
+  if (decision === "abort") { workflow.aborted = true; return; }
+  if (decision !== "retarget") return;
   const remaining = allTargets.filter(target => !sameToken(target, protectedToken));
   const candidates = values(attacker.parent?.tokens).filter(target => target.actor && !sameToken(target, protectedToken)
     && !sameToken(target, attacker) && !remaining.some(current => sameToken(current, target)));
@@ -481,12 +488,13 @@ export async function sanctuaryTargeted({document, workflow} = {}) {
 export async function removeSanctuaryAfterAction({document, workflow} = {}) {
   if (!document || !workflow || workflow.actor?.id !== document.parent?.id) return;
   if (workflow.activity?.id === SPELL_2014_ACTIVITY_IDS.sanctuarySave) return;
-  const actionType = workflow.activity?.actionType;
-  const attack = workflow.activity?.type === "attack" || ["mwak", "rwak", "msak", "rsak"].includes(actionType);
   const hostileSpell = workflow.item?.type === "spell"
     && targetDocuments(workflow).some(target => hostile(tokenDocument(workflow.token), target));
   const dealtDamage = values(workflow.damageList).some(entry => Number(entry.hpDamage ?? 0) + Number(entry.tempDamage ?? 0) > 0);
-  if (attack || hostileSpell || dealtDamage) await removeEffect(document);
+  await legacy.run("legacy.sanctuary.end", {
+    type:workflow.activity?.type ?? null, action:workflow.activity?.actionType ?? null,
+    hostileSpell, dealtDamage
+  }, {"effect.remove":() => removeEffect(document)});
 }
 
 export function preventProtectedConditions(effect) {
@@ -591,16 +599,22 @@ export async function applyOrUpgradeAid(targetActor, spell, amount, key, target,
 export async function applyAid({workflow, document, item}) {
   const spell = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!spell || workflow?.aborted) return;
-  const amount = 5 * Math.max(1, castLevel(workflow) - 1);
+  const source={type:"spell",id:"aid",edition:String(spell.system?.source?.rules)==="2024"?2024:2014};
   const actors = new Map(targetDocuments(workflow).map(({actor}) => [actor.uuid ?? actor, actor]));
   const key = executionId(workflow);
-  advise(workflow, actors.size, 3);
+  return standardPlan(source).run(standardId(source),{level:castLevel(workflow)},{
+    "targets.advise":({suggested})=>advise(workflow,actors.size,suggested),
+    "hp.raiseMaximum":({amount,seconds})=>raiseGroup(workflow,actors,key,spell,amount,seconds)
+  });
+}
+
+async function raiseGroup(workflow,actors,key,spell,amount,seconds) {
   let confirmed = 0;
   await independent([...actors.values()], async (actor, index) => {
     if (workflow.aborted) return;
     let applied;
     try {
-      applied = await withDocumentLock(actor, "aid", () => workflow.aborted || applyOrUpgradeAid(actor, spell, amount, key, index + 1));
+      applied = await withDocumentLock(actor, "aid", () => workflow.aborted || applyOrUpgradeAid(actor, spell, amount, key, index + 1, seconds));
     } catch (error) { console.error("Khuzoe | Aid", error); }
     if (applied) confirmed++;
     else khuzoeLog.warn(`Aid · Verifica PF ed effetto sul bersaglio ${index + 1}.`);
@@ -662,16 +676,21 @@ async function createConcentrationAt({workflow, spell, identifier, seconds, aura
   return created?.[0];
 }
 
+async function startAura(workflow,spell,identifier,program){
+  let source;
+  await legacy.run(program,{},{
+    "effect.start":async({seconds,aura,unhide})=>{
+      source=await createConcentrationSourceEffect({workflow,spell,identifier,seconds,
+        ...(aura?{auraIdentifier:identifier}:{}),...(unhide.length?{unhideActivities:[...unhide]}:{})});
+    }
+  });
+  return source;
+}
+
 export async function activateAuraVitality({workflow, document, item}) {
   const spell = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!spell || workflow?.activity?.id !== SPELL_2014_ACTIVITY_IDS.auraVitalityCast) return;
-  return createConcentrationSourceEffect({
-    workflow,
-    spell,
-    identifier: SPELL_2014_EFFECT_IDS.auraVitality,
-    seconds: 60,
-    unhideActivities: [AURA_VITALITY_HEAL_IDENTIFIER]
-  });
+  return startAura(workflow,spell,SPELL_2014_EFFECT_IDS.auraVitality,"legacy.aura-of-vitality.cast");
 }
 
 export function hasVitalitySource(spell) {
@@ -691,16 +710,15 @@ export async function prepareAuraVitalityHealing({workflow, document, item}) {
 
   const selected = values(globalThis.game?.user?.targets).map(tokenDocument).filter(token => token?.actor);
   const targets = (selected.length ? selected : targetDocuments(workflow)).filter(t=>isAuraCreature(t));
-  if (!targets.length) {
-    khuzoeLog.warn(`${spell.name}: seleziona le creature da curare.`);
+  const status = await legacy.run("legacy.aura-of-vitality", {targets:targets.length}, {
+    "effect.active":() => hasVitalitySource(spell),
+    "target.commit":() => toolkit().utils.workflowUtils.updateTargets(workflow, targets)
+  });
+  if (status !== "ok") {
+    const warning = status === "targets" ? "seleziona le creature da curare." : "la cura richiede un'aura attiva.";
+    khuzoeLog.warn(`${spell.name}: ${warning}`);
     return true;
   }
-
-  if (!hasVitalitySource(spell)) {
-    khuzoeLog.warn(`${spell.name}: la cura richiede un'aura attiva.`);
-    return true;
-  }
-  await toolkit().utils.workflowUtils.updateTargets(workflow, targets);
 }
 
 const guardianLocks = new Map();
@@ -745,58 +763,66 @@ export async function summonGuardianOfFaith({workflow, document, item}) {
 
   const saveDC = Number(workflow?.castData?.saveDC ?? actor.system?.attributes?.spell?.dc ?? actor.system?.attributes?.spelldc ?? 10);
   const reference = macroReference(SPELL_2014_EFFECT_IDS.guardianActive);
-  const summon = await manager.createSummon(actor, sourceActor, Number(game.time?.worldTime ?? 0), {
-    duration: 28800,
-    sourceDocument: spell,
-    name: `Guardian of Faith — ${actor.name}`,
-    tokenImg: guardianTokenImage(),
-    disposition: tokenDocument(workflow.token)?.disposition,
-    dismissAtZero: false,
-    updates: {
-      flags: {
-        cat: {macros: {move: [reference]}},
-        [MODULE_ID]: {guardianFaith: {spellUuid: spell.uuid, saveDC, damage: 0, stamp: ""}}
-      }
-    }
+  let summon,placed;
+  await legacy.run("legacy.guardian-of-faith.cast",{},{
+    "summon.create":async({seconds,dismissAtZero,spent})=>{
+      summon=await manager.createSummon(actor,sourceActor,Number(game.time?.worldTime??0),{
+        duration:seconds,sourceDocument:spell,name:"Guardian of Faith — "+actor.name,
+        tokenImg:guardianTokenImage(),disposition:tokenDocument(workflow.token)?.disposition,dismissAtZero,
+        updates:{flags:{cat:{macros:{move:[reference]}},[MODULE_ID]:{guardianFaith:{spellUuid:spell.uuid,saveDC,damage:spent,stamp:""}}}}
+      });
+    },
+    "summon.place":async({index})=>{
+      placed=await summon.place(index,{token:tokenDocument(workflow.token)});
+      return Boolean(placed);
+    },
+    "summon.cleanup":()=>manager.deleteSummon(summon)
   });
-  const placed = await summon.place(0, {token: tokenDocument(workflow.token)});
-  if (!placed) await manager.deleteSummon(summon);
   return placed;
 }
 
-async function runGuardianTrigger(document, target) {
-  const data = document?.flags?.[MODULE_ID]?.guardianFaith;
-  if (!data || !target?.actor || Number(data.damage ?? 0) >= 60 || document.deleted) return;
-  const stamp = guardianStamp(target);
-  if (data.stamp === stamp || (data.stamps ?? []).includes(stamp)) return;
-  const spell = await fromUuid(data.spellUuid);
-  const activity = itemActivity(spell, SPELL_2014_ACTIVITY_IDS.guardianDamage);
-  if (!spell || !activity) return;
-
-  const activityData = activity.toObject();
-  activityData.save.dc = {calculation: "", formula: String(data.saveDC), value: true};
-  const result = await runSyntheticActivityData(activityData, spell, [target], {
-    consumeUsage: false,
-    consumeResources: false,
-    spellSlot: false,
-    userId: ownerUserId(spell.actor)
+async function runGuardianTrigger(document,target){
+  const data=document?.flags?.[MODULE_ID]?.guardianFaith;
+  if(!data||!target?.actor||document.deleted)return;
+  const stamp=guardianStamp(target);
+  let result,receipt;
+  const status=await legacy.run("legacy.guardian-of-faith.trigger",{
+    spent:Number(data.damage??0),duplicate:data.stamp===stamp||!!data.stamps?.includes(stamp),dc:data.saveDC??null
+  },{
+    "activity.roll":async({dc,consume})=>{
+      const spell=await fromUuid(data.spellUuid);
+      const activity=itemActivity(spell,SPELL_2014_ACTIVITY_IDS.guardianDamage);
+      if(!spell||!activity)return false;
+      const activityData=activity.toObject();
+      activityData.save.dc={calculation:"",formula:String(dc),value:true};
+      result=await runSyntheticActivityData(activityData,spell,[target],{
+        consumeUsage:consume,consumeResources:consume,spellSlot:consume,userId:ownerUserId(spell.actor)
+      });
+      return !!result&&!result.aborted;
+    },
+    "damage.observe":async({type})=>{
+      receipt=await whenDamageApplied(result,target,"Guardian of Faith",applied=>
+        withDocumentLock(document,"guardian-damage",()=>recordGuardianDamage(document,target,stamp,applied,type)));
+    }
   });
-  if (!result || result.aborted) return false;
-  return whenDamageApplied(result, target, "Guardian of Faith", applied =>
-    withDocumentLock(document, "guardian-damage", () => recordGuardianDamage(document, target, stamp, applied)));
+  return status??receipt;
 }
 
-async function recordGuardianDamage(document, target, stamp, result) {
+async function recordGuardianDamage(document, target, stamp, result, type) {
   const data = document?.flags?.[MODULE_ID]?.guardianFaith;
-  if (!data || document.deleted || data.stamp === stamp || data.stamps?.includes(stamp) || data.damage >= 60) return;
-  const damage = damageDealt(result, target, "radiant");
-  const total = Math.min(60, Number(data.damage ?? 0) + damage);
+  if (!data || document.deleted) return;
+  const budget = legacy.runSync("legacy.guardian-of-faith", {
+    spent:Number(data.damage ?? 0), damage:damageDealt(result,target,type),
+    duplicate:data.stamp === stamp || Boolean(data.stamps?.includes(stamp))
+  });
+  if (!budget) return;
+  const {total} = budget;
   await updateDocumentSafely(document, {
     [`flags.${MODULE_ID}.guardianFaith.damage`]: total,
     [`flags.${MODULE_ID}.guardianFaith.stamp`]: stamp,
     [`flags.${MODULE_ID}.guardianFaith.stamps`]: [...(data.stamps ?? []).filter(value => value.startsWith(stamp.slice(0, stamp.lastIndexOf(":") + 1))), stamp]
   });
-  if (total < 60) return;
+  if (!budget.dismiss) return;
   const manager = toolkit()?.lib?.constants?.summons;
   const summon = manager?.getSummonData(document);
   if (summon) await manager.deleteSummon(summon);
@@ -844,24 +870,19 @@ async function ensureAuraTargetEffect(source, actor, effectData) {
 export async function activateAuraLife({workflow, document, item}) {
   const spell = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!spell) return;
-  return createConcentrationSourceEffect({
-    workflow,
-    spell,
-    identifier: SPELL_2014_EFFECT_IDS.auraLifeSource,
-    seconds: 600,
-    auraIdentifier: SPELL_2014_EFFECT_IDS.auraLifeSource
-  });
+  return startAura(workflow,spell,SPELL_2014_EFFECT_IDS.auraLifeSource,"legacy.aura-of-life.cast");
 }
 
 export async function createAuraLifeTarget({document, token}) {
   if (!document || !token?.actor) return;
+  const {seconds,resistance}=legacy.runSync("legacy.aura-of-life.enter",{remaining:document.duration?.remaining??null});
   const reference = macroReference(SPELL_2014_EFFECT_IDS.auraLifeTarget);
   return ensureAuraTargetEffect(document, token.actor, {
     name: "Aura of Life",
     img: document.img,
     type: "base",
-    system: {changes: [{key: "system.traits.dr.value", value: "necrotic", priority: 20, type: "add"}]},
-    duration: effectDuration(Math.max(1, Number(document.duration?.remaining ?? 600))),
+    system: {changes: [{key: "system.traits.dr.value", value: resistance, priority: 20, type: "add"}]},
+    duration: effectDuration(seconds),
     showIcon: 1,
     flags: {
       cat: {
@@ -876,16 +897,22 @@ export async function createAuraLifeTarget({document, token}) {
 
 export async function auraLifeTurnStart({document, actor}) {
   actor ??= document?.parent;
-  if (!actor || Number(actor.system?.attributes?.hp?.value ?? 0) !== 0 || values(actor.statuses).includes("dead")) return;
-  await healActor(actor, 1, {name: "Aura of Life"});
+  if (!actor) return;
+  await legacy.run("legacy.aura-of-life", {
+    hp:Number(actor.system?.attributes?.hp?.value ?? 0), dead:values(actor.statuses).includes("dead")
+  }, {
+    "healing.grant":({amount}) => healActor(actor, amount, {name:"Aura of Life"})
+  });
 }
 
 function negativeHpMaxChanges(changes) {
   const originals = [];
   const next = values(changes).map((change, index) => {
-    if (change?.key !== "system.attributes.hp.tempmax" || !Number.isFinite(Number(change.value)) || Number(change.value) >= 0) return change;
+    if(change?.key!=="system.attributes.hp.tempmax"||!Number.isFinite(Number(change.value)))return change;
+    const plan=legacy.runSync("legacy.aura-of-life.protect",{maximum:true,value:Number(change.value)});
+    if(!plan?.restore)return change;
     originals.push({index, value: change.value, key: change.key, type: change.type, priority: change.priority});
-    return {...change, value: "0"};
+    return {...change, value:String(plan.replace)};
   });
   return {next, originals};
 }
@@ -934,62 +961,37 @@ export async function restoreAuraLifeHpMaxReductions({document, actor} = {}) {
   }
 }
 
-export async function applyDeathWard({workflow, document, item}) {
-  const spell = document?.documentName === "Item" ? document : item ?? workflow?.item;
-  if (!spell) return;
-  for (const target of targetDocuments(workflow)) {
-    const existing = effectByIdentifier(target.actor, SPELL_2014_EFFECT_IDS.deathWard);
-    if (existing) await removeEffect(existing);
-    await createEffects(target.actor, [{
-      name: spell.name,
-      img: spell.img,
-      origin: spell.uuid,
-      type: "base",
-      duration: effectDuration(28800),
-      showIcon: 1,
-      flags: {
-        cat: {
-          identifier: SPELL_2014_EFFECT_IDS.deathWard,
-          macros: {roll: [macroReference(SPELL_2014_EFFECT_IDS.deathWard)]}
-        },
-        dae: {stackable: "noneNameOnly", specialDuration: [], expiryMode: "delete"}
-      }
-    }]);
-  }
+export function applyDeathWard(context){
+  return applyProtection(context,"legacy.death-ward.cast",SPELL_2014_EFFECT_IDS.deathWard);
 }
 
 export async function triggerDeathWard({document, ditem} = {}) {
-  if (!document || !ditem || Number(ditem.newHP ?? 1) > 0) return;
-  const oldHP = Number(ditem.oldHP ?? 0);
-  if (oldHP <= 0) return;
-  const currentHpDamage = Math.max(0, appliedDamageAmount(ditem) - Number(ditem.oldTempHP ?? 0));
-  const allowedHpDamage = Math.max(0, oldHP - 1);
-  const reduction = Math.max(0, currentHpDamage - allowedHpDamage);
-  if (reduction > 0) adjustAppliedDamage(ditem, -reduction);
-  await removeEffect(document);
+  if (!document || !ditem) return;
+  await legacy.run("legacy.death-ward", {
+    oldHP:Number(ditem.oldHP ?? 0), newHP:Number(ditem.newHP ?? 1),
+    damage:appliedDamageAmount(ditem), temporary:Number(ditem.oldTempHP ?? 0)
+  }, {
+    "damage.prevent":({amount}) => { adjustAppliedDamage(ditem, -amount); },
+    "effect.remove":() => removeEffect(document)
+  });
 }
 
 export async function activateCircleOfPower({workflow, document, item}) {
   const spell = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!spell) return;
-  return createConcentrationSourceEffect({
-    workflow,
-    spell,
-    identifier: SPELL_2014_EFFECT_IDS.circlePowerSource,
-    seconds: 600,
-    auraIdentifier: SPELL_2014_EFFECT_IDS.circlePowerSource
-  });
+  return startAura(workflow,spell,SPELL_2014_EFFECT_IDS.circlePowerSource,"legacy.circle-of-power.cast");
 }
 
 export async function createCirclePowerTarget({document, token}) {
   if (!document || !token?.actor) return;
+  const {seconds}=legacy.runSync("legacy.circle-of-power.enter",{remaining:document.duration?.remaining??null});
   const reference = macroReference(SPELL_2014_EFFECT_IDS.circlePowerTarget);
   return ensureAuraTargetEffect(document, token.actor, {
     name: "Circle of Power",
     img: document.img,
     type: "base",
     system: {changes: []},
-    duration: effectDuration(Math.max(1, Number(document.duration?.remaining ?? 600))),
+    duration: effectDuration(seconds),
     showIcon: 1,
     flags: {
       cat: {
@@ -1002,23 +1004,20 @@ export async function createCirclePowerTarget({document, token}) {
 }
 
 export function circlePowerSaveAdvantage({workflow} = {}) {
-  if (!magicalWorkflow(workflow)) return;
-  return {label: "Circle of Power: magia o effetto magico", type: "advantage"};
-}
-
-function magicalWorkflow(workflow) {
-  return workflow?.item?.type === "spell"
-    || workflow?.activity?.midiProperties?.magicEffect
-    || workflow?.item?.flags?.midiProperties?.magiceffect;
+  return legacy.runSync("legacy.circle-of-power.save",{
+    spell:workflow?.item?.type==="spell",
+    magical:!!(workflow?.activity?.midiProperties?.magicEffect||workflow?.item?.flags?.midiProperties?.magiceffect)
+  });
 }
 
 export function circlePowerNegateHalfDamage({workflow, targetToken, ditem} = {}) {
   const target = tokenDocument(targetToken);
-  if (!workflow || !target || !ditem || !magicalWorkflow(workflow)) return;
-  if (workflow.activity?.damage?.onSave !== "half") return;
-  const saved = targetDocuments(workflow, "saves").some(token => sameToken(token, target));
-  if (!saved) return;
-  const damage = Math.max(0, Number(ditem.hpDamage ?? 0) + Number(ditem.tempDamage ?? 0));
+  if (!workflow || !target || !ditem) return;
+  const damage = legacy.runSync("legacy.circle-of-power", {
+    magic:Boolean(circlePowerSaveAdvantage({workflow})), onSave:workflow.activity?.damage?.onSave ?? null,
+    saved:targetDocuments(workflow, "saves").some(token => sameToken(token, target)),
+    damage:Number(ditem.hpDamage ?? 0), temporary:Number(ditem.tempDamage ?? 0)
+  });
   if (damage > 0) adjustAppliedDamage(ditem, -damage);
 }
 

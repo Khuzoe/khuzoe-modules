@@ -1,3 +1,4 @@
+import {definitionOf,start} from "../blocks/activation.mjs";
 import {aidClaim,aidVariant,setAidEligibility,hasMacro} from "../runtime/variants.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
 import {toolkit} from "../runtime/provider.mjs";
@@ -15,15 +16,13 @@ import {registerReactions} from "./reactions.mjs";
 import {registerTraits,healingRules,healCaster} from "./traits.mjs";
 import {resolveSummon} from "./companions.mjs";
 import {beginZone,registerZones} from "./zones.mjs";
-import {runOperation} from "./operations.mjs";
+import {runOperation,diceExpression} from "./operations.mjs";
 import {personalRecipients} from "./selection.mjs";
 import {restoreGroup} from "./restoration.mjs";
-import {prepareFormula} from "./formulas.mjs";
 import {runSyntheticActivityData} from "../activity-compat.mjs";
 import {registerBindings,bound,bindingFor,resolveBinding,synthetic,hasDamage,followupOptions} from "./bindings.mjs";
-import {createDispatcher,perRecipient,recipients} from "./dispatch.mjs";
+import {createDispatcher,recipients} from "./dispatch.mjs";
 import {standardRule,standards,keyFor} from "./standard.mjs";
-import {independent} from "./targets.mjs";
 import {attachedEffect} from "./effect-adapter.mjs";
 import {createEffect} from "../expanded-spells-2014.mjs";
 import {applyAid} from "../spells-2014.mjs";
@@ -82,17 +81,15 @@ export const isSelected=rule=>!excluded.has(keyFor(rule.edition,rule.type,rule.i
 export async function useBasicAction(token, id) {
   const actor = token?.actor;
   if (!actor?.isOwner || !master() || !active || !toolkit()?.utils?.effectUtils) return false;
-  if (!["dodge", "dash", "disengage"].includes(id)) return false;
+  const action=start("basic",{id:id??null});
+  if(!action)return false;
   const names = game.i18n.lang === "it"
     ? {dodge:"Schivare", dash:"Scatto", disengage:"Disimpegno"}
     : {dodge:"Dodge", dash:"Dash", disengage:"Disengage"};
   const item = {type:"feat", actor, uuid:actor.uuid, name:names[id],
     img:id === "dodge" ? "icons/svg/shield.svg" : "icons/svg/wingfoot.svg",
     system:{identifier:id, source:{rules:actor.system?.source?.rules || "2014"}}};
-  const rule = id === "dodge" ? standardRule(item) : {
-    id, type:"feat", edition:item.system.source.rules, seconds:6, expiry:["turnEnd"],
-    changes:id === "dash" ? [["speedFactor",2]] : []
-  };
+  const rule=action.standard?standardRule(item):{id,type:"feat",edition:item.system.source.rules,...action};
   if (!rule || !isSelected(rule)) return false;
   await attachedEffect(token, {item, level:0, cancelled:()=>false}, rule, null, createEffect);
   return true;
@@ -113,82 +110,59 @@ function singleAction(item){
  return !!activities?.values&&Array.from(activities.values()).filter(a=>!a.flags?.[scope]?.willing&&!a.flags?.[scope]?.saveOnly&&!a.flags?.[scope]?.payment).length===1;
 }
 export function eligible(item,activity) {
-  if(!master()||!active||!item?.system || item.flags?.[scope]?.manualOnly||activity?.flags?.[scope]?.saveOnly||activity?.flags?.[scope]?.payment)return;
-  const rule=standardRule(item);
-  const linked=bindingFor(item,activity);
-  if((!linked&&(!rule||!isSelected(rule)))||otherHandler(item,activity))return;
-  // A native healing activity requires a claim before HP or effects are written.
-  // Never add a second heal on an external/Midi completion callback.
-  if(!linked&&rule.aid&&aidVariant(item,activity)!=="utility")return;
-  if(!linked&&rule.talent){
-    const stamped=activity?.flags?.[scope]?.talentAction===rule.talent.row;
-    if(rule.talent.recipe&&activity?.type==="utility"&&!hasDamage(activity)&&(stamped||singleAction(item))&&!activity.roll?.formula)return rule;
-    return;
-  }
-  if(!linked&&rule.sub)return rule.sub.recipe&&activity?.type==="utility"&&!hasDamage(activity)&&singleAction(item)&&!activity.roll?.formula?rule:undefined;
-  if(!linked&&rule.feature){
-    const s=rule.feature;
-    if((!s.op&&!["unarmored-defense","soul-of-artifice"].includes(s.id))||activity?.type!=="utility"||hasDamage(activity)||!singleAction(item)||activity.roll?.formula)return;
-    return rule;
-  }
-  if(!linked&&rule.event)return;
-  if(!linked&&rule.spell&&(!singleAction(item)||["summon","enchant","transform"].includes(activity?.type)))return;
-  if(!linked&&rule.scene==="form"&&(!["save","utility"].includes(activity?.type)||hasDamage(activity)||!singleAction(item)))return;
-  if(!linked&&(rule.operation||rule.scene==="zone"||rule.scene==="summon")&&(activity?.type!=="utility"||hasDamage(activity)||!singleAction(item)))return;
-  if(!linked&&rule.potion&&item.system.type?.value&&item.system.type.value!=="potion")return;
-  if(!linked&&(rule.formula||rule.potion)&&(activity?.type!=="utility"||hasDamage(activity)||
-    !singleAction(item)))return;
-  return linked??rule;
+  if(!master()||!active||!item?.system)return;
+  const linked=bindingFor(item,activity),rule=linked??standardRule(item);
+  if(!rule)return;
+  const flags=activity?.flags?.[scope];
+  if(start("eligible",{
+    definition:definitionOf(rule),disabled:!!item.flags?.[scope]?.manualOnly,
+    handled:otherHandler(item,activity),internal:!!(flags?.saveOnly||flags?.payment),
+    selectedRule:isSelected(rule),utilityAid:!!rule.aid&&aidVariant(item,activity)==="utility",
+    stamped:!!rule.talent&&flags?.talentAction===rule.talent.row,
+    single:singleAction(item),subtype:item.system.type?.value??null,activity:activity?.type??null,
+    damage:!!hasDamage(activity),formula:!!activity?.roll?.formula
+  }))return rule;
 }
 
-async function rollDirect(input){
-  const {item,rule,targets,instance,dc}=input;
-  if(instance.damageRolls?.length || instance.damageList?.length || instance.saveRolls?.length)return;
-  const spec=rule.formula;
-  const casterLevel=spec.base?0:(item.actor.system?.cantripLevel?.(item)??item.actor.system?.details?.level??item.actor.system?.details?.cr??0);
-  let formula=prepareFormula(spec,{...input,casterLevel});
-  if(rule.id==="cure-wounds"&&activeTalents(item.actor).has(243))formula=formula.replace(/\b\d+d8\b/g,"$&min3");
-  if(!spec.ability){
-    const rules=spec.damage==="healing"?healingRules(item,input.level,targets):{};
+async function rollDirect(input,spec){
+  const {item,targets,instance,dc}=input;
+  const formula=diceExpression(spec);
+  if(!spec.save){
+    const rules=spec.type==="healing"?healingRules(item,input.level,targets):{};
     const expression=rules.bonus?formula+"+"+rules.bonus:formula;
     const onPatient=rules.blessed?()=>healCaster(instance,item.actor,input.level):null;
-    return restoreGroup(input,expression,spec.damage,{...rules,onPatient});
+    return restoreGroup(input,expression,spec.type,{...rules,onPatient});
   }
-  const part={custom:{enabled:true,formula},number:null,denomination:0,types:[spec.damage],bonus:"",scaling:{mode:"",number:null}};
+  const part={custom:{enabled:true,formula},number:null,denomination:0,types:[spec.type],bonus:"",scaling:{mode:"",number:null}};
   if(!(dc>0))throw Error("CD non disponibile");
   const data=synthetic(item,[part]);
   data.type="save";
-  data.save={ability:[spec.ability],dc:{calculation:"",formula:String(dc)}};
+  data.save={ability:[spec.save],dc:{calculation:"",formula:String(dc)}};
   data.damage.onSave=spec.half?"half":"none";
   if(input.cancelled())return;
   const result=await runSyntheticActivityData(data,item,recipients(targets),followupOptions());
   if(!result)throw Error("Attività aggiuntiva non risolta");
 }
-async function resolve(input) {
-  const {rule}=input;
-  if(rule.talent)return runTalent(input,createEffect);
-  if(rule.sub)return runSubclass(input,createEffect);
-  if(rule.feature)return runClass(input,createEffect);
-  if(rule.scene==="summon")return resolveSummon(input);
-  if(rule.scene==="form")return (await import("../shapechange.mjs")).resolveForms(input);
-  if(rule.scene==="zone")return beginZone(input);
-  if(rule.spell)return resolveSpell(input);
-  if(rule.operation){
-    if(input.instance.damageRolls?.length||input.instance.damageList?.length)return;
-    return runOperation(input,createEffect);
-  }
-  if(rule.formula)return rollDirect(input);
-  if(rule.ops)return resolveBinding(input);
-  if(rule.aid) return applyAid({workflow:input.instance,item:input.item});
-  let choice;
-  if(rule.choice) {
-    const labels={str:"Forza",dex:"Destrezza",con:"Costituzione",int:"Intelligenza",wis:"Saggezza",cha:"Carisma",blinded:"Accecato",deafened:"Assordato",acid:"Acido",cold:"Freddo",lightning:"Fulmine",thunder:"Tuono",fire:"Fuoco"};
-    choice=await toolkit().utils.dialogUtils.buttonDialog(input.item.name,"Scegli l’effetto da applicare.",
-      rule.choice.map(id=>[labels[id],id]),{displayAsRows:true,userId:game.user.id});
-    if(!rule.choice.includes(choice))return;
-  }
-  return perRecipient(input,token=>attachedEffect(token,input,rule,choice,createEffect),independent);
-}
+const adapters={
+ talent:input=>runTalent(input,createEffect),
+ subclass:input=>runSubclass(input,createEffect),
+ class:input=>runClass(input,createEffect),
+ summon:resolveSummon,
+ form:async input=>(await import("../shapechange.mjs")).resolveForms(input),
+ zone:beginZone,
+ library:resolveSpell,
+ binding:resolveBinding,
+ aid:input=>applyAid({workflow:input.instance,item:input.item}),
+ operation:input=>runOperation(input,createEffect),
+ effect:input=>runOperation(input,createEffect),
+ formula:input=>{
+   const {item,rule}=input;
+   const casterLevel=rule.formula.base?0:Number(item.actor.system?.cantripLevel?.(item)??item.actor.system?.details?.level??item.actor.system?.details?.cr??0);
+   const talents=rule.formula.mod?[...activeTalents(item.actor).keys()]:[];
+   return runOperation(input,createEffect,rollDirect,{casterLevel,talents,abilityMod:input.abilityMod??0,dc:input.dc??null});
+ }
+};
+const resolve=input=>adapters[input.route](input);
 const problems=new WeakMap(),running=new WeakMap();
 const calls=createDispatcher({
   enabled:()=>master()&&active,
@@ -213,18 +187,21 @@ export function dispatchFinished(workflow) {
     void subclassFinished(workflow).catch(e=>console.warn("Khuzoe | Sottoclasse",e));
     void classFinished(workflow).catch(e=>console.warn("Khuzoe | Fine attività",e));
   }
-  const rule=aidClaim(workflow)??eligible(item,activity);
-  if(rule?.aid&&!aidClaim(workflow)&&(workflow.damageList?.length||workflow.damageRolls?.length))return;
+  const claimed=aidClaim(workflow),rule=claimed??eligible(item,activity);
   if(!rule)return;
-  const group=workflow[rule.group];
-  const personal=rule.group==="self"||(rule.potion&&!(group?.size??group?.length));
-  const tokens=rule.sub||rule.talent?((workflow.targets?.size??workflow.targets?.length)?recipients(workflow.targets):personalRecipients(workflow)):rule.spell?recipients(workflow.targets):rule.group==="cast"?[workflow.token]:personal?personalRecipients(workflow):group;
-  if((rule.feature||rule.sub||rule.talent)&&(workflow.damageRolls?.length||workflow.damageList?.length||workflow.saveRolls?.length))return;
-  if(!rule.spell&&(!tokens || (tokens.size??tokens.length)===0))return;
+  const group=workflow[rule.group],selected=workflow.targets;
+  const plan=start("finish",{definition:definitionOf(rule),claimed:!!claimed,
+    rolledDamage:!!(workflow.damageRolls?.length||workflow.damageList?.length),
+    rolledSave:!!workflow.saveRolls?.length,selected:!!(selected?.size??selected?.length),
+    groupPresent:!!(group?.size??group?.length)});
+  if(!plan)return;
+  const tokens=({selected:()=>recipients(selected),personal:()=>personalRecipients(workflow),
+    source:()=>[workflow.token],group:()=>group})[plan.recipients]();
+  if(!plan.allowEmpty&&(!tokens||!(tokens.size??tokens.length)))return;
   const dc=Number(workflow.castData?.saveDC||activity.save?.dc?.value||item.actor.system?.attributes?.spell?.dc);
   const input={instance:workflow,owner:item.actor,key:item.uuid??rule.id,phase:"finish",activityId:activity.id,
     card:workflow.itemCardUuid||(workflow.itemCardId?"ChatMessage."+workflow.itemCardId:null),
-    item,rule,targets:tokens,cancelled:()=>Boolean(workflow.aborted),
+    item,rule,route:plan.route,targets:tokens,cancelled:()=>Boolean(workflow.aborted),
     level:Number(workflow.castData?.castLevel??item.system.level??0),
     dc:Number.isFinite(dc)?dc:null,abilityMod:Number(activity.abilityMod??item.actor.system?.attributes?.spell?.mod??0)};
   const work=calls.dispatch(input);

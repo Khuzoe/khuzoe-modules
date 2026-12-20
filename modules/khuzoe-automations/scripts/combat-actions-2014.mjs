@@ -315,6 +315,14 @@ async function applyGrapple(item, source, target) {
   }
 }
 
+import {plans} from "./blocks/legacy-party.mjs";
+const margin=n=>Number.isFinite(n)?n:null;
+function contestPorts(workflow,item,{escape=false}={}){
+  return {
+    "flow.abort":({reason})=>abort(workflow,item.name+": "+(reason==="roll"?"prova contrapposta annullata.":reason==="skill"?"prova annullata.":"scelta annullata.")),
+    "contest.resisted":()=>notify(item.name+": "+(escape?"il tentativo di fuga non riesce.":"il difensore resiste al tentativo."),"info")
+  };
+}
 export const useGrapple = (context = {}) => resolveGrapple(context, rollGrapple);
 
 // The adjudicator only resolves a single opposed roll. Selection, target
@@ -328,15 +336,12 @@ async function singleGrapple({workflow, item} = {}, adjudicate) {
   const context = resolveContestants(workflow, item);
   if (!context) return false;
 
-  const result = await adjudicate(context, item);
-  if (!Number.isFinite(result)) return abort(workflow, `${item.name}: prova contrapposta annullata.`);
-  if (result <= 0) {
-    notify(`${item.name}: il difensore resiste al tentativo.`, "info");
-    return false;
-  }
-  if (workflow.aborted) return false;
-  await applyGrapple(item, context.source, context.target);
-  return true;
+  return plans.run("campaign.grapple",{},{
+    ...contestPorts(workflow,item),
+    "skill.contest":async()=>margin(await adjudicate(context,item)),
+    "flow.current":()=>!workflow.aborted,
+    "condition.link":()=>applyGrapple(item,context.source,context.target)
+  });
 }
 
 async function rollGrapple(context, item) {
@@ -382,19 +387,13 @@ export async function useGrappleEscape({workflow, item} = {}) {
   const choice = await chooseGrappler(item, target, effects);
   if (!choice) return abort(workflow, `${item.name}: nessun grappler disponibile.`);
   const source = tokenObject(choice.source);
-  const skill = await chooseSkill(targetActor, item.name, "Scegli Atletica o Acrobazia per tentare la fuga.");
-  if (!skill) return abort(workflow, `${item.name}: prova annullata.`);
-
-  const result = await contestedAthletics(target, source, "ath", item, {sourceSkill: skill});
-  if (!Number.isFinite(result)) return abort(workflow, `${item.name}: prova contrapposta annullata.`);
-  if (result <= 0) {
-    notify(`${item.name}: il tentativo di fuga non riesce.`, "info");
-    return false;
-  }
-
-  await releaseGrappleEffect(choice.effect);
-  await removeGeneratedEscapeItem(targetActor);
-  return true;
+  return plans.run("campaign.escape",{},{
+    ...contestPorts(workflow,item,{escape:true}),
+    "skill.choose":()=>chooseSkill(targetActor,item.name,"Scegli Atletica o Acrobazia per tentare la fuga."),
+    "skill.contest":async args=>margin(await contestedAthletics(target,source,args.target,item,{sourceSkill:args.source})),
+    "condition.unlink":()=>releaseGrappleEffect(choice.effect),
+    "action.cleanup":()=>removeGeneratedEscapeItem(targetActor)
+  });
 }
 
 export const useShove = (context = {}) => contests(context, singleShove);
@@ -404,37 +403,20 @@ async function singleShove({workflow, item} = {}) {
   const context = resolveContestants(workflow, item);
   if (!context) return false;
 
-  const targetSkill = await chooseSkill(
-    context.targetActor,
-    item.name,
-    `<p><strong>${context.target.name ?? context.targetActor.name}</strong>: scegli come opporti alla spinta.</p>`
-  );
-  if (!targetSkill) return abort(workflow, `${item.name}: prova annullata.`);
-
-  const result = await contestedAthletics(context.source, context.target, targetSkill, item);
-  if (!Number.isFinite(result)) return abort(workflow, `${item.name}: prova contrapposta annullata.`);
-  if (result <= 0) {
-    notify(`${item.name}: il difensore resiste al tentativo.`, "info");
-    return false;
-  }
-
-  const choice = await toolkit().utils.dialogUtils.buttonDialog(item.name, "Scegli l'esito della spinta riuscita.", [
-    ["Spingi di 5 ft", "push", {image: "icons/skills/movement/arrow-right-white.webp"}],
-    ["Butta a terra", "prone", {image: "icons/svg/falling.svg"}]
-  ], {displayAsRows: true, userId: ownerUserId(context.sourceActor)});
-  if (!choice) return abort(workflow, `${item.name}: scelta annullata.`);
-
-  if (choice === "prone") {
-    await toolkit()?.utils?.actorUtils?.applyConditions?.(context.targetActor, ["prone"]);
-    return true;
-  }
-
-  await slideTokenFeet(tokenDocument(context.target), {
-    sourceToken: tokenDocument(context.source),
-    distance: 5,
-    action: "catForce"
+  return plans.run("campaign.shove",{},{
+    ...contestPorts(workflow,item),
+    "skill.choose":()=>chooseSkill(context.targetActor,item.name,
+      "<p><strong>"+(context.target.name??context.targetActor.name)+"</strong>: scegli come opporti alla spinta.</p>"),
+    "skill.contest":async args=>margin(await contestedAthletics(context.source,context.target,args.target,item,{sourceSkill:args.source})),
+    "choice.offer":({feet})=>toolkit().utils.dialogUtils.buttonDialog(item.name,"Scegli l'esito della spinta riuscita.",[
+      ["Spingi di "+feet+" ft","push",{image:"icons/skills/movement/arrow-right-white.webp"}],
+      ["Butta a terra","prone",{image:"icons/svg/falling.svg"}]
+    ],{displayAsRows:true,userId:ownerUserId(context.sourceActor)}),
+    "condition.apply":({condition})=>toolkit()?.utils?.actorUtils?.applyConditions?.(context.targetActor,[condition]),
+    "movement.force":({feet})=>slideTokenFeet(tokenDocument(context.target),{
+      item,sourceToken:tokenDocument(context.source),distance:feet,action:"catForce"
+    })
   });
-  return true;
 }
 
 export async function reconcileGrapplerStatus(actor) {

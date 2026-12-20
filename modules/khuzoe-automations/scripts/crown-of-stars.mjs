@@ -1,3 +1,4 @@
+import {plans as legacy} from "./blocks/legacy-spells.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {activityKey} from "./activity-keys.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -37,14 +38,15 @@ export const CROWN_OF_STARS_AUTOMATION = {
 export function crownMotes(item) {
   const uses = moteActivity(item)?.uses;
   const max = Number(uses?.max) || 0;
-  return Math.max(0, max - (Number(uses?.spent) || 0));
+  return legacy.runSync("legacy.crown-of-stars.balance",{maximum:max,spent:Number(uses?.spent)||0});
 }
 
 export function crownLight(motes, units = 1) {
   // Upgrade preserves stronger light from another spell or the token itself.
+  const {bright,dim} = legacy.runSync("legacy.crown-of-stars.light",{motes:Number(motes) || 0,units:Number(units)});
   return [
-    {key: "token.light.bright", value: (motes >= 4 ? 30 : 0) * units, type: "upgrade", priority: 20},
-    {key: "token.light.dim", value: (motes >= 4 ? 60 : motes > 0 ? 30 : 0) * units, type: "upgrade", priority: 20}
+    {key:"token.light.bright", value:bright, type:"upgrade", priority:20},
+    {key:"token.light.dim", value:dim, type:"upgrade", priority:20}
   ];
 }
 
@@ -67,9 +69,11 @@ async function end(effect, item) {
 async function sync(item, {endEmpty = false, scene} = {}) {
   const effect = root(item);
   if (!effect) return;
-  if (effect.duration?.expired || state(effect).expiresAt <= time()) return end(effect, item);
-  const motes = crownMotes(item);
-  if (!motes && endEmpty) return end(effect, item);
+  const motes=crownMotes(item);
+  const done=legacy.runSync("legacy.crown-of-stars.end",{
+    expired:!!effect.duration?.expired,expires:state(effect).expiresAt??Number.MAX_SAFE_INTEGER,time:time(),rolled:endEmpty,motes
+  });
+  if(done)return end(effect,item);
   const units = scene ? sceneUnitsPerFoot(scene) : state(effect).units;
   const changes = crownLight(motes, units);
   const name = `${item.name} — ${motes} ${motes === 1 ? "stella" : "stelle"}`;
@@ -87,14 +91,10 @@ export async function prepareCrownOfStars({workflow, activity = workflow?.activi
   const original = activity?.item ?? workflow?.item;
   if (activityKey(original, activity) !== ATTACK) return;
   const item = await fromUuid(original.uuid) ?? original;
-  if (!canUseCrownMote(item)) {
-    warn("non ci sono stelle disponibili. Lancia prima l'incantesimo.");
-    return true; // CAT cancels a pre-use event on a truthy result.
-  }
-  if (workflow && values(workflow.targets).length !== 1) {
-    warn("seleziona una sola creatura o un oggetto.");
-    return true;
-  }
+  const reason=legacy.runSync("legacy.crown-of-stars.use",{
+    available:canUseCrownMote(item),targets:workflow?values(workflow.targets).length:null
+  });
+  if(reason){warn(reason);return true;}
 }
 
 export async function castCrownOfStars({workflow} = {}) {
@@ -104,7 +104,7 @@ export async function castCrownOfStars({workflow} = {}) {
   await lock(item.actor, async () => {
     const castLevel = Number(workflow.castData?.castLevel ?? workflow.workflowOptions?.castData?.castLevel
       ?? workflow.activity.flags?.cat?.castData?.castLevel ?? item.system.level);
-    const max = 7 + 2 * (Math.max(7, Math.min(9, Number.isFinite(castLevel) ? castLevel : 7)) - 7);
+    const {motes:max,seconds} = legacy.runSync("legacy.crown-of-stars", {level:Number.isFinite(castLevel) ? castLevel : 7});
     const scene = (workflow.token?.document ?? workflow.token)?.parent ?? globalThis.canvas?.scene;
     const units = sceneUnitsPerFoot(scene);
     const existing = root(item);
@@ -116,10 +116,10 @@ export async function castCrownOfStars({workflow} = {}) {
       name: `${item.name} — ${max} stelle`, img: item.img, type: "base", origin: workflow.activity.uuid,
       transfer: false, disabled: false, showIcon: 1,
       start: {time: time(), combat: null, combatant: null, initiative: null, round: null, turn: null},
-      duration: {value: 3600, units: "seconds", expiry: "turnStart", expired: false},
+      duration: {value: seconds, units: "seconds", expiry: "turnStart", expired: false},
       system: {changes: crownLight(max, units)},
       flags: {
-        [MODULE]: {[FLAG]: {itemUuid: item.uuid, expiresAt: time() + 3600, units}},
+        [MODULE]: {[FLAG]: {itemUuid: item.uuid, expiresAt: time() + seconds, units}},
         cat: {identifier: IDENTIFIER, noAnimation: true},
         dae: {stackable: "multi", expiryMode: "delete", specialDuration: []}
       }

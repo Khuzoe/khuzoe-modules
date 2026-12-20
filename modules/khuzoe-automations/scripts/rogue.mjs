@@ -1,3 +1,5 @@
+import {legacy} from "./blocks/legacy-classes.mjs";
+import {plans as combatPlans} from "./blocks/combat.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
@@ -47,15 +49,6 @@ export const ROGUE_AUTOMATIONS = ROGUE_DOCUMENTS.map(([identifier, id, notes]) =
   type: "feat",
   notes
 }));
-
-const INCAPACITATING_STATUSES = new Set([
-  "dead",
-  "incapacitated",
-  "paralyzed",
-  "petrified",
-  "stunned",
-  "unconscious"
-]);
 
 function values(collection) {
   if (!collection) return [];
@@ -145,18 +138,17 @@ export function sneakAttackFormula(actor) {
   const prepared = diceFormula(scale);
   if (prepared) return prepared;
 
-  if (actor?.type === "npc") {
-    const challenge = Number(actor?.system?.details?.cr ?? 0);
-    return `${Math.max(1, Math.ceil(challenge / 2))}d6`;
-  }
-  return `${Math.max(1, Math.ceil(getRogueLevel(actor) / 2))}d6`;
+  const challenge=Number(actor?.system?.details?.cr??0);
+  const {count,faces}=legacy("sneak.dice",{npc:actor?.type==="npc",challenge:Number.isFinite(challenge)?challenge:0,
+    level:getRogueLevel(actor)});
+  return count+"d"+faces;
 }
 
 function qualifiesSneakAttackWeapon(workflow) {
   const {workflowUtils} = toolkit().utils;
-  if (workflowUtils.isAttackType(workflow, "rangedWeaponAttack")) return true;
-  return workflowUtils.isAttackType(workflow, "meleeWeaponAttack")
-    && itemHasProperty(workflow?.item, "fin");
+  const ranged=!!workflowUtils.isAttackType(workflow,"rangedWeaponAttack");
+  return legacy("sneak.weapon",{ranged,melee:!ranged&&!!workflowUtils.isAttackType(workflow,"meleeWeaponAttack"),
+    finesse:!!itemHasProperty(workflow?.item,"fin")});
 }
 
 function sneakCombatContext(token) {
@@ -200,53 +192,47 @@ function attackAdvantageMode(workflow) {
   return "normal";
 }
 
-function hasSneakAttackCondition(workflow, target, source) {
-  const mode = attackAdvantageMode(workflow);
-  if (mode === "disadvantage") return false;
-  if (mode === "advantage") return true;
-  return hasAdjacentEnemyOfTarget(target, source);
-}
-
 import {sneakPlan} from "./engine/class-combat.mjs";
 import {createEffect as createClassEffect} from "./expanded-spells-2014.mjs";
 export async function applySneakAttack({workflow, document, token} = {}) {
-  if (!workflow || !document || !qualifiesSneakAttackWeapon(workflow)) return false;
+  if (!workflow || !document) return false;
   return withDocumentLock(document, "sneak-attack", async () => {
   if (workflow.aborted || workflow.khuzoeSneakAttackApplied) return false;
   const hits = targetDocuments(workflow, "hitTargets");
-  if (hits.length !== 1) return false;
+
 
   const context = sneakCombatContext(token ?? workflow.token);
   const stamps = sneakAttackStamps(document);
-  if (toolkit().utils.combatUtils.isStampedThisTurn(stamps, context.tokenId, context.data)) return false;
-  if (!hasSneakAttackCondition(workflow, hits[0], context.token)) return false;
-
-  const use = await toolkit().utils.dialogUtils.confirmUseItem(document, {
-    userId: ownerUserId(document.actor ?? workflow.actor)
+  const used=!!toolkit().utils.combatUtils.isStampedThisTurn(stamps,context.tokenId,context.data);
+  const actor=document.actor??workflow.actor;
+  let strike;
+  return combatPlans.run("combat.sneak-attack",{weapon:qualifiesSneakAttackWeapon(workflow),used,hits:hits.length,
+    mode:attackAdvantageMode(workflow),formula:sneakAttackFormula(actor),combat:!!context.data.inCombat,
+    type:workflow.defaultDamageType??null},{
+    "target.adjacent":()=>hasAdjacentEnemyOfTarget(hits[0],context.token),
+    "choice.confirm":()=>toolkit().utils.dialogUtils.confirmUseItem(document,{userId:ownerUserId(actor)}),
+    "dice.allocate":async({formula})=>{
+      strike=await sneakPlan(workflow,actor,formula,hits,createClassEffect);
+      return workflow.aborted?null:strike.formula;
+    },
+    "damage.addDice":async({formula,type})=>{
+      await toolkit().utils.workflowUtils.bonusDamage(workflow,formula,{damageType:type??undefined});
+      workflow.khuzoeSneakAttackApplied=true;
+    },
+    "effect.resolve":async()=>{try{await strike.resolve?.();}catch(e){console.warn("Khuzoe | Colpo astuto",e);}},
+    "turn.mark":async()=>{
+      const updated=toolkit().utils.combatUtils.addTurnStamp(stamps,context.tokenId,context.data);
+      await updateDocumentSafely(document,{["flags."+MODULE_ID+".sneakAttackStamps"]:updated});
+    }
   });
-  if (!use) return false;
-
-  const strike=await sneakPlan(workflow,document.actor??workflow.actor,sneakAttackFormula(document.actor??workflow.actor),hits,createClassEffect);
-  if(workflow.aborted)return false;
-  await toolkit().utils.workflowUtils.bonusDamage(workflow, strike.formula, {
-    damageType: workflow.defaultDamageType
-  });
-  workflow.khuzoeSneakAttackApplied = true;
-  try{await strike.resolve?.();}catch(e){console.warn("Khuzoe | Colpo astuto",e);}
-  if (context.data.inCombat) {
-    const updated = toolkit().utils.combatUtils.addTurnStamp(stamps, context.tokenId, context.data);
-    await updateDocumentSafely(document, {
-      [`flags.${MODULE_ID}.sneakAttackStamps`]: updated
-    });
-  }
-  return true;
   });
 }
 
 function actorCanReact(actor) {
-  if (!actor || toolkit().utils.actorUtils.hasUsedReaction(actor)) return false;
-  if (Number(actor?.system?.attributes?.hp?.value ?? 1) <= 0) return false;
-  return !values(actor?.statuses).some(status => INCAPACITATING_STATUSES.has(String(status)));
+  if(!actor)return false;
+  const hp=Number(actor.system?.attributes?.hp?.value??1);
+  return legacy("reactionReady",{spent:!!toolkit().utils.actorUtils.hasUsedReaction(actor),hp:Number.isFinite(hp)?hp:1,
+    statuses:values(actor.statuses).map(String)});
 }
 
 function canSeeAttacker(defender, attacker) {
@@ -266,38 +252,25 @@ export async function useUncannyDodge({workflow, targetToken, sourceToken, ditem
   const defender = tokenDocument(targetToken);
   const attacker = tokenDocument(workflow?.token);
   if (!actorCanReact(actor) || !workflow || !ditem) return false;
-  if (!toolkit().utils.workflowUtils.isAttackType(workflow, "attack")) return false;
-  if (!canSeeAttacker(defender, attacker)) return false;
-
-  const hits = targetDocuments(workflow, "hitTargets");
-  if (hits.length && defender && !hits.some(hit => sameToken(hit, defender))) return false;
-  const damage = incomingDamage(ditem);
-  if (damage <= 0) return false;
-
-  const use = await toolkit().utils.dialogUtils.confirmUseItem(document, {
-    userId: ownerUserId(actor)
-  });
-  if (!use) return false;
-
-  const receipt = await reserveResources(actor, {reaction: true});
-  if (!receipt) return false;
+  const hits=targetDocuments(workflow,"hitTargets");
+  let receipt,applied=false;
   try {
-  const activity = itemActivity(document, ROGUE_ACTIVITY_IDS.uncannyDodge);
-  if (activity) {
-    const result = await runSyntheticActivity(activity, [], {
-      consumeUsage: false,
-      consumeResources: false,
-      spellSlot: false,
-      userId: ownerUserId(actor)
+    return await combatPlans.run("combat.uncanny-dodge",{
+      amount:incomingDamage(ditem),attack:!!toolkit().utils.workflowUtils.isAttackType(workflow,"attack"),
+      visible:!!canSeeAttacker(defender,attacker),hit:!hits.length||!defender||hits.some(h=>sameToken(h,defender))
+    },{
+      "reaction.offer":()=>toolkit().utils.dialogUtils.confirmUseItem(document,{userId:ownerUserId(actor)}),
+      "reaction.ready":()=>!workflow.aborted&&actorCanReact(actor),
+      "reaction.reserve":async()=>!!(receipt=await reserveResources(actor,{reaction:true})),
+      "activity.use":async()=>{
+        const activity=itemActivity(document,ROGUE_ACTIVITY_IDS.uncannyDodge);
+        if(!activity)return true;
+        const result=await runSyntheticActivity(activity,[],{consumeUsage:false,consumeResources:false,spellSlot:false,userId:ownerUserId(actor)});
+        return !!result&&!result.aborted&&!workflow.aborted;
+      },
+      "damage.prevent":({amount})=>{adjustAppliedDamage(ditem,-amount);applied=true;}
     });
-    if (!result || result.aborted) { await refundResources(receipt); return false; }
-  }
-
-  // Per 21 danni il risultato dimezzato è 10, non 11: in D&D ogni
-  // frazione viene arrotondata per difetto, quindi la riduzione è ceil(21/2).
-  adjustAppliedDamage(ditem, -Math.ceil(damage / 2));
-  } catch (error) { await refundResources(receipt); throw error; }
-  return true;
+  } finally { if(receipt&&!applied)await refundResources(receipt); }
 }
 
 export function prepareRogueItemUpdate(item, changes) {

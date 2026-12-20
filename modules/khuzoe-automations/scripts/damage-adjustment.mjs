@@ -3,11 +3,15 @@ import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {executionId, trace} from "./automation-runtime.mjs";
 
-/** Keep both Midi's damage detail and the prediction read by later CAT reactions consistent. */
+import {plans} from "./blocks/damage.mjs";
+const amount=v=>Number.isFinite(Number(v))?Number(v):0;
+const partData=part=>({type:part.type??null,value:amount(part.value)});
+function facts(entry,parts){
+  return {parts,hpLoss:amount(entry?.hpDamage),tempLoss:amount(entry?.tempDamage)};
+}
 export function appliedDamageAmount(ditem) {
-  if (!Array.isArray(ditem?.damageDetail)) return Math.max(0, Number(ditem?.hpDamage ?? 0) + Number(ditem?.tempDamage ?? 0));
-  return Math.max(0, Math.floor(ditem.damageDetail.reduce((sum, part) =>
-    ["healing", "temphp", "midi-none", "vitality", "maximum"].includes(part.type) ? sum : sum + Number(part.value ?? 0), 0)));
+  const parts=Array.isArray(ditem?.damageDetail)?ditem.damageDetail.map(partData):null;
+  return plans.runSync("damage.amount",facts(ditem,parts));
 }
 
 export function adjustAppliedDamage(ditem, amount, options = {}) {
@@ -15,30 +19,18 @@ export function adjustAppliedDamage(ditem, amount, options = {}) {
   // victim's remaining HP. That loses overkill damage (and breaks Death Ward).
   if (Array.isArray(ditem.damageDetail) && combatService()?.modifyDamageBy && options.multiplier !== "auto") {
     const type = options.type ?? "none";
-    const value = amount < 0 && type !== "healing" ? Math.max(amount, -appliedDamageAmount(ditem)) : amount;
+    const value = plans.runSync("damage.adjust",{amount,type,damage:appliedDamageAmount(ditem)});
     combatService().modifyDamageBy({damageItem: ditem, value, type, multiplier: options.multiplier ?? 1});
     (ditem.rawDamageDetail ??= []).push({value, type});
   } else toolkit().utils.workflowUtils.modifyDamageAppliedFlat(ditem, amount, options);
   if (!Number.isFinite(ditem.oldHP) || !Number.isFinite(ditem.oldTempHP) || !Array.isArray(ditem.damageDetail)) return;
-  const excluded = new Set(["temphp", "midi-none", "vitality", "maximum"]);
-  const components = ditem.damageDetail.filter(part => !excluded.has(part.type));
-  const damageTotal = Math.max(0, components.filter(part => part.type !== "healing").reduce((sum, part) => sum + Number(part.value ?? 0), 0));
-  const healing = components.filter(part => part.type === "healing").reduce((sum, part) => sum + Number(part.value ?? 0), 0);
-  const damage = Math.floor(damageTotal) + Math.ceil(healing);
-  // The native flow sends this amount to D&D5e hooks and the GM for the HP
-  // update. Preserve predict()'s whole points even for half damage on a save.
-  ditem.totalDamage = ditem.before && combatService()?.source === "khuzoe" ? Math.floor(damageTotal) : damageTotal;
-  ditem.healingAdjustedTotalDamage = damage;
-  const tempDamage = damage > 0 ? Math.min(ditem.oldTempHP, damage) : 0;
   const actor = ditem.actor ?? (ditem.actorUuid ? globalThis.fromUuidSync?.(ditem.actorUuid, {strict: false}) : null);
   const hp = actor?.system?.attributes?.hp;
   const maximum = Number(ditem.maxHP ?? (Number.isFinite(hp?.damage) ? ditem.oldHP + hp.damage : hp?.max) ?? Infinity);
-  const hpDamage = Math.max(ditem.oldHP - maximum, Math.min(ditem.oldHP, damage - tempDamage));
-  const grantedTemp = Math.max(0, ...ditem.damageDetail.filter(part => part.type === "temphp").map(part => Math.abs(Number(part.value ?? 0))));
-  ditem.hpDamage = hpDamage;
-  ditem.newTempHP = Math.max(grantedTemp, ditem.oldTempHP - tempDamage);
-  ditem.tempDamage = ditem.oldTempHP - ditem.newTempHP;
-  ditem.newHP = ditem.oldHP - hpDamage;
+  Object.assign(ditem,plans.runSync("damage.predict",{
+    maximum:Number.isFinite(maximum)?maximum:null,old:ditem.oldHP,temp:ditem.oldTempHP,
+    whole:!!ditem.before&&combatService()?.source==="khuzoe",parts:ditem.damageDetail.map(partData)
+  }));
 }
 
 const damageEntries = value => Array.isArray(value) ? value : value ? Array.from(value.values?.() ?? Object.values(value)) : [];
@@ -177,13 +169,6 @@ export function damageDealt(workflow, target, type) {
 
 function effectiveDamage(entry, type) {
   const details = entry.damageDetail ?? entry.damageDetails?.combinedDamage;
-  if (!details) return type ? 0 : Math.max(0, Number(entry.hpDamage ?? 0) + Number(entry.tempDamage ?? 0));
-  const selectedTypes = type ? new Set(Array.isArray(type) ? type : [type]) : null;
-  const nonDamage = new Set(["healing", "temphp", "vitality", "maximum", "none", "midi-none"]);
-  const typed = damageEntries(details).reduce((sum, part) => sum + ((selectedTypes ? selectedTypes.has(part.type) : !nonDamage.has(part.type)) ? Math.max(0, Number(part.value ?? part.damage) || 0) : 0), 0);
-  const genericReduction = damageEntries(details).reduce((sum, part) =>
-    sum + (["none", "midi-none"].includes(part.type) ? Math.min(0, Number(part.value ?? part.damage) || 0) : 0), 0);
-  // Losing the target's last HP does not cap the damage dealt by the spell.
-  // Use the effective damage breakdown, not HP subtraction (capped at zero).
-  return Math.max(0, Math.floor(typed + genericReduction));
+  const parts=details?damageEntries(details).map(p=>partData({value:p.value??p.damage,type:p.type})):null;
+  return plans.runSync("damage.effective",{...facts(entry,parts),types:type?(Array.isArray(type)?type:[type]):null});
 }

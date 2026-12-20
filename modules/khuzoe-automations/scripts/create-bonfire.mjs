@@ -1,3 +1,4 @@
+import {plans as legacy} from "./blocks/legacy-spells.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -86,29 +87,29 @@ async function setConcentrationDependency(region, effect) {
  * cancella manualmente la Region.
  */
 export async function linkCreateBonfireConcentration({workflow, activity, actor, item} = {}) {
-  if (activity?.id !== CREATE_BONFIRE_CAST_ACTIVITY_ID) return false;
-
   actor ??= workflow?.actor;
   item ??= workflow?.item;
-  const region = await resolveBonfireRegion(workflow);
-  if (!actor || !item || !region) return false;
-
-  const effect = concentrationEffect(actor, item);
-  if (!effect) {
-    if (globalThis.game?.user?.isGM || actor.isOwner) {
-      khuzoeLog.warn(
-        `${item.name}: il falò è stato creato, ma non è stato trovato l'effetto di concentrazione da collegare.`
-      );
+  if (!actor || !item) return false;
+  let region, effect;
+  return legacy.run("legacy.create-bonfire",{cast:activity?.id === CREATE_BONFIRE_CAST_ACTIVITY_ID},{
+    "region.resolve":async () => {
+      region = await resolveBonfireRegion(workflow);
+      return Boolean(region);
+    },
+    "concentration.active":() => {
+      effect = concentrationEffect(actor,item);
+      if (!effect && (globalThis.game?.user?.isGM || actor.isOwner)) {
+        khuzoeLog.warn(`${item.name}: il falò è stato creato, ma non è stato trovato l'effetto di concentrazione da collegare.`);
+      }
+      return Boolean(effect);
+    },
+    "concentration.link":async () => {
+      const addConcentrationDependent = combatService()?.addConcentrationDependent;
+      if (typeof addConcentrationDependent !== "function") return setConcentrationDependency(region, effect);
+      await addConcentrationDependent(actor, region, item);
+      return true;
     }
-    return false;
-  }
-
-  const addConcentrationDependent = combatService()?.addConcentrationDependent;
-  if (typeof addConcentrationDependent === "function") {
-    await addConcentrationDependent(actor, region, item);
-    return true;
-  }
-  return setConcentrationDependency(region, effect);
+  });
 }
 
 export function prepareCreateBonfireItemUpdate(item, changes) {

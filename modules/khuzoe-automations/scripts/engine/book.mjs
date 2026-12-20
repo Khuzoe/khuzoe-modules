@@ -50,30 +50,8 @@ export function matching(actor,name,edition,type) {
     &&(normalize(i.system?.identifier)===key||normalize(i.name)===key));
 }
 
-const dice=/^(?:\d{1,3}d(?:4|6|8|10|12|20|100)|\d{1,4})(?:[+\-](?:\d{1,3}d(?:4|6|8|10|12|20|100)|\d{1,4}))*$/;
-const ability=/^(?:str|dex|con|int|wis|cha)$/;
-const cond=/^(?:blinded|charmed|deafened|frightened|grappled|incapacitated|invisible|paralyzed|petrified|poisoned|prone|restrained|stunned|unconscious)$/;
-const damage=/^(?:acid|bludgeoning|cold|fire|force|lightning|necrotic|piercing|poison|psychic|radiant|slashing|thunder|healing|temphp)$/;
-
-export function validAction(op) {
-  if (!Array.isArray(op))return false;
-  const [kind,a,b,c]=op;
-  const safeNumber=n=>Number.isSafeInteger(n)&&n>=-100&&n<=10000;
-  switch(kind) {
-    case "attack":case "charges":case "ac":return safeNumber(a);
-    case "save":return ability.test(a)&&(b===undefined||safeNumber(b));
-    case "damage":return dice.test(a)&&damage.test(b);
-    case "roll":return dice.test(a);
-    case "skill":return /^(acr|ani|arc|ath|dec|his|ins|itm|inv|med|nat|prc|prf|per|rel|slt|ste|sur)$/.test(a);
-    case "condition":return cond.test(a);
-    case "trait":return ["di","dr","dv"].includes(a)?damage.test(b):a==="ci"&&cond.test(b);
-    case "ability":return ability.test(a)&&safeNumber(b);
-    case "check":return a==="spell";
-    case "spell":return typeof a==="string"&&a.length<70&&normalize(a)!=="";
-    case "healSpell":return [1,2].includes(a)&&[4,8].includes(b)&&[1,3].includes(c);
-    default:return false;
-  }
-}
+import {plans,validAction,healingFormula} from "../blocks/manual.mjs";
+export {validAction,healingFormula};
 
 export function describe([kind,a,b,c]) {
   const label={
@@ -89,47 +67,35 @@ export function describe([kind,a,b,c]) {
   return [label[kind],a,b].filter(v=>v!=null).join(" · ");
 }
 
-export function healingFormula([,dice,faces,base],slot,mod){
-  const n=dice*(1+Math.max(0,slot-base));
-  if(!Number.isInteger(slot)||slot<1||slot>9||!Number.isInteger(mod)||Math.abs(mod)>100)throw Error("Controlla slot e modificatore");
-  return n+"d"+faces+(mod<0?"":"+")+mod;
-}
-
 // Standalone resolution, shared by the GM window and headless tests.
 // Damage is rolled once per group. Only the system applies resistances and HP.
 export async function resolveAction(op,context,host) {
   if(!validAction(op))throw Error("Azione sconosciuta");
   const {source,targets,dc,slot,mod,name,item,save,success}=context;
   const [kind,a,b]=op;
-  if(kind==="spell")return host.spell(a);
-  if(kind==="skill"||kind==="check")return host.test(source,kind,a);
-  if(kind==="charges")return host.charge(item);
-  if(kind==="attack"||kind==="roll")return host.roll(kind==="attack"?"1d20"+(a<0?"":"+")+a:a,name);
+  const route=plans.runSync("manual.route",{action:op});
+  if(route==="spell")return host.spell(a);
+  if(route==="test")return host.test(source,kind,a);
+  if(route==="charge")return host.charge(item);
+  if(route==="roll")return host.roll(kind==="attack"?"1d20"+(a<0?"":"+")+a:a,name);
   const tokens=recipients(targets);
   if(!tokens.length)throw Error("Seleziona i bersagli sulla scena");
   const groupSave=kind==="save"?op:save;
   const difficulty=groupSave?.[2]??dc;
   if(groupSave && (!validAction(groupSave)||groupSave[0]!=="save"||!Number.isSafeInteger(difficulty)||difficulty<=0))throw Error("Indica una CD valida");
-  const isHP=kind==="damage"||kind==="healSpell";
-  const type=kind==="healSpell"?"healing":b;
+  const isHP=route==="health";
   const total=isHP?Math.max(0,Number(await host.roll(kind==="healSpell"?healingFormula(op,slot,mod):a,name))):0;
   if(!Number.isFinite(total))throw Error("Tiro non valido");
   const outcomes=[];
   const one=async (token,i)=>{
     try{
-      const result=groupSave?await host.save(token,groupSave[1],difficulty):undefined;
-      if(groupSave && !result){outcomes[i]="annullato";return;}
-      if(kind==="save"){outcomes[i]=result.success?"superato":"fallito";return;}
-      if(result?.success && (!isHP||success!=="half")){outcomes[i]="evitato";return;}
-      const amount=result?.success?Math.floor(total/2):total;
-      await withDocumentLock(token.actor,"manual",async()=>{
-        if(isHP) {
-          if(amount>0)await host.apply(token.actor,amount,type);
-          outcomes[i]="risolto";
-        } else {
-          await host.effect(token.actor,op,name);
-          outcomes[i]="applicato";
-        }
+      outcomes[i]=await plans.run("manual.recipient",{action:op,ability:groupSave?.[1]??null,dc:difficulty??null,success:success??null,total},{
+        "save.roll":async({ability,dc})=>{
+          const result=await host.save(token,ability,dc);
+          return result?{success:!!result.success}:null;
+        },
+        "health.apply":({amount,type})=>withDocumentLock(token.actor,"manual",()=>host.apply(token.actor,amount,type)),
+        "effect.apply":()=>withDocumentLock(token.actor,"manual",()=>host.effect(token.actor,op,name))
       });
     } catch(error){outcomes[i]="errore";host.error(error);}
   };

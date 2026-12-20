@@ -155,6 +155,7 @@ async function prune({item, activities}, supported) {
   }
 }
 
+import {mfEmpty} from "./mf-dispatch.mjs";
 export function registerActivityChoices(supported) {
   if (game.system?.id !== "dnd5e") return;
   if (game.modules.get("midi-qol")?.active) {
@@ -174,6 +175,10 @@ export function registerActivityChoices(supported) {
   libWrapper.register(scope, "CONFIG.Item.documentClass.prototype.use",
     async function(wrapped, ...args) {
       const [config = {}, dialog = {}, message = {}] = args;
+      if(!this.system?.activities?.size){
+        const result=await mfEmpty(this,...args);
+        if(result!==undefined)return result;
+      }
       if (!applies(this) || config.khuzoeManual || config.khuzoeInternalActivity
         || config.midiOptions?.workflowOptions?.khuzoeInternalActivity) return wrapped(...args);
       const usable = values(this.system.activities).filter(a => a.canUse);

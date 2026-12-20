@@ -34,7 +34,7 @@ export async function rollTargetSavingThrow(target, ability, dc, {isMagicSave = 
     if (!owner) throw new Error("Nessun proprietario o GM disponibile per il tiro salvezza.");
     if (nativeCombat() && owner.id === game.user.id) {
       const {requestRoll}=await import("./runtime/combat-bridge.mjs");
-      rolls=[await requestRoll(actor,"save",ability,{dc,interactive:true,advantage})];
+      rolls=[await requestRoll(actor,"save",ability,{dc,interactive:true,advantage,magic:isMagicSave})];
     } else if (owner.id === game.user.id) {
       rolls = await actor.rollSavingThrow(
         {ability, ...(advantage ? {advantage:true} : {}), midiOptions: {target: dc, ...(isMagicSave ? {isMagicSave, saveItemUuid} : {})}},

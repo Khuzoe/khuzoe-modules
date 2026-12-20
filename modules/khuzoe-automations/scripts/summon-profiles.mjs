@@ -1,10 +1,11 @@
+import {legacy} from "./blocks/legacy-classes.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {appliedRules} from "./editions.mjs";
 import {artificerLevel} from "./armorer.mjs";
 export {spellPools} from "./resource-transactions.mjs";
 
 export function canReturnWithNythera(owner) {
-  return Boolean(owner?.statuses?.has?.("dead") || Number(owner?.system?.attributes?.death?.failure ?? 0) >= 3);
+  return legacy("return.allowed",{dead:!!owner?.statuses?.has?.("dead"),failures:Number(owner?.system?.attributes?.death?.failure??0)});
 }
 
 export const MODULE = "khuzoe-automations";
@@ -88,15 +89,15 @@ export function cannonPool(actor, fallback) {
 export const thunderPool = actor => feature(actor, "Cariche Tonanti");
 export const remaining = item => Math.max(0, Number(item?.system?.uses?.value ?? (Number(item?.system?.uses?.max || 0) - Number(item?.system?.uses?.spent ?? 0))));
 export function woodlandMaximum(level, base) {
-  return [1, 2, 4, 8].includes(base) ? base * (level >= 8 ? 3 : level >= 6 ? 2 : 1) : 0;
+  return legacy("summon.count",{level:Number(level)||0,base:Number.isFinite(base)?base:0});
 }
 export function cannonStats(actor) {
   const level = artificerLevel(actor) || Number(actor.system?.details?.level ?? 1);
   const armor = Boolean(feature(actor, "Corazza Rinforzata"));
   const prof = Number(actor.system?.attributes?.prof ?? 2);
-  return {ac: 18 + (armor ? 2 : 0), hp: 5 * level + (armor ? Number(actor.system?.details?.level || level) : 0),
-    dice: feature(actor, "Accelleratore di Protoni", "Acceleratore di Protoni") ? prof : 2 + Number(Boolean(feature(actor, "Explosive Cannon"))),
-    speed: feature(actor, "Modulo Celerità") ? 30 : 15};
+  return legacy("turret.stats",{level,armored:armor,prof,total:Number(actor.system?.details?.level||level),
+    accelerator:!!feature(actor,"Accelleratore di Protoni","Acceleratore di Protoni"),
+    explosive:!!feature(actor,"Explosive Cannon"),fast:!!feature(actor,"Modulo Celerità")});
 }
 export function associations(item, key) {
   return (settings(item).actors ?? []).filter(a => a?.uuid && (key == null || !a.mode || a.mode === key));

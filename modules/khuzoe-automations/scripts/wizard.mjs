@@ -1,3 +1,5 @@
+import {legacy,plans as legacyPlans} from "./blocks/legacy-classes.mjs";
+import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit,cancelChoice} from "./runtime/provider.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
@@ -46,15 +48,6 @@ export const WIZARD_AUTOMATIONS = WIZARD_DOCUMENTS.map(([identifier, id, notes])
   type: "feat",
   notes
 }));
-
-const INCAPACITATING_STATUSES = new Set([
-  "dead",
-  "incapacitated",
-  "paralyzed",
-  "petrified",
-  "stunned",
-  "unconscious"
-]);
 
 function values(collection) {
   if (!collection) return [];
@@ -127,17 +120,16 @@ export function getWizardLevel(actor) {
 }
 
 export function arcaneRecoveryBudget(actor) {
-  return Math.ceil(getWizardLevel(actor) / 2);
+  return legacy("slot.budget",{level:getWizardLevel(actor)});
 }
 
 function recoverableWizardSlots(actor) {
   return Object.entries(actor?.system?.spells ?? {}).flatMap(([key, slot]) => {
-    if (key === "pact") return [];
-    const level = Number(slot?.level ?? key.match(/\d+/)?.[0] ?? 0);
-    const value = Number(slot?.value ?? 0);
-    const maximum = Number(slot?.max ?? 0);
-    const missing = Math.max(0, maximum - value);
-    if (level < 1 || level > 5 || missing <= 0) return [];
+    const level=Number(slot?.level??key.match(/\d+/)?.[0]??0);
+    const value=Number(slot?.value??0),maximum=Number(slot?.max??0);
+    if(![level,value,maximum].every(Number.isFinite))return [];
+    const missing=legacy("slot.missing",{pact:key==="pact",level,current:value,maximum});
+    if(!missing)return [];
     return [{
       id: key,
       name: `Slot di ${level}° livello`,
@@ -219,8 +211,13 @@ async function finishArcaneRecovery({workflow, document, item}) {
   khuzoeLog.info(`${feature.name}: recuperati ${summary}.`);
 }
 
+import {offer} from "./mf-offer.mjs";
+import {spellPools} from "./resource-transactions.mjs";
+import {songBonuses} from "./mf-va.mjs";
 function bladesongEffectData(item) {
-  const intelligence = Math.max(1, Number(item.actor?.system?.abilities?.int?.mod ?? 0));
+  const {ac:intelligence,concentration,speed,skills,seconds}=legacy("song.bonus",{
+    intelligence:Number(item.actor?.system?.abilities?.int?.mod??0)
+  });
   return {
     name: item.name,
     img: item.img,
@@ -229,12 +226,13 @@ function bladesongEffectData(item) {
     system: {
       changes: [
         {key: "system.attributes.ac.bonus", type: "add", value: String(intelligence), priority: 20},
-        {key: "system.attributes.movement.walk", type: "add", value: "10", priority: 20},
-        {key: "flags.midi-qol.advantage.skill.acr", type: "override", value: "1", priority: 20},
-        {key: "system.attributes.concentration.bonuses.save", type: "add", value: String(intelligence), priority: 20}
+        {key: "system.attributes.movement.walk", type: "add", value: String(speed), priority: 20},
+        ...songBonuses(item.actor),
+        ...skills.map(skill=>({key:"flags.midi-qol.advantage.skill."+skill,type:"override",value:"1",priority:20})),
+        {key: "system.attributes.concentration.bonuses.save", type: "add", value: String(concentration), priority: 20}
       ]
     },
-    duration: {value: 60, units: "seconds", expiry: "turnStart", expired: false},
+    duration: {value: seconds, units: "seconds", expiry: "turnStart", expired: false},
     statuses: [],
     description: `<p>Bladesong: +${intelligence} CA e concentrazione, +10 ft movimento e vantaggio ad Acrobatics.</p>`,
     showIcon: 1,
@@ -257,19 +255,20 @@ async function prepareBladesong({workflow, document, item}) {
   if (![WIZARD_ACTIVITY_IDS.bladesongStart, WIZARD_ACTIVITY_IDS.bladesongEnd].includes(activityId)) return;
 
   const active = effectByIdentifier(feature.actor, BLADESONG_EFFECT_ID);
-  if (activityId === WIZARD_ACTIVITY_IDS.bladesongEnd) {
-    if (!active) {
+  const mode=legacy("toggle",{active:!!active,stop:activityId===WIZARD_ACTIVITY_IDS.bladesongEnd,available:itemUsesRemaining(feature)>0});
+  if (mode==="end"||mode==="inactive") {
+    if (mode==="inactive") {
       khuzoeLog.info(`${feature.name} non è attiva.`);
       return true;
     }
     workflow.khuzoeBladesong = {mode: "end", effect: active};
     return;
   }
-  if (active) {
+  if (mode==="active") {
     khuzoeLog.info(`${feature.name} è già attiva.`);
     return true;
   }
-  if (itemUsesRemaining(feature) <= 0) {
+  if (mode==="empty") {
     khuzoeLog.warn(`${feature.name}: nessun utilizzo disponibile.`);
     return true;
   }
@@ -286,19 +285,23 @@ async function finishBladesong({workflow, document, item}) {
     if (active) await toolkit().utils.documentUtils.deleteDocument(active);
     return;
   }
-  if (itemUsesRemaining(feature) <= 0 || effectByIdentifier(feature.actor, BLADESONG_EFFECT_ID)) return;
-  const receipt = await reserveResources(feature.actor, {item: feature});
-  if (!receipt) return;
+  let receipt,created=false;
   try {
-    const created = await toolkit().utils.effectUtils.createEffects(feature.actor, [bladesongEffectData(feature)], {rules: RULES});
-    if (!created?.length) await refundResources(receipt);
-  } catch (error) { await refundResources(receipt); throw error; }
+    await legacyPlans.run("legacy.song.start",{active:!!effectByIdentifier(feature.actor,BLADESONG_EFFECT_ID),
+      available:itemUsesRemaining(feature)>0},{
+      "resource.reserve":async()=>!!(receipt=await reserveResources(feature.actor,{item:feature})),
+      "effect.apply":async()=>{
+        const result=await toolkit().utils.effectUtils.createEffects(feature.actor,[bladesongEffectData(feature)],{rules:RULES});
+        return created=!!result?.length;
+      }
+    });
+  } finally {if(receipt&&!created)await refundResources(receipt);}
   });
 }
 
 function isBladesongIncapacitated(actor) {
-  if (Number(actor?.system?.attributes?.hp?.value ?? 0) <= 0) return true;
-  return values(actor?.statuses).some(status => INCAPACITATING_STATUSES.has(String(status)));
+  const hp=Number(actor?.system?.attributes?.hp?.value??0);
+  return legacy("song.incapacitated",{hp:Number.isFinite(hp)?hp:1,statuses:values(actor?.statuses).map(String)});
 }
 
 function equipmentCategory(item) {
@@ -306,8 +309,8 @@ function equipmentCategory(item) {
 }
 
 function hasInvalidBladesongEquipment(actor) {
-  return values(actor?.items).some(item => item?.type === "equipment" && item.system?.equipped
-    && ["medium", "heavy", "shield"].includes(equipmentCategory(item)));
+  const equipped=values(actor?.items).filter(item=>item?.type==="equipment"&&item.system?.equipped).map(equipmentCategory);
+  return legacy("song.armored",{equipped});
 }
 
 export async function endBladesongIfIncapacitated(actor) {
@@ -316,10 +319,12 @@ export async function endBladesongIfIncapacitated(actor) {
   const flags = active.flags?.[MODULE_ID] ?? {};
   const incapacitated = isBladesongIncapacitated(actor);
   const armored = hasInvalidBladesongEquipment(actor);
-  if (!(incapacitated && !flags.startedIncapacitated) && !(armored && !flags.startedArmored)) {
+  const status=legacy("song.status",{incapacitated,armored,startedIncapacitated:!!flags.startedIncapacitated,
+    startedArmored:!!flags.startedArmored});
+  if(!status.end){
     const updates = {};
-    if (flags.startedIncapacitated && !incapacitated) updates[`flags.${MODULE_ID}.startedIncapacitated`] = false;
-    if (flags.startedArmored && !armored) updates[`flags.${MODULE_ID}.startedArmored`] = false;
+    if (status.resetIncapacitated) updates[`flags.${MODULE_ID}.startedIncapacitated`] = false;
+    if (status.resetArmor) updates[`flags.${MODULE_ID}.startedArmored`] = false;
     if (Object.keys(updates).length) await updateDocumentSafely(active, updates);
     return false;
   }
@@ -328,12 +333,12 @@ export async function endBladesongIfIncapacitated(actor) {
 }
 
 function twoHandedWeaponAttack(workflow) {
-  if (workflow?.item?.type !== "weapon" || workflow?.activity?.type !== "attack") return false;
   const properties = workflow?.item?.system?.properties;
   const inherentlyTwoHanded = typeof properties?.has === "function"
     ? properties.has("two")
     : Array.isArray(properties) ? properties.includes("two") : Boolean(properties?.two);
-  return inherentlyTwoHanded || workflow?.attackMode === "twoHanded" || workflow?.rollOptions?.attackMode === "twoHanded";
+  return legacy("song.attack",{weapon:workflow?.item?.type==="weapon",attack:workflow?.activity?.type==="attack",
+    two:!!inherentlyTwoHanded,mode:String(workflow?.attackMode??""),rollMode:String(workflow?.rollOptions?.attackMode??"")});
 }
 
 async function endBladesongAfterTwoHandedAttack({workflow, document} = {}) {
@@ -365,7 +370,10 @@ async function useSongOfDefense({workflow, targetToken, sourceToken, ditem, docu
   if (toolkit().utils.actorUtils.hasUsedReaction(actor)) return;
   if (!toolkit().utils.actorUtils.hasSpellSlots(actor, 1)) return;
 
-  const selection = await toolkit().utils.dialogUtils.selectSpellSlot(
+  const selection = combatService()?.source==="khuzoe" ? (await offer(workflow,actor,{
+    heading:"Song of Defense · "+damage+" danni",
+    entries:spellPools(actor).map(({key,level})=>({title:(key==="pact"?"Patto · ":"")+level+"° · riduci di "+legacy("song.reduction",{damage,level}),value:key}))
+  }))?.value : await toolkit().utils.dialogUtils.selectSpellSlot(
     actor,
     document?.name ?? "Song of Defense",
     `<p>Spendere uno slot per ridurre i <strong>${damage}</strong> danni in arrivo?</p>`,
@@ -375,7 +383,7 @@ async function useSongOfDefense({workflow, targetToken, sourceToken, ditem, docu
   const level = spellSlotLevel(actor, selection);
   if (!Number.isFinite(level) || level < 1) return;
 
-  const reduction = Math.min(damage, level * 5);
+  const reduction=legacy("song.reduction",{damage,level});
   const receipt = await reserveResources(actor, {slot: selection, reaction: true});
   if (!receipt) return;
 
@@ -400,11 +408,12 @@ function meleeWeaponAttack(workflow) {
 
 async function applySongOfVictory({workflow, actor, document}) {
   actor ??= workflow?.actor ?? document?.actor;
-  if (!actor || !workflow || !meleeWeaponAttack(workflow)) return;
-  if (!effectByIdentifier(actor, BLADESONG_EFFECT_ID)) return;
-  const intelligence = Math.max(1, Number(actor.system?.abilities?.int?.mod ?? 0));
-  await toolkit().utils.workflowUtils.bonusDamage(workflow, String(intelligence), {
-    damageType: workflow.defaultDamageType
+  if(!actor||!workflow)return;
+  await legacyPlans.run("legacy.song.damage",{melee:meleeWeaponAttack(workflow),active:!!effectByIdentifier(actor,BLADESONG_EFFECT_ID),
+    intelligence:Number(actor.system?.abilities?.int?.mod??0)},{
+    "damage.add":async({amount})=>{
+      await toolkit().utils.workflowUtils.bonusDamage(workflow,String(amount),{damageType:workflow.defaultDamageType});
+    }
   });
 }
 

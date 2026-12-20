@@ -96,6 +96,14 @@ function embedded(raw) {
   return raw;
 }
 assert.ok(models.size >= 177);
+for (const spent of [0,2,3]) {
+  const spell = embedded(imported("charm-person","spell","2014"));
+  const uses = {max:"3",spent,recovery:[{period:"day",type:"recoverAll"}]};
+  spell.system.method = "innate";
+  spell.system.uses = structuredClone(uses);
+  await service.updateItem(spell, {source:scope});
+  assert.deepEqual(spell.system.uses,uses);
+}
 let fallbackCount = 0;
 for (const model of models.values()) {
   const {identifier, source} = model.system;

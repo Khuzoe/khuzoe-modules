@@ -66,7 +66,8 @@ function clockFor(element) {
 
 // No backdrop and no implicit approval. Select the live option from Foundry's
 // rendered form, never the temporary select that provided the original markup.
-export function decide({heading, text, entries, accept}) {
+export function decide({heading, text, entries, accept, signal}) {
+  if(signal?.aborted)return Promise.resolve(null);
   const Dialog = globalThis.foundry?.applications?.api?.DialogV2;
   if (!Dialog || !globalThis.document?.body || entries?.length === 0) return Promise.resolve(null);
   const reaction = Boolean(entries);
@@ -76,6 +77,7 @@ export function decide({heading, text, entries, accept}) {
     function finish(value = null) {
       if (done) return;
       done = true;
+      signal?.removeEventListener("abort",dismiss);
       open.delete(app);
       clearTimeout(tick);
       resolve(value);
@@ -91,7 +93,7 @@ export function decide({heading, text, entries, accept}) {
       app?.close({animate:false}).catch(error => khuzoeLog.error(error));
     }
     function start() {
-      if (done) return;
+      if (done) { if(app?.rendered)void app.close({animate:false}); return; }
       const element = app.element;
       // The game page can be scrolled by other windows or the sidebar.
       // Keep native drag coordinates relative to the visible viewport.
@@ -134,6 +136,7 @@ export function decide({heading, text, entries, accept}) {
         ]
       });
       app.addEventListener("close", () => finish(), {once:true});
+      signal?.addEventListener("abort",dismiss,{once:true});
       app.render({force:true}).then(start).catch(error => {
         khuzoeLog.error(error);
         dismiss();

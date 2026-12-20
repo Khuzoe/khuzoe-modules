@@ -1,3 +1,4 @@
+import {legacy} from "./blocks/legacy-classes.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {executionId} from "./automation-runtime.mjs";
@@ -24,7 +25,9 @@ export function wardItem(actor) {
   return values(actor?.items).find(item => item.type === "feat" && item.system?.identifier === IDENTIFIER
     && item.flags?.cat?.automation?.source === MODULE && !item.isSuppressed && !item.disabled);
 }
-export function wardMaximum(actor) { return Math.max(0, 2 * getWizardLevel(actor) + Number(actor?.system?.abilities?.int?.mod ?? 0)); }
+export function wardMaximum(actor) {
+  return legacy("ward.maximum",{level:getWizardLevel(actor),intelligence:Number(actor?.system?.abilities?.int?.mod??0)});
+}
 export function wardPoints(actor) {
   const item = wardItem(actor);
   return item?.flags?.[MODULE]?.wardCreated ? Math.max(0, wardMaximum(actor) - Number(item.system?.uses?.spent ?? 0)) : 0;
@@ -87,8 +90,9 @@ export async function applyWardSpell({actorUuid, castLevel, id, create = false})
     if (!item) return;
     const state = item.flags?.[MODULE] ?? {};
     if ((state.wardCasts ?? []).includes(id)) return;
-    if (!state.wardCreated && !create) return;
-    const spent = state.wardCreated ? Math.max(0, Number(item.system.uses.spent ?? 0) - 2 * castLevel) : 0;
+    const spent=legacy("ward.refresh",{created:!!state.wardCreated,create:!!create,
+      spent:Number(item.system.uses?.spent??0),level:Number(castLevel)});
+    if(spent==null)return;
     await item.update({"system.uses.spent": spent, [`flags.${MODULE}.wardCreated`]: true,
       [`flags.${MODULE}.wardCasts`]: [...(state.wardCasts ?? []), id].slice(-64)});
     await syncWardIcon(actor);
@@ -160,9 +164,10 @@ export function calculateWardDamage(actor, chunks, points = wardPoints(actor)) {
       const damage = unpack(entry);
       if (excluded.has(damage.type) || Number(damage.value) <= 0 || options.only === "healing") return damage;
       const incoming = beforeWardDamage(damage, options);
-      const spent = Math.min(available, incoming);
-      available -= spent; absorbed += spent;
-      damage.value = incoming - spent;
+      const part=legacy("ward.absorb",{available,incoming});
+      available=part.available;
+      absorbed+=part.absorbed;
+      damage.value=part.remaining;
       damage.active = {};
       return damage;
     });

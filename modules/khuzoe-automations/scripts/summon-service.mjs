@@ -1,3 +1,4 @@
+import {legacy,plans as legacyPlans} from "./blocks/legacy-classes.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
@@ -109,19 +110,28 @@ export async function redeployCannon(actor, scene, placement) {
 }
 async function pay(item, def, plan) {
   const owner = item.actor, key = def.key;
-  if (key === "hand") {
-    const pool = thunderPool(owner);
-    if (!pool) throw Error("Cariche Tonanti non presente sulla scheda.");
-    return reserveResources(owner, {item: pool, amount: 5});
-  }
-  if (key === "nythera") return reserveResources(owner, {item});
-  if (key === "cannon" && plan.payment === "free") {
-    const pool = cannonPool(owner, item);
-    if (Number(pool.system.uses?.max) !== cannonFreeMax(owner)) await pool.update({"system.uses.max": String(cannonFreeMax(owner))});
-    return reserveResources(owner, {item: pool});
-  }
-  if (!spellPools(owner, def.level || 1).some(p => p.key === plan.payment)) throw Error("Slot non disponibile.");
-  return reserveResources(owner, {slot: plan.payment});
+  let receipt;
+  const slotPayment=def.level || (key==="cannon"&&plan.payment!=="free");
+  const paid=await legacyPlans.run("legacy.summon.cost",{
+    kind:key,payment:typeof plan.payment==="string"?plan.payment:null,
+    slots:slotPayment?spellPools(owner,def.level||1).map(p=>p.key):[]
+  },{
+    "resource.reserve":async({pool,amount})=>{
+      if(pool==="slot"){
+        receipt=await reserveResources(owner,{slot:plan.payment});
+        return !!receipt;
+      }
+      const resource=pool==="charges"?thunderPool(owner):pool==="free"?cannonPool(owner,item):item;
+      if(!resource)throw Error("Cariche Tonanti non presente sulla scheda.");
+      if(pool==="free"&&Number(resource.system.uses?.max)!==cannonFreeMax(owner)){
+        await resource.update({"system.uses.max":String(cannonFreeMax(owner))});
+      }
+      receipt=await reserveResources(owner,{item:resource,...(amount!==1?{amount}:{})});
+      return !!receipt;
+    }
+  });
+  if(paid==="missing")throw Error("Slot non disponibile.");
+  return paid?receipt:null;
 }
 
 export function woodlandTokens(combat) {
@@ -272,8 +282,9 @@ export async function concentrationEnded(effect) {
   if (!batch) return;
   for (const actor of values(game.actors).filter(a => summonState(a)?.batch === batch && summonState(a).owner === effect.parent?.uuid)) {
     const state = summonState(actor);
-    if (state.hostile) continue;
-    if (state.key !== "fey") { await dismiss(actor, {endConcentration: false}); continue; }
+    const end=legacy("summon.end",{kind:state.key??null,hostile:!!state.hostile});
+    if (end==="keep") continue;
+    if (end==="dismiss") { await dismiss(actor, {endConcentration: false}); continue; }
     const ownership = {default: 0, ...Object.fromEntries(Object.keys(actor.ownership ?? {}).filter(id => id !== "default").map(id => ["-=" + id, null]))};
     await actor.update({[`flags.${MODULE}.campaignSummon.hostile`]: true, ownership, "prototypeToken.disposition": -1});
     for (const scene of values(game.scenes)) {

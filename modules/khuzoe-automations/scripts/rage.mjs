@@ -1,3 +1,4 @@
+import {legacy,plans as legacyPlans} from "./blocks/legacy-classes.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {listen as onCombat} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -13,22 +14,6 @@ export const RAGE_ACTIVE_IDENTIFIER = "khuzoe-rage-active";
 export const RAGE_UUID = "Compendium.khuzoe-automations.KhuzoeClassFeatures2014.Item.KhzRage14Auto001";
 export const RAGE_START_ACTIVITY_ID = "KhzRageUse000001";
 export const RAGE_END_ACTIVITY_ID = "KhzRageEnd000001";
-
-const BASE_RESISTANCES = Object.freeze(["bludgeoning", "piercing", "slashing"]);
-const BEAR_RESISTANCES = Object.freeze([
-  "acid",
-  "bludgeoning",
-  "cold",
-  "fire",
-  "force",
-  "lightning",
-  "necrotic",
-  "piercing",
-  "poison",
-  "radiant",
-  "slashing",
-  "thunder"
-]);
 
 const BEAR_IDENTIFIERS = new Set([
   "totem-spirit-bear",
@@ -94,20 +79,13 @@ function barbarianLevel(actor) {
 export function rageDamageBonus(actor) {
   const scale = actor?.system?.scale?.barbarian?.["rage-damage"];
   const scaled = Number(scale?.value ?? scale?.number ?? scale);
-  if (Number.isFinite(scaled) && scaled > 0) return Math.floor(scaled);
-  const level = barbarianLevel(actor);
-  if (level >= 16) return 4;
-  if (level >= 9) return 3;
-  return 2;
+  return legacy("rage.damage",{level:barbarianLevel(actor),scale:Number.isFinite(scaled)?scaled:0});
 }
 
 export function rageResistanceTypes(actor) {
-  if (!hasBearTotem(actor)) return Array.from(BASE_RESISTANCES);
-  // Il Bear Totem resiste a ogni tipo di danno tranne psychic. Partire anche
-  // dalla CONFIG del mondo include tipi registrati da altri moduli (per
-  // esempio il danno Geniale/Genie) senza dover aggiornare questa lista.
-  const configured = Object.keys(globalThis.CONFIG?.DND5E?.damageTypes ?? {});
-  return [...new Set([...BEAR_RESISTANCES, ...configured])].filter(type => type !== "psychic");
+  const {resist,includeConfigured,exclude}=legacy("rage.defense",{bear:!!hasBearTotem(actor)});
+  const world=includeConfigured?Object.keys(globalThis.CONFIG?.DND5E?.damageTypes??{}):[];
+  return [...new Set([...resist,...world])].filter(type=>!exclude.includes(type));
 }
 
 function effectByIdentifier(actor, effectIdentifier = RAGE_ACTIVE_IDENTIFIER) {
@@ -182,24 +160,28 @@ function rageEffectData(item) {
 async function validateRageUse({workflow, document, item}) {
   const feature = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!feature || workflow?.activity?.id !== RAGE_START_ACTIVITY_ID) return;
-  if (effectByIdentifier(feature.actor)) {
+  const mode=legacy("toggle",{active:!!effectByIdentifier(feature.actor),stop:false,available:remainingUses(feature)>0});
+  if (mode==="active") {
     khuzoeLog.info(`${feature.name} è già attiva. Usa “Termina Rage” prima di attivarla nuovamente.`);
     return true;
   }
-  if (remainingUses(feature) > 0) return;
+  if (mode==="start") return;
   khuzoeLog.warn(`${feature.name}: nessun utilizzo disponibile.`);
   return true;
 }
 
 async function activateRage(item) {
   const existing = effectByIdentifier(item.actor);
-  if (existing) await toolkit().utils.documentUtils.deleteDocument(existing);
-  for (const effect of values(item.actor.effects)) {
-    if (effect.statuses?.has?.("concentrating") || values(effect.statuses).includes("concentrating")) {
-      await toolkit().utils.documentUtils.deleteDocument(effect);
-    }
-  }
-  await toolkit().utils.effectUtils.createEffects(item.actor, [rageEffectData(item)], {rules: RULES});
+  await legacyPlans.run("legacy.rage.start",{active:!!existing},{
+    "effect.remove":async({scope,status})=>{
+      if(scope==="source")return void await toolkit().utils.documentUtils.deleteDocument(existing);
+      for(const effect of values(item.actor.effects)){
+        if(effect.statuses?.has?.(status)||values(effect.statuses).includes(status))
+          await toolkit().utils.documentUtils.deleteDocument(effect);
+      }
+    },
+    "effect.apply":async()=>{await toolkit().utils.effectUtils.createEffects(item.actor,[rageEffectData(item)],{rules:RULES});}
+  });
 }
 
 async function finishRageUse({workflow, document, item}) {
@@ -212,7 +194,7 @@ async function finishRageUse({workflow, document, item}) {
 }
 
 function strengthAdvantage({checkId, saveId, options}) {
-  if ((checkId ?? saveId) === "str") options.advantage = true;
+  if (legacy("strengthAdvantage",{ability:checkId??saveId??null})) options.advantage = true;
 }
 
 function workflowActionType(workflow) {
@@ -230,22 +212,24 @@ function workflowAttackAbility(workflow) {
 }
 
 export function qualifiesForRageDamage(workflow) {
-  return workflowActionType(workflow) === "mwak" && workflowAttackAbility(workflow) === "str";
+  return legacy("strengthAttack",{action:String(workflowActionType(workflow)),ability:String(workflowAttackAbility(workflow))});
 }
 
 function isUnconscious(actor) {
-  return actor.statuses?.has?.("unconscious") || actor.statuses?.has?.("dead") || Number(actor.system?.attributes?.hp?.value ?? 1) <= 0;
+  const hp=Number(actor.system?.attributes?.hp?.value??1);
+  return legacy("rage.unconscious",{hp:Number.isFinite(hp)?hp:1,statuses:values(actor.statuses).map(String)});
 }
 
 export async function reconcileRageStatus(actor) {
   const effect = effectByIdentifier(actor);
   if (!effect) return;
   const startedUnconscious = effect.flags?.[MODULE_ID]?.rage?.startedUnconscious;
-  if (isUnconscious(actor) && !startedUnconscious) {
+  const status=legacy("rage.status",{unconscious:isUnconscious(actor),started:!!startedUnconscious});
+  if (status.end) {
     await toolkit().utils.documentUtils.deleteDocument(effect);
     return;
   }
-  if (startedUnconscious && !isUnconscious(actor)) await updateDocumentSafely(effect, {[`flags.${MODULE_ID}.rage.startedUnconscious`]: false});
+  if (status.reset) await updateDocumentSafely(effect, {[`flags.${MODULE_ID}.rage.startedUnconscious`]: false});
   const expected = rageChanges(actor);
   if (JSON.stringify(effect.toObject?.().system?.changes ?? effect.system?.changes) !== JSON.stringify(expected)) {
     await updateDocumentSafely(effect, {"system.changes": expected});
@@ -269,13 +253,14 @@ async function markMaintained(effect, reason) {
 }
 
 async function markRageAttack({workflow, document}) {
-  if (!workflow?.attackRoll && workflow?.activity?.type !== "attack") return;
+  if (!workflow) return;
   const source = tokenDocument(workflow.token);
   const targets = values(workflow.hitTargets?.size ? workflow.hitTargets : workflow.targets)
     .map(tokenDocument)
     .filter(target => target?.actor);
-  if (source && targets.length && toolkit().utils.tokenUtils?.isEnemy
-    && !targets.some(target => toolkit().utils.tokenUtils.isEnemy(source, target))) return;
+  const knownRelation=!!(source&&targets.length&&toolkit().utils.tokenUtils?.isEnemy);
+  if(!legacy("rage.attacked",{rolled:!!workflow.attackRoll,attack:workflow.activity?.type==="attack",knownRelation,
+    enemy:knownRelation&&targets.some(target=>toolkit().utils.tokenUtils.isEnemy(source,target))}))return;
   const effect = document?.documentName === "ActiveEffect"
     ? document
     : effectByIdentifier(workflow?.actor);
@@ -306,7 +291,7 @@ async function markRageDamage(token, data = {}) {
 }
 
 export function rageContinuesAtTurnEnd({maintained = false, persistent = false} = {}) {
-  return Boolean(persistent || maintained);
+  return legacy("rage.maintain",{maintained:!!maintained,persistent:!!persistent});
 }
 
 async function checkRageAtTurnEnd({token, document}) {

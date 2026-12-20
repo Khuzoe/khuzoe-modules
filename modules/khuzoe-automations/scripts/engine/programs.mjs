@@ -1,5 +1,6 @@
 // Compile CAT subscriptions once. The declaration is shared with CAT so a new
 // pass cannot silently go missing from a separate list of engine bindings.
+import {checks,plans as traits} from "../blocks/traits.mjs";
 import {appliedRules} from "../editions.mjs";
 const scope = "khuzoe-automations";
 const groups = ["roll", "save", "check", "skill", "tool", "effect", "combat", "region", "move", "aura"];
@@ -168,15 +169,16 @@ export function auxiliaryStatus() {
 
 // Context is supplied by the owning class at the point where it needs the
 // answer. Never install a second copy of an armor bonus or an aura.
-const feature = (id, {items}) => rows(items).find(item =>
-  (item.system?.identifier ?? item.flags?.cat?.identifier) === id);
 const passives = new Map([
-  ...["masters-flourish", "great-stature", "master-of-runes", "runic-juggernaut", "salvaculo-ragionato"]
-    .map(id => [id, data => feature(id, data)]),
-  ["aura-of-protection", ({range, charisma}) => ({range, bonus:Math.max(1, Number(charisma ?? 0))})],
-  ["aura-of-courage", ({range}) => ({range, bonus:0})],
-  ["powered-steps", ({model, otherSteps}) => model === "infiltrator" && !otherSteps ? 5 : 0],
-  ["dampening-field", ({model}) => model === "infiltrator"]
+  ...checks.map(id => [id, ({items})=>{
+    const candidates=rows(items);
+    const key=item=>item.system?.identifier??item.flags?.cat?.identifier??null;
+    const features=candidates.map(key);
+    if(traits.runSync("trait."+id,{features}))return candidates[features.indexOf(id)];
+  }]),
+  ...["aura-of-protection","aura-of-courage","powered-steps","dampening-field"].map(id=>[id,
+    input=>traits.runSync("trait."+id,{range:input.range??null,charisma:Number(input.charisma??0),
+      model:input.model??null,otherSteps:!!input.otherSteps})])
 ]);
 export function passive(id, input, fallback) {
   const operation = passives.get(id);

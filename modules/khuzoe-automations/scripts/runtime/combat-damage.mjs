@@ -1,4 +1,5 @@
 import {legacyElements} from "../engine/talent-model.mjs";
+import {mechanics} from "./mechanics.mjs";
 import {reserveAid} from "./variants.mjs";
 import {displayRow} from "./chat-report.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
@@ -47,6 +48,7 @@ function sourceIgnores(item,parts){
 export async function damageTarget(w,t,parts){
  const a=t.actor,hp=a.system?.attributes?.hp;
  if(!hp||!parts.length)return;
+ parts=await mechanics.reduce("damage.parts",parts,a,w.damageRolls);
  const item=w.damageSource===undefined?w.item:w.damageSource;
  const opts={multiplier:factor(w,t),ignore:sourceIgnores(item,parts)};
  // Let native talent and subclass hooks inspect the source only during
@@ -94,6 +96,11 @@ export async function applyDamage(w,parts=damageParts(w)){
    if(w.checkedSaves&&!w.saves.has(t)&&!w.failedSaves.has(t))continue;
    try{await damageTarget(w,t,parts);}
    catch(error){w.errors.push(error.message);khuzoeLog.warn("Khuzoe · "+t.name+" · "+error.message);}
+   finally{
+     // Direct damage has no RollComplete. Also release a reservation when
+     // a pre-apply hook vetoed the hit or the HP commit failed.
+     await mechanics.settle("damage.settle",w);
+   }
  }
 }
 export async function summary(w){

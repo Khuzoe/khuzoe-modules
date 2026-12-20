@@ -1,3 +1,4 @@
+import {legacy,plans as legacyPlans} from "./blocks/legacy-classes.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {effectiveMaximum, writeBalances} from "./automation-runtime.mjs";
@@ -7,6 +8,8 @@ import {ballistaAttackFormula, objectPower} from "./summon-models.mjs";
 import {actorTurn, dismiss, markCasterAction, redeployCannon, sendSummon, summonToken, summonsOf, turnId} from "./summon-service.mjs";
 import {pickPoint, select, summonDialog} from "./summon-dialog.mjs";
 import {pickSceneTargets} from "./runtime/scene-targets.mjs";
+import {displace} from "./composer/areas.mjs";
+import {tokenDistanceFeet} from "./geometry.mjs";
 
 const statePath = "flags." + MODULE + ".campaignSummon.";
 const bonusPath = "flags." + MODULE + ".summonBonus";
@@ -21,6 +24,21 @@ async function spendBonus(owner, flexible = false) {
   await owner.update({[bonusPath]: {turn, used: used + 1}});
   return old ?? null;
 }
+export async function pushBallista(summoned, target, result) {
+  if(!result||result.aborted||!target?.actor||!target.uuid)return false;
+  const hit = values(result.hitTargets).some(t => (t.document ?? t).uuid === target.uuid)
+    || values(result.hitTargetUuids).includes(target.uuid);
+  return legacyPlans.run("legacy.ballista",{hit,object:target.actor.system?.details?.type?.value==="object",
+    vehicle:target.actor.type==="vehicle"},{
+    "movement.push":async({feet,range})=>{
+      const scene=target.parent,cannon=summonToken(summoned,scene);
+      const valid=()=>cannon&&cannon!==target&&scene===globalThis.canvas?.scene&&
+        scene.tokens.get(target.id)===target&&scene.tokens.get(cannon.id)===cannon&&
+        summonState(summoned)?.mode==="ballista"&&tokenDistanceFeet(cannon,target)<=range+0.001;
+      return !!(valid()&&await displace(cannon,target,{action:"push",amount:feet},valid));
+    }
+  });
+}
 async function attackWith(sourceItem, summoned, targets, user, key) {
   const power = values(summoned.items).find(i => i.flags?.[MODULE]?.summonedPower === key);
   const activity = values(power?.system.activities)[0];
@@ -30,6 +48,12 @@ async function attackWith(sourceItem, summoned, targets, user, key) {
   if (key === "ballista") data.attack = {...data.attack, flat: true, bonus: ballistaAttackFormula(sourceItem)};
   const result = await runSnapshotActivityData(data, power, targets, {userId: user.id,
     workflowOptions: {khuzoeManualTarget: true, khuzoeSummonRoll: true}});
+  // This is the GM-side command handler. The hit belongs to this snapshot
+  // only. A blocked or failed push must never reimburse a completed attack.
+  if (key === "ballista") {
+    try { await pushBallista(summoned, targets[0], result); }
+    catch (error) { console.warn("Khuzoe | Ballista", error); khuzoeLog.warn("Controlla la spinta della Ballista. Non ripetere l'attacco."); }
+  }
   return result && !result.aborted;
 }
 export async function controlSummon(item, def, action, args, user) {
@@ -59,6 +83,7 @@ export async function controlSummon(item, def, action, args, user) {
   if (action === "switch") {
     if (def.key !== "cannon" || !feature(owner, "Switch Rapido") || !cannonModes(owner).includes(args.mode)) throw Error("Cambio non disponibile.");
     const turn = actorTurn(owner);
+    if (game.combat?.started && game.combat.combatant?.actor?.uuid !== owner.uuid) throw Error("Switch Rapido è disponibile nel tuo turno.");
     if (chosen.length !== 1 || [state.mode, state.previousMode].includes(args.mode) || (turn && state.switchTurn === turn)) throw Error("Scegli un cannone diverso dai due più recenti. È consentito un cambio per turno.");
     const power = values(first.items).find(i => i.flags?.[MODULE]?.summonedPower === state.mode);
     if (!power) throw Error("Cannone attivo non trovato.");
@@ -83,7 +108,7 @@ export async function controlSummon(item, def, action, args, user) {
         || !canReturnWithNythera(owner) || Number(first.system.attributes.hp.value) !== hp) {
         throw Error("Rinasci interrotto. Verifica la posizione e le condizioni dei personaggi.");
       }
-      const restored = Math.min(hp, effectiveMaximum(owner.system.attributes.hp));
+      const restored=legacy("return.hp",{remaining:hp,maximum:effectiveMaximum(owner.system.attributes.hp)});
       if (!(restored > 0) || !await writeBalances(owner, {"system.attributes.hp.value": restored,
         "system.attributes.death.success": 0, "system.attributes.death.failure": 0}, {local: true, event: "Rinasci"})) {
         throw Error("Rinasci interrotto. Verifica i PF di Ran’Dra.");
@@ -94,32 +119,10 @@ export async function controlSummon(item, def, action, args, user) {
     return true;
   }
   if (action === "pedine") {
-    const combat = game.combat, current = combat?.combatant;
-    if (!def.level || !feature(owner, "Muovere le Pedine") || !current || current.actor?.uuid !== owner.uuid) throw Error("Usa Muovere le Pedine durante il turno di Lila.");
-    if (chosen.some(a => summonState(a).extraTurn)) throw Error("Turno aggiuntivo già utilizzato per questa evocazione.");
-    const remaining = combat.turns.slice(combat.turn + 1);
-    const tied = remaining.filter(c => c.initiative === current.initiative);
-    const next = remaining.find(c => c.initiative != null && c.initiative < current.initiative);
-    const lower = next ? (current.initiative + next.initiative) / 2 : Number(current.initiative) - 0.01;
-    const gap = (current.initiative - lower) / (chosen.length + 1);
-    const stamp = turnId();
-    const previous = await spendBonus(owner);
-    const added = [];
-    try {
-      if (tied.length) await combat.updateEmbeddedDocuments("Combatant", tied.map(c => ({_id: c.id, initiative: lower,
-        [`flags.${MODULE}.extraTie`]: {round: combat.round, original: current.initiative, temporary: lower}})));
-      for (const [index, a] of chosen.entries()) {
-        const [c] = await combat.createEmbeddedDocuments("Combatant", [{tokenId: summonToken(a, scene).id, sceneId: scene.id, actorId: a.id,
-          initiative: Number(current.initiative) - (index + 1) * gap, flags: {[MODULE]: {extraRound: combat.round, extraCaster: owner.uuid}}}]);
-        added.push(c.id); await a.update({[statePath + "extraTurn"]: stamp});
-      }
-    } catch (e) {
-      if (added.length) await combat.deleteEmbeddedDocuments("Combatant", added);
-      if (tied.length) await combat.updateEmbeddedDocuments("Combatant", tied.map(c => ({_id: c.id, initiative: current.initiative, [`flags.${MODULE}.-=extraTie`]: null})));
-      for (const a of chosen) if (summonState(a).extraTurn === stamp) await a.update({[statePath + "extraTurn"]: null});
-      await owner.update({[bonusPath]: previous}); throw e;
-    }
-    await combatService().setBonusActionUsed?.(owner);
+    const {extraTurns,turn}=await import("./mf-lila-rules.mjs");
+    const source=feature(owner, "Muovere le Pedine");
+    if(!def.level||!source||!await extraTurns(owner,chosen.map(a=>summonToken(a,scene)),source,turn()))
+      throw Error("Muovere le Pedine richiede il tuo turno, un’azione bonus e fate disponibili entro 120 ft.");
     return true;
   }
   if (!isProp(def.key) || !["command", "firstStrike", "detonate"].includes(action)) throw Error("Comando sconosciuto.");
@@ -132,12 +135,19 @@ export async function controlSummon(item, def, action, args, user) {
   if (def.key === "hand" && action === "command" && !manualHand && state.castTurn && state.castTurn === actorTurn(owner))
     throw Error("La Mano può usare l’azione bonus dal turno successivo. All’evocazione dispone dello Schiaffone iniziale.");
   if (chosen.some(a => Number(a.system.attributes.hp.value) <= 0)) throw Error("La torretta è disattivata.");
+  if (def.key === "cannon" && action === "command" && scene.grid?.measurePath) {
+    const caster = summonToken(owner, scene);
+    if (!caster || chosen.some(a => tokenDistanceFeet(caster,summonToken(a,scene)) > 60.001))
+      throw Error("Per comandare le torrette devi essere entro 60 ft da ciascuna.");
+  }
   // Recheck the player's snapshot before charging the bonus action on the GM.
   const targetLists = chosen.map(a => {
     const ids = args.targets?.[a.id];
     if (!Array.isArray(ids) || !ids.length) throw Error("Scegli i bersagli per ogni evocazione.");
     const list = [...new Set(ids)].map(id => scene.tokens.get(id));
     if (list.some(t => !t?.actor || (t.hidden && !user.isGM))) throw Error("Bersaglio non disponibile.");
+    if (def.key === "cannon" && action === "command" && summonState(a).mode === "ballista" && scene.grid?.measurePath
+      && list.some(t => tokenDistanceFeet(summonToken(a,scene),t) > 120.001)) throw Error("La Ballista ha gittata 120 ft dalla torretta.");
     if ((def.key === "hand" || (action !== "detonate" && summonState(a).mode === "ballista")) && list.length !== 1)
       throw Error("Questo attacco richiede un solo bersaglio.");
     return list;
@@ -207,11 +217,24 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
     const f = await summonDialog(item.name, fields, "Continua", el => {
       if (!cannon) return;
       const command = el.querySelector('[name="action"]'), summon = el.querySelector('[name="summon"]');
+      const mode = el.querySelector('[name="mode"]');
+      const refreshMode = () => {
+        if (!mode) return;
+        const group = mode.closest?.(".form-group") ?? mode;
+        group.hidden = command.value !== "switch";
+        if (group.hidden) return;
+        const active = summonState(local.find(a => a.uuid === summon.value));
+        mode.replaceChildren(...cannonModes(item.actor).filter(k => k !== active?.mode && k !== active?.previousMode)
+          .map(k => new Option(modes[k],k)));
+      };
+      if (summon) summon.onchange = refreshMode;
+      refreshMode();
       command.onchange = () => {
         const previous = summon.value;
         const rows = choices(command.value);
         summon.replaceChildren(...rows.map(([value, name]) => new Option(name, value)));
         if (previous !== "all" && rows.some(([value]) => value === previous)) summon.value = previous;
+        refreshMode();
       };
     });
     if (!f) return;

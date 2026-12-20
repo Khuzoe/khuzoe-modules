@@ -69,7 +69,8 @@ async function saveSelections(changes) {
 }
 
 export const engineApi = Object.freeze({
-  version:"0.47.0", sheet:sheetInfo, extensions:extensionApi, status, auxiliaryStatus, inspectNative, previewPassive,
+  version:"0.55.0", sheet:sheetInfo, extensions:extensionApi, status, auxiliaryStatus, inspectNative, previewPassive,
+  blocks:()=>import("../blocks/index.mjs"),
   rules: () => structuredClone(programRules().map(row => ({...row, ...isPilot(row)?.rule}))),
   setEnabled(identifier, enabled, rules = "2014", type) {
     return saveSelections([{identifier, rules, type, enabled}]);

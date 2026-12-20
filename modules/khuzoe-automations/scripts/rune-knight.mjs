@@ -1,3 +1,4 @@
+import {legacy,plans as legacyPlans} from "./blocks/legacy-classes.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {combat as combatService,listen as onCombat} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -341,7 +342,7 @@ function usesRemaining(item, maxOverride) {
 }
 
 function runeMaximum(actor) {
-  return actorItem(actor, IDS.master) ? 2 : 1;
+  return legacy("rune.uses",{master:!!actorItem(actor,IDS.master)});
 }
 
 function runeUsesRemaining(item) {
@@ -477,14 +478,14 @@ function skillAdvantage(validSkills) {
 }
 
 function strengthAdvantage({checkId, saveId, options}) {
-  if (options && (checkId ?? saveId) === "str") options.advantage = true;
+  if (options && legacy("strengthAdvantage",{ability:checkId??saveId??null})) options.advantage = true;
 }
 
 function frostActiveBonusChanges() {
-  return ["str", "con"].flatMap(ability => [
-    {key: `system.abilities.${ability}.bonuses.check`, value: "2", priority: 20, type: "add"},
-    {key: `system.abilities.${ability}.bonuses.save`, value: "2", priority: 20, type: "add"}
-  ]);
+  const {abilities,rolls,bonus}=legacy("rune.frost");
+  return abilities.flatMap(ability=>rolls.map(roll=>({
+    key:"system.abilities."+ability+".bonuses."+roll,value:String(bonus),priority:20,type:"add"
+  })));
 }
 
 async function activateFrostRune({workflow, document}) {
@@ -510,7 +511,7 @@ async function activateHillRune({workflow, document}) {
   try {
     await createUniqueEffect(document, IDS.hillActive, {
       duration: timedDuration(60),
-      changes: ["bludgeoning", "piercing", "slashing"].map(type => ({
+      changes: legacy("rune.hill").resist.map(type => ({
         key: "system.traits.dr.value",
         value: type,
         priority: 20,
@@ -565,15 +566,16 @@ function hillPoisonAdvantage({config, options}) {
 
 async function fireToolExpertise({actor, toolId, roll}) {
   const proficiency = Number(actor?.system?.tools?.[toolId]?.value ?? actor?.system?.tools?.[toolId]?.proficient ?? 0);
-  if (proficiency !== 1 || !roll) return;
-  return toolkit().utils.rollUtils.addToRoll(roll, "@prof", {rollData: actor.getRollData()});
+  const bonus=legacy("rune.tool",{proficiency:Number.isFinite(proficiency)?proficiency:0});
+  if (!bonus || !roll) return;
+  return toolkit().utils.rollUtils.addToRoll(roll, bonus, {rollData: actor.getRollData()});
 }
 
 function runeSaveDC(item, activityId) {
   const prepared = Number(itemActivity(item, activityId)?.save?.dc?.value);
-  if (Number.isFinite(prepared) && prepared > 0) return prepared;
-  const actor = item?.actor;
-  return 8 + Number(actor?.system?.attributes?.prof ?? 0) + Number(actor?.system?.abilities?.con?.mod ?? 0);
+  const actor=item?.actor;
+  return legacy("rune.dc",{prepared:Number.isFinite(prepared)?prepared:0,
+    prof:Number(actor?.system?.attributes?.prof??0),constitution:Number(actor?.system?.abilities?.con?.mod??0)});
 }
 
 function overTimeChange(value) {
@@ -634,9 +636,9 @@ async function chooseHitTarget(title, item, workflow) {
 
 async function invokeFireRune({workflow, document}) {
   if (!workflow || !document) return;
-  if (!toolkit().utils.workflowUtils.isAttackType(workflow, "weaponAttack")) return;
-  if (isUnarmedAttack(workflow)) return;
-  if (!targetDocuments(workflow, "hitTargets").length || runeUsesRemaining(document) <= 0) return;
+  const bonus=legacy("rune.fire",{weapon:!!toolkit().utils.workflowUtils.isAttackType(workflow,"weaponAttack"),
+    unarmed:!!isUnarmedAttack(workflow),hit:!!targetDocuments(workflow,"hitTargets").length,uses:runeUsesRemaining(document)});
+  if(!bonus)return;
 
   const confirmed = await toolkit().utils.dialogUtils.confirm(
     document.name,
@@ -649,7 +651,7 @@ async function invokeFireRune({workflow, document}) {
 
   const useReceipt = await consumeRuneUse(document);
   if (!useReceipt) return notifyNoUses(document);
-  try { await toolkit().utils.workflowUtils.bonusDamage(workflow, "2d6", {damageType: "fire"}); }
+  try { await toolkit().utils.workflowUtils.bonusDamage(workflow, bonus.formula, {damageType:bonus.type}); }
   catch (error) { await refundResources(useReceipt); throw error; }
   await applyFireShackles(document, target);
 }
@@ -685,9 +687,9 @@ async function triggerStoneRune({token, document, combat, round, turn}) {
   const ownerActor = document?.actor;
   const ownerToken = ownerTokenForTarget(ownerActor, target, 30);
   if (!ownerToken || target.actor.id === ownerActor.id) return;
-  if (!toolkit().utils.tokenUtils.isEnemy(ownerToken, target)) return;
-  if (!canReact(ownerActor) || runeUsesRemaining(document) <= 0) return;
-  if (toolkit().utils.actorUtils.checkTrait(target.actor, "ci", "charmed")) return;
+  if(!legacy("rune.stone",{enemy:!!toolkit().utils.tokenUtils.isEnemy(ownerToken,target),
+    ready:!!canReact(ownerActor),uses:runeUsesRemaining(document),
+    immune:!!toolkit().utils.actorUtils.checkTrait(target.actor,"ci","charmed")}))return;
   if (!markStoneTurn({combat, round, turn, token: target, document})) return;
 
   const confirmed = await toolkit().utils.dialogUtils.confirm(
@@ -724,9 +726,7 @@ async function triggerStoneRune({token, document, combat, round, turn}) {
 }
 
 function giantDamageDie(actor) {
-  if (actorItem(actor, IDS.juggernaut)) return "1d10";
-  if (actorItem(actor, IDS.stature)) return "1d8";
-  return "1d6";
+  return legacy("giant.dice",{juggernaut:!!actorItem(actor,IDS.juggernaut),stature:!!actorItem(actor,IDS.stature)});
 }
 
 function combatContext(token) {
@@ -741,29 +741,29 @@ function combatContext(token) {
 async function giantBonusDamage({workflow, document, token}) {
   return withDocumentLock(document, "giantBonusDamage", async () => {
   if (!workflow || !document) return;
-  if (!toolkit().utils.workflowUtils.isAttackType(workflow, "weaponAttack")) return;
-  if (!targetDocuments(workflow, "hitTargets").length) return;
-  const context = combatContext(token ?? workflow.token);
-  if (context.data.inCombat && !toolkit().utils.combatUtils.isOwnTurn(context.token)) return;
-  const ownerActor = document.parent ?? document.actor ?? workflow.actor;
-  const stampId = ownerActor?.uuid ?? ownerActor?.id ?? context.tokenId;
-  const stamps = document.flags?.[MODULE_ID]?.damageStamps ?? [];
-  if (toolkit().utils.combatUtils.isStampedThisTurn(stamps, stampId, context.data)) return;
-
-  const confirmed = await toolkit().utils.dialogUtils.confirm(
-    document.name ?? "Giant's Might",
-    `<p>Applicare <strong>${giantDamageDie(ownerActor)}</strong> danni extra di Giant's Might a questo attacco?</p>`,
-    {userId: ownerUserId(ownerActor)}
-  );
-  if (!confirmed) return;
-
-  await toolkit().utils.workflowUtils.bonusDamage(workflow, giantDamageDie(ownerActor), {
-    damageType: workflow.defaultDamageType
+  const context=combatContext(token??workflow.token);
+  const ownerActor=document.parent??document.actor??workflow.actor;
+  const stampId=ownerActor?.uuid??ownerActor?.id??context.tokenId;
+  const stamps=document.flags?.[MODULE_ID]?.damageStamps??[];
+  await legacyPlans.run("legacy.giant.strike",{
+    weapon:!!toolkit().utils.workflowUtils.isAttackType(workflow,"weaponAttack"),
+    hits:targetDocuments(workflow,"hitTargets").length,combat:!!context.data.inCombat,
+    ownTurn:!!context.data.inCombat&&!!toolkit().utils.combatUtils.isOwnTurn(context.token),
+    used:!!toolkit().utils.combatUtils.isStampedThisTurn(stamps,stampId,context.data),formula:giantDamageDie(ownerActor)
+  },{
+    "choice.confirm":async({formula})=>!!(await toolkit().utils.dialogUtils.confirm(
+      document.name??"Giant's Might",
+      "<p>Applicare <strong>"+formula+"</strong> danni extra di Giant's Might a questo attacco?</p>",
+      {userId:ownerUserId(ownerActor)}
+    )),
+    "damage.addDice":async({formula})=>{
+      await toolkit().utils.workflowUtils.bonusDamage(workflow,formula,{damageType:workflow.defaultDamageType});
+    },
+    "turn.mark":async()=>{
+      const updated=toolkit().utils.combatUtils.addTurnStamp(stamps,stampId,context.data);
+      await updateDocumentSafely(document,{[`flags.${MODULE_ID}.damageStamps`]:updated});
+    }
   });
-  if (context.data.inCombat) {
-    const updated = toolkit().utils.combatUtils.addTurnStamp(stamps, stampId, context.data);
-    await updateDocumentSafely(document, {[`flags.${MODULE_ID}.damageStamps`]: updated});
-  }
   });
 }
 
@@ -784,21 +784,15 @@ async function activateGiantsMight({workflow, document}) {
   const actor = document.actor;
   const currentSize = toolkit().utils.actorUtils.getSize(actor);
   const config = giantsMightConfig(document);
-  const targetSize = actorItem(actor, IDS.juggernaut) ? config.juggernautSize : config.baseSize;
-  const targetIndex = SIZE_INDEX[targetSize];
-  const changes = [];
-  const canGrow = Number.isFinite(currentSize) && currentSize < targetIndex;
-  if (canGrow) {
-    changes.push({key: "system.traits.size", value: targetSize, priority: 30, type: "override"});
-  }
-  const hasJuggernaut = Boolean(actorItem(actor, IDS.juggernaut));
-  const effectiveSize = canGrow && Number.isFinite(targetIndex) ? Math.max(currentSize, targetIndex) : currentSize;
-  if (hasJuggernaut && effectiveSize >= SIZE_INDEX.huge) {
-    changes.push(
-      {key: "flags.midi-qol.range.mwak", value: "5", priority: 20, type: "add"},
-      {key: "flags.midi-qol.range.msak", value: "5", priority: 20, type: "add"}
-    );
-  }
+  const {size:targetSize,reach}=legacy("giant.grow",{
+    current:Number.isFinite(currentSize)?currentSize:null,juggernaut:!!actorItem(actor,IDS.juggernaut),
+    normalSize:config.baseSize,normal:SIZE_INDEX[config.baseSize]??null,
+    advancedSize:config.juggernautSize,advanced:SIZE_INDEX[config.juggernautSize]??null,huge:SIZE_INDEX.huge
+  });
+  const changes=[];
+  if(targetSize)changes.push({key:"system.traits.size",value:targetSize,priority:30,type:"override"});
+  if(reach)for(const mode of ["mwak","msak"])
+    changes.push({key:"flags.midi-qol.range."+mode,value:String(reach),priority:20,type:"add"});
   const existing = effectByIdentifier(actor, IDS.giantActive);
   const tokenSizes = existing?.flags?.[MODULE_ID]?.tokenSizes ?? values(actor?.getActiveTokens?.(false, true))
     .map(tokenDocument)
@@ -970,11 +964,12 @@ async function redirectCloudRune({workflow, document}) {
   const original = targetDocuments(workflow, "hitTargets")[0];
   const attacker = tokenDocument(workflow.token);
   const ownerToken = ownerTokenForTarget(ownerActor, original, 30);
-  if (!ownerToken || !original || !attacker || !canReact(ownerActor) || runeUsesRemaining(document) <= 0) return;
+  if (!ownerToken || !original || !attacker) return;
   // Regola di campagna: Cloud Rune viene proposta soltanto quando la creatura
   // colpita ha disposizione Foundry Friendly. Il bersaglio della deviazione
   // resta invece libero, come nella capacità originale.
-  if (!isFriendlyToken(original)) return;
+  if(!legacy("redirect",{cloud:true,ready:!!canReact(ownerActor),uses:runeUsesRemaining(document),
+    friendly:isFriendlyToken(original)}))return;
 
   const candidates = sceneCreatureChoices(ownerToken).filter(candidate => ![attacker.id, original.id].includes(candidate.id));
   if (!candidates.length) return;
@@ -1051,9 +1046,8 @@ async function useRunicShield({workflow, document}) {
   const ownerActor = document.actor;
   const protectedTarget = targetDocuments(workflow, "hitTargets")[0];
   const ownerToken = ownerTokenForTarget(ownerActor, protectedTarget, 60);
-  if (!ownerToken || protectedTarget.actor.id === ownerActor.id) return;
-  if (!canReact(ownerActor) || usesRemaining(document) <= 0) return;
-  if (toolkit().utils.tokenUtils.isEnemy(ownerToken, protectedTarget)) return;
+  if(!ownerToken||!legacy("redirect",{cloud:false,ready:!!canReact(ownerActor),uses:usesRemaining(document),
+    enemy:!!toolkit().utils.tokenUtils.isEnemy(ownerToken,protectedTarget),self:protectedTarget.actor.id===ownerActor.id}))return;
   if (!markObjectFeature(workflow, document, "runic-shield")) return;
 
   const confirmed = await toolkit().utils.dialogUtils.confirm(
@@ -1095,19 +1089,18 @@ async function chooseStormInfluence(document, rollingToken, label, eventObject) 
   const context = stormOwnerContext(document, rollingToken);
   if (!context) return false;
   if (!markEventFeature(eventObject, document, "storm-rune")) return false;
-  const result = await toolkit().utils.dialogUtils.buttonDialog(
-    "Storm Rune",
-    `<p>Usare la reazione per influenzare ${escapeHtml(label)} di <strong>${escapeHtml(context.rolledToken.name)}</strong>?</p>`,
-    [
-      ["Vantaggio", "advantage", {image: "icons/svg/upgrade.svg"}],
-      ["Svantaggio", "disadvantage", {image: "icons/svg/downgrade.svg"}],
-      ["Non usare", false, {image: "icons/svg/cancel.svg"}]
-    ],
-    {displayAsRows: true, userId: ownerUserId(context.ownerActor)}
-  );
-  if (!result) return false;
-  if (!await useReaction(context.ownerActor)) return false;
-  return result;
+  return legacyPlans.run("legacy.rune.influence",{},{
+    "choice.pick":({options})=>toolkit().utils.dialogUtils.buttonDialog(
+      "Storm Rune",
+      `<p>Usare la reazione per influenzare ${escapeHtml(label)} di <strong>${escapeHtml(context.rolledToken.name)}</strong>?</p>`,
+      [...options.map(option=>option==="advantage"
+        ?["Vantaggio",option,{image:"icons/svg/upgrade.svg"}]
+        :["Svantaggio",option,{image:"icons/svg/downgrade.svg"}]),
+        ["Non usare",false,{image:"icons/svg/cancel.svg"}]],
+      {displayAsRows:true,userId:ownerUserId(context.ownerActor)}
+    ),
+    "reaction.reserve":async()=>!!await useReaction(context.ownerActor)
+  });
 }
 
 async function stormAttack({workflow, document, token}) {

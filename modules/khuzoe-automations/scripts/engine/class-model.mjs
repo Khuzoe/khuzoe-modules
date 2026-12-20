@@ -1,5 +1,7 @@
 // No document writes or roll providers in this module.
 import {classDefinitions} from "./class-library.mjs";
+import {plans,poolIds,profileKey} from "../blocks/classes.mjs";
+export const calculate=(name,input)=>plans.runSync("class."+name,input);
 import {engineEdition,indexEdition} from "../editions.mjs";
 export const scope="khuzoe-automations";
 export const norm=s=>String(s??"").toLowerCase().replace(/[^a-z0-9]/g,"");
@@ -65,21 +67,13 @@ export function featureLevel(item,s=definition(item)){
  return (cls&&level(item.actor,cls))||actorLevel(item.actor);
 }
 export function martialDie(level,modern=false){
- const rank=[5,11,17].filter(n=>level>=n).length;
- return (modern?6:4)+rank*2;
+ return calculate("martial",{rank:Number(level)||0,modern:!!modern});
 }
-export const bardDie=l=>6+2*[5,10,15].filter(n=>l>=n).length;
-export const monkSpeed=l=>l<2?0:10+5*[6,10,14,18].filter(n=>l>=n).length;
-export const sparkDie=l=>1+[7,13,18].filter(n=>l>=n).length;
-export const sorceryCost=[0,2,3,5,6,7];
-export const poolIds={
- breath:["breathweapon","dragonbreath","breathweapondragonborn"],
- psi:["psionicenergydice","psionicpower","psionicenergydie"],superiority:["combatsuperiority","superioritydice"],arcane:["arcaneshot"],flare:["wardingflare"],indomitable:["indomitable"],ward:["arcaneward"],
- ki:["ki","kipoints","monksfocus","focuspoints"],channel:["channeldivinity"],
- shape:["wildshape","wildshapeuses"],bardic:["bardicinspiration","bardicinspirationd6","bardicinspirationd8","bardicinspirationd10","bardicinspirationd12"],
- sorcery:["sorcerypoints","fontofmagic"],lay:["layonhands","layonhandspool"],wind:["secondwind"],
- flash:["flashofgenius"],innate:["innatesorcery"]
-};
+export const bardDie=l=>calculate("bard",{rank:Number(l)||0});
+export const monkSpeed=l=>calculate("monkSpeed",{rank:Number(l)||0});
+export const sparkDie=l=>calculate("spark",{rank:Number(l)||0});
+export {sorceryCost} from "../blocks/classes.mjs";
+export {poolIds};
 export function poolCandidates(actor,kind,item){
  if(kind==="self")return item?[item]:[];
  const ids=poolIds[kind]??[];
@@ -90,19 +84,15 @@ export function poolCandidates(actor,kind,item){
  const byClass=cls&&candidates.filter(f=>ownerClass(f)===cls);
  return byClass?.length?byClass:candidates;
 }
+export function featureProfile(item,s){
+ const cls=ownerClass(item,s),rank=featureLevel(item,s);
+ return plans.runSync(profileKey(s),{rank,class:cls??null},{
+   "pool.exists":({pool,excludeSource})=>poolCandidates(item.actor,pool,item).some(t=>!excludeSource||t.id!==item.id)
+ });
+}
 export function usePlan(item,s){
- const n=featureLevel(item,s),cls=ownerClass(item,s);
- if(s.id==="channel-divinity"){
-   if(cls==="cleric")return [String(1+Number(n>=6)+Number(n>=18)),"sr"];
-   return ["1","sr"];
- }
- if(s.id==="indomitable"&&cls==="warrior-sidekick")return [n>=18?"2":"1","lr"];
- if(s.op==="inspire"){
-   if(poolCandidates(item.actor,"bardic",item).some(t=>t.id!==item.id))return;
-   return ["max(1,@abilities.cha.mod)",n>=5?"sr":"lr"];
- }
- if(s.op==="convert"&&s.uses&&poolCandidates(item.actor,"sorcery",item).some(t=>t.id!==item.id))return;
- return s.uses;
+ const uses=featureProfile(item,s).uses;
+ return uses?[String(uses[0]),uses[1]]:undefined;
 }
 export function actionPlan(item,original){
  const s=definition(item);
@@ -116,13 +106,14 @@ export function actionPlan(item,original){
    if(norm(item.system.identifier)==="patientdefense"&&original)return {...original,button:"bonus",personal:true};
    return original;
  }
- const result={kind:"sheet",changes:s.changes??[],classDef:s};
- const cost=usePlan(item,s);
- if(cost)result.uses=[cost[0],[[cost[1],"recoverAll",""]],false];
- if(s.op||s.id==="soul-of-artifice"||s.id==="unarmored-defense"&&!ownerClass(item,s)){
-   result.button=s.activation??"special";
-   result.personal=!s.targets;
- }
+ const changes=[];
+ if(s.changes?.length)plans.runSync("class.passive."+s.edition+"."+s.id,{},{
+   "modifier.add":({property,values})=>{changes.push([property,...values]);}
+ });
+ const result={kind:"sheet",changes,classDef:s};
+ const profile=featureProfile(item,s);
+ if(profile.uses)result.uses=[String(profile.uses[0]),[[profile.uses[1],"recoverAll",""]],false];
+ if(profile.button){result.button=profile.button;result.personal=profile.personal;}
  return result;
 }
 export const completeCost=activity=>!!(values(activity?.consumption?.targets).length||activity?.consumption?.spellSlot);

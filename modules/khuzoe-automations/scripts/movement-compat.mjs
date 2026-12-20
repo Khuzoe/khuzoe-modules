@@ -1,4 +1,4 @@
-import {toolkit} from "./runtime/provider.mjs";
+import {nativeActive,toolkit} from "./runtime/provider.mjs";
 import {sceneUnitsPerFoot} from "./geometry.mjs";
 const doc = token => token?.document ?? token;
 
@@ -31,8 +31,12 @@ export function sceneCreatureChoices(source) {
 }
 
 export function slideTokenFeet(token, options = {}) {
+  if(nativeActive()&&options.item){
+    return import("./runtime/forced-motion.mjs").then(({forceMovement})=>forceMovement(token,options));
+  }
+  const {item,...legacy}=options;
   return toolkit().utils.tokenUtils.slideToken(doc(token), {
-    ...options, distance: distanceInScene(options.distance ?? 5, token)
+    ...legacy, distance: distanceInScene(options.distance ?? 5, token)
   });
 }
 

@@ -1,3 +1,4 @@
+import {plans as legacy} from "./blocks/legacy-spells.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -685,30 +686,31 @@ async function useWallOfFireDamage(region, target, phase = "entry", turn = curre
   const lockKey = `${controller?.uuid ?? region.uuid}:${turnKey ?? "free"}:${token.id}`;
   if (processingDamage.has(lockKey) || (turnKey && completedDamage.has(lockKey))) return false;
   const stamp = controller?.flags?.[MODULE_ID]?.[STATE_FLAG]?.stamps?.[phase];
-  if (turnKey && stamp?.turnKey === turnKey && values(stamp.tokenIds).includes(token.id)) return false;
+  const duplicate = Boolean(turnKey && stamp?.turnKey === turnKey && values(stamp.tokenIds).includes(token.id));
 
   processingDamage.add(lockKey);
   try {
-    const result = await complete(activity, [token], {
-      atLevel: Math.max(4, Number(state.castLevel ?? 4)),
-      fast: true,
-      autoDamage: true,
-      options: {workflowOptions: {autoRollDamage: "always"}}
+    return await legacy.run("legacy.wall-of-fire", {
+      level:Number(state.castLevel ?? 4), duplicate, inTurn:Boolean(turnKey)
+    }, {
+      "activity.roll":async ({level,fast,autoDamage}) => {
+        const result = await complete(activity, [token], {
+          atLevel:level, fast, autoDamage, options:{workflowOptions:{autoRollDamage:"always"}}
+        });
+        return Boolean(result && !result.aborted);
+      },
+      "turn.record":async () => {
+        completedDamage.add(lockKey);
+        if (completedDamage.size > 256) completedDamage.delete(completedDamage.values().next().value);
+        if (!controller) return;
+        const current = controller.flags?.[MODULE_ID]?.[STATE_FLAG]?.stamps?.[phase];
+        const tokenIds = current?.turnKey === turnKey ? values(current.tokenIds) : [];
+        if (!tokenIds.includes(token.id)) tokenIds.push(token.id);
+        await updateDocumentSafely(controller, {
+          [`flags.${MODULE_ID}.${STATE_FLAG}.stamps.${phase}`]: {turnKey, tokenIds}
+        });
+      }
     });
-    if (!result || result.aborted) return false;
-    if (turnKey) {
-      completedDamage.add(lockKey);
-      if (completedDamage.size > 256) completedDamage.delete(completedDamage.values().next().value);
-    }
-    if (turnKey && controller) {
-      const current = controller.flags?.[MODULE_ID]?.[STATE_FLAG]?.stamps?.[phase];
-      const tokenIds = current?.turnKey === turnKey ? values(current.tokenIds) : [];
-      if (!tokenIds.includes(token.id)) tokenIds.push(token.id);
-      await updateDocumentSafely(controller, {
-        [`flags.${MODULE_ID}.${STATE_FLAG}.stamps.${phase}`]: {turnKey, tokenIds}
-      });
-    }
-    return true;
   } finally {
     processingDamage.delete(lockKey);
   }

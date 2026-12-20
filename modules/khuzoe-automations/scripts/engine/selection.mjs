@@ -1,3 +1,4 @@
+import {start} from "../blocks/activation.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
 import {talent} from "./talent-model.mjs";
 import {subclass} from "./subclass-model.mjs";
@@ -9,7 +10,7 @@ import {recipients} from "./dispatch.mjs";
 const personal=new WeakSet();
 export function selectedTokens(workflow,usage) {
   const given=usage?.midiOptions?.targetsToUse;
-  if(!given&&workflow.item?.type==="spell"&&workflow.item.system?.identifier==="shield"&&!workflow.workflowOptions?.khuzoeManualTarget)
+  if(start("preselected",{explicit:!!given,spell:workflow.item?.type==="spell",id:workflow.item?.system?.identifier??null,manual:!!workflow.workflowOptions?.khuzoeManualTarget}))
     return Array.from(workflow.targets??[]);
   if(given?.size)return Array.from(given);
   const ids=usage?.midiOptions?.workflowOptions?.preSelectedTargetUuids??workflow.workflowOptions?.preSelectedTargetUuids;
@@ -23,10 +24,11 @@ export function selectedTokens(workflow,usage) {
 export function overrideSelf(workflow,usage,activity,stored){
   if(personal.has(workflow))return true;
   const cls=definition(activity.item);
-  const transferable=!!talent(activity.item)?.recipe||!!subclass(activity.item)?.recipe||["still","selfRestore","empty","superior","veil","hide","tireless","innate","incarnate","step"].includes(cls?.op);
-  if((activity.item?.type!=="spell"&&!transferable)||activity.target?.template?.type||activity.midiProperties?.automationOnly)return false;
   const options=workflow.workflowOptions??{};
-  if(options.isReaction||options.isOverTime||options.khuzoeInternalActivity||options.isOpportunityAttack||options.ignoreUserTargets)return false;
+  if(!start("transfer",{spell:activity.item?.type==="spell",recipe:!!(talent(activity.item)?.recipe||subclass(activity.item)?.recipe),
+    action:cls?.op??null,template:!!activity.target?.template?.type,automatic:!!activity.midiProperties?.automationOnly,
+    reaction:!!options.isReaction,periodic:!!options.isOverTime,internal:!!options.khuzoeInternalActivity,
+    opportunity:!!options.isOpportunityAttack,ignore:!!options.ignoreUserTargets}))return false;
   const affects=activity.target?.affects;
   if(!affects||affects===stored?.target?.affects)return false;
   const chosen=selectedTokens(workflow,usage);

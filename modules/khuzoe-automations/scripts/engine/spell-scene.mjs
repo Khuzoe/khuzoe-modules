@@ -1,8 +1,11 @@
 import {prompt,choose,doc,caster,tell,throwDice,list,hp,affect,askText} from "./spell-tools.mjs";
 import {beginZone} from "./zones.mjs";
+import {plans} from "../blocks/spells.mjs";
 import {linkSpell} from "./effect-adapter.mjs";
 import {sceneUnitsPerFoot} from "../geometry.mjs";
-import {growth} from "./spell-plans.mjs";
+import {slideTokenFeet} from "../movement-compat.mjs";
+import {nativeActive} from "../runtime/provider.mjs";
+import {canMoveDirectly,forceMovement,isForcedPlacement,pushDistance} from "../runtime/forced-motion.mjs";
 import {dialogUtils} from "../runtime/choices.mjs";
 export async function makeArea(i,s){
  if(!s.area||i.cancelled())return;
@@ -24,7 +27,16 @@ export async function makeArea(i,s){
 }
 export async function relocate(i,s){
  const source=caster(i);
- const tokens=s.selfMove||!i.targets.length?[source]:i.targets;
+ const push=pushDistance(i.item);
+ const route=plans.runSync("spell.relocate",{native:!!nativeActive(),feet:Number(push)||0,self:!!s.selfMove,count:i.targets.length});
+ if(route.slide){
+   for(const t of i.targets){
+     if(i.cancelled())break;
+     await slideTokenFeet(t,{sourceToken:source,item:i.item,distance:push});
+   }
+   return;
+ }
+ const tokens=route.caster?[source]:i.targets;
  const first=tokens[0],scene=first.parent;
  if(!scene||scene!==globalThis.canvas?.scene)return;
  const grid=scene.grid.size;
@@ -42,7 +54,11 @@ export async function relocate(i,s){
  const errors=[];
  for(const t of tokens){
    if(i.cancelled()||scene.tokens.get(t.id)!==t)continue;
-   if(!t.isOwner&&!game.user.isGM){errors.push(Error("Spostamento richiesto al GM"));continue;}
+   if(nativeActive()&&t!==source&&isForcedPlacement(i.item)){
+     await forceMovement(t,{sourceToken:source,item:i.item,offset:[dx,dy,dz]});
+     continue;
+   }
+   if(!canMoveDirectly(t)){errors.push(Error("Per questo spostamento serve il GM."));continue;}
    try{await t.update({x:Math.round(t.x+dx),y:Math.round(t.y+dy),elevation:t.elevation+dz},{animate:false});}
    catch(e){errors.push(e);}
  }
@@ -69,20 +85,12 @@ export async function identify(i){
 }
 export async function bookmark(i,s){
  const a=i.item.actor;
- const entries=list(a.items).filter(x=>x.uuid!==i.item.uuid&&(!["contingency","linked-glyphs","glyph-of-warding"].includes(i.rule.id)||x.type==="spell"));
+ const entries=list(a.items).filter(x=>x.uuid!==i.item.uuid&&(!s.spellOnly||x.type==="spell"));
  const linked=await choose(i,"Associa un oggetto o un incantesimo",entries);
  if(!linked||i.cancelled())return;
- return {linked:linked.uuid,description:s.label+" · "+linked.name};
+ return {linked:linked.uuid,name:linked.name};
 }
 export async function inspectLocations(i){
  const seen=i.targets.filter(t=>t.object?.visible||game.user.isGM);
  if(seen.length)await tell(i,seen.map(t=>t.name+" ("+t.x+", "+t.y+")").join(" · "),true);
-}
-export function geometry(i,s){
- if(i.rule.id==="immovable-object"){
-   const step=i.level>=6?2:i.level>=4?1:0;
-   return {...s,seconds:[3600,86400,0][step],label:s.label+" · CD "+(i.dc+5*step)};
- }
- if(i.rule.id==="planar-binding")return {...s,seconds:s.durations[i.level]??s.seconds};
- return s;
 }

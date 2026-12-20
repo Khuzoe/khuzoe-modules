@@ -1,3 +1,4 @@
+import {plans} from "../blocks/traits.mjs";
 import {listen as onCombat} from "../runtime/combat-provider.mjs";
 import {toolkit} from "../runtime/provider.mjs";
 import {engineEdition,appliedRules} from "../editions.mjs";
@@ -14,8 +15,8 @@ const changed=new WeakSet(),executed=new WeakMap(),uses=new WeakMap(),claimed=ne
 const state=e=>e?.flags?.[scope]?.expandedSpell;
 const live=e=>!e.disabled&&!e.isSuppressed&&!e.duration?.expired;
 const report=error=>console.warn("Khuzoe | Capacità di sottoclasse",error);
-export const features=["sculpt-spells","improved-abjuration","empowered-evocation","potent-spellcasting",
- "disciple-of-life","supreme-healing","blessed-healer","circle-of-mortality","dark-ones-blessing"];
+import {features} from "../blocks/profiles.mjs";
+export {features};
 const ids=new Map(features.map(id=>[normalized(id),id]));
 export function featureSet(actor){
  const active=new Set();
@@ -29,21 +30,18 @@ export function featureSet(actor){
  return active;
 }
 export function abjurationCheck(actor,ability,target){
- const bonus=Number(actor.system?.attributes?.prof);
+ const bonus=plans.runSync("trait.improved-abjuration",{features:[...featureSet(actor)],proficiency:Number(actor.system?.attributes?.prof)||0});
  // D&D5e merges the first roll's parts with the actor's ability modifier.
  const config={ability,target};
- if(featureSet(actor).has("improved-abjuration")&&bonus>0)config.rolls=[{parts:[String(bonus)]}];
+ if(bonus>0)config.rolls=[{parts:[String(bonus)]}];
  return config;
 }
-const spellLevel=(item,w)=>Number(w?.castData?.castLevel??item.flags?.dnd5e?.spellLevel??item.system.level??0);
+const spellLevel=(item,w)=>Number(w?.castData?.castLevel??item.flags?.dnd5e?.spellLevel??item.system?.level??0);
 const onSpell=(item)=>item?.type==="spell"&&(engineEdition(item)==="2014"||appliedRules(item)==="2014")&&!item.flags?.[scope]?.manualOnly;
 export function healingRules(item,level,targets){
- if(!onSpell(item)||!(level>0))return {};
- const known=featureSet(item.actor);
+ const known=featureSet(item?.actor);
  const patients=list(targets).map(t=>t.actor).filter(a=>a?.system?.attributes?.hp);
- return {bonus:known.has("disciple-of-life")?2+level:0,
-  max:known.has("supreme-healing")||known.has("circle-of-mortality")&&patients.length>0&&patients.every(a=>a.system.attributes.hp.value===0),
-  zero:known.has("circle-of-mortality"),blessed:known.has("blessed-healer")};
+ return plans.runSync("trait.healing",{features:[...known],magic:!!onSpell(item),level:Number(level)||0,allAtZero:patients.length>0&&patients.every(a=>a.system.attributes.hp.value===0)});
 }
 function once(workflow,key,callback){
  if(!workflow||workflow.aborted)return;
@@ -54,26 +52,27 @@ function once(workflow,key,callback){
  return callback();
 }
 export function healCaster(workflow,actor,level){
- return once(workflow,"blessed",()=>restoreActor(actor,{type:"healing",value:2+level},workflow));
+ return once(workflow,"blessed",()=>restoreActor(actor,plans.runSync("trait.blessed-healer",{level}),workflow));
 }
 function damageBonus(item,known){
  const cls=item.system.classIdentifier||item.system.sourceItem;
  const best=key=>Number(item.actor.system?.abilities?.[key]?.mod??0);
- if(item.system.school==="evo"&&known.has("empowered-evocation")&&cls==="wizard")return best("int");
- if(Number(item.system.level)===0&&known.has("potent-spellcasting")&&cls==="cleric")return best("wis");
- return 0;
+ return plans.runSync("trait.damage",{features:[...known],level:Number(item.system.level)||0,school:item.system.school??null,
+  class:typeof cls==="string"?cls:null,int:best("int"),wis:best("wis")});
 }
 function addElement(config,w){
  const actor=keyActor(w);
- if(!w||!actor||!w.hitTargets?.size||w.activity?.type!=="attack"||w.activity.attack?.type?.value!=="melee"||
-    w.workflowOptions?.khuzoeInternalActivity||uses.has(w))return;
+ if(!w||!actor||uses.has(w))return;
  const combat=game.combat;
  const effect=list(actor.effects).find(e=>state(e)?.kind==="element-hit"&&live(e));
  if(!effect||claimed.has(effect))return;
  const {element,level,createdTurn}=state(effect);
- if(!["acid","cold","fire","lightning","thunder"].includes(element)||!Number.isInteger(level)||level<1||level>9)return;
- if(combat?.started&&(combat.combatant?.actor?.uuid!==actor.uuid||createdTurn===[combat.id,combat.round,combat.turn].join(".")))return;
- config.rolls.push({parts:[level+"d6"],data:{},options:{type:element,types:[element],properties:["mgc"]}});
+ const dice=plans.runSync("trait.element-hit",{hit:!!w.hitTargets?.size,activity:w.activity?.type??null,
+   mode:w.activity?.attack?.type?.value??null,internal:!!w.workflowOptions?.khuzoeInternalActivity,element:element??null,
+   level:Number.isInteger(level)?level:null,combat:!!combat?.started,ownTurn:combat?.combatant?.actor?.uuid===actor.uuid,
+   sameTurn:!!combat&&createdTurn===[combat.id,combat.round,combat.turn].join(".")});
+ if(!dice)return;
+ config.rolls.push({parts:[dice.count+"d"+dice.sides],data:{},options:{type:dice.type,types:[dice.type],properties:[...dice.properties]}});
  claimed.set(effect,w);uses.set(w,effect);
 }
 export function applyBonuses(config){
@@ -97,8 +96,9 @@ export function applyBonuses(config){
 }
 export function sculpt(w){
  const modern=w?.item?.type==="spell"&&!w.item.flags?.[scope]?.manualOnly&&subclassFeatures(w.actor).has(914);
- if((!modern&&!onSpell(w?.item))||w.aborted||w.item.system.school!=="evo"||!w.activity?.target?.template?.type||
-  w.actor?.flags?.["midi-qol"]?.sculptSpells||!w.preSelectedTargets?.size||(!modern&&!featureSet(w.actor).has("sculpt-spells")))return;
+ if((!modern&&!onSpell(w?.item))||w.aborted||!plans.runSync("trait.sculpt-spells",{
+   modern:!!modern,features:modern?[]:[...featureSet(w.actor)],school:w.item.system.school??null,template:!!w.activity?.target?.template?.type,
+   native:!!w.actor?.flags?.["midi-qol"]?.sculptSpells,selected:!!w.preSelectedTargets?.size}))return;
  const selected=new Set(list(w.preSelectedTargets).map(tokenId).filter(Boolean));
  const exempt=list(w.targets).filter(t=>t.actor!==w.actor&&selected.has(tokenId(t)));
  if(!exempt.length)return;
@@ -108,26 +108,27 @@ export function sculpt(w){
 }
 export async function confirmedTraits(token,{workflow:w,damageItem:d}={}){
  const actor=keyActor(w),target=(token?.document??token)?.actor;
- if(!actor||!target||actor.uuid===target.uuid||w.aborted||!d||!allowed())return;
- if(d.hpDamage<0&&onSpell(w.item)&&d.damageDetail?.some(p=>p.type==="healing")){
-  const level=spellLevel(w.item,w);
-  if(level>0&&featureSet(actor).has("blessed-healer"))return whenDamageApplied(w,token,"Blessed Healer",
-    ()=>healCaster(w,actor,level),d);
- }
- if(!(d.oldHP>0&&d.newHP===0&&d.hpDamage>0)||!featureSet(actor).has("dark-ones-blessing"))return;
- if(!w.token||!toolkit().utils.tokenUtils.isEnemy(w.token.document??w.token,token.document??token))return;
- const level=Number(actor.classes?.warlock?.system?.levels);
- if(!(level>0))return;
- const amount=Math.max(1,level+Number(actor.system.abilities.cha.mod));
+ if(!actor||!target||!d||!allowed()||w.aborted||actor.uuid===target.uuid)return;
+ const features=[...featureSet(actor)];
+ if(!features.length)return;
+ const level=Number(actor.classes?.warlock?.system?.levels)||0,magic=!!onSpell(w.item);
+ const cast=magic?spellLevel(w.item,w)||0:0;
+ const action=plans.runSync("trait.confirm",{sameActor:actor.uuid===target.uuid,aborted:!!w.aborted,features,
+   loss:Number(d.hpDamage)||0,old:Number(d.oldHP)||0,after:d.newHP??null,magic,
+   healing:!!d.damageDetail?.some(p=>p.type==="healing"),level:cast,warlock:level,
+   enemy:!!(w.token&&d.oldHP>0&&d.newHP===0&&d.hpDamage>0&&features.includes("dark-ones-blessing")&&toolkit().utils.tokenUtils.isEnemy(w.token.document??w.token,token.document??token))});
+ if(!action)return;
+ if(action==="blessed")return whenDamageApplied(w,token,"Blessed Healer",()=>healCaster(w,actor,cast),d);
+ const health=plans.runSync("trait.dark-ones-blessing",{level,charisma:Number(actor.system.abilities.cha.mod)});
  return whenDamageApplied(w,token,"Dark One’s Blessing",()=>once(w,"dark/"+target.uuid,
-  ()=>restoreActor(actor,{type:"temphp",value:amount},w)),d);
+  ()=>restoreActor(actor,health,w)),d);
 }
 export async function releaseElement(workflow,finish){
  const e=uses.get(workflow);
  if(!e)return;
  uses.delete(workflow);
  try{
-  if(finish&&!workflow.aborted&&workflow.damageRolls?.some(r=>r.options?.type===state(e).element)&&live(e))
+  if(plans.runSync("trait.element-end",{completed:!!finish,aborted:!!workflow.aborted,rolled:!!workflow.damageRolls?.some(r=>r.options?.type===state(e)?.element),live:!!live(e)}))
    await toolkit().utils.documentUtils.deleteDocument(e);
  }finally{claimed.delete(e);}
 }

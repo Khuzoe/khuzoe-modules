@@ -1,3 +1,4 @@
+import {plans as resourcePlans} from "../blocks/resources.mjs";
 import {combat as combatService} from "../runtime/combat-provider.mjs";
 import {toolkit} from "../runtime/provider.mjs";
 import {advise} from "./targets.mjs";
@@ -67,16 +68,18 @@ export const midiActions = {
         || !types.every(type => typeof type === "string" && /^[a-z]+$/.test(type))) throw Error("Danno aggiuntivo non valido");
     },
     async run({workflow, item, stopped}, {formula, types}) {
-      const damageType = await chooseDamageType(item, types) ?? types[0];
-      if (!stopped() && types.includes(damageType)) await toolkit().utils.workflowUtils.bonusDamage(workflow, formula, {damageType});
+      return resourcePlans.run("resource.element",{types,formula},{
+        "choice.pick":({options})=>chooseDamageType(item,options),
+        "damage.addDice":({formula,type})=>{if(!stopped())return toolkit().utils.workflowUtils.bonusDamage(workflow,formula,{damageType:type});}
+      });
     }
   },
   push: {
     targets: ["hitTargets", "failedSaves"], fields: ["feet"],
     validate: ({feet}) => { if (!Number.isFinite(feet) || feet <= 0) throw Error("Distanza non valida"); },
-    run({workflow, target}, {feet}) {
+    run({workflow, target, item}, {feet}) {
       const sourceToken = tokenDoc(workflow.token ?? toolkit().utils.actorUtils.getFirstToken(workflow.actor));
-      if (sourceToken) return slideTokenFeet(target, {sourceToken, distance: feet});
+      if (sourceToken) return slideTokenFeet(target, {sourceToken, item: item ?? workflow.item, distance: feet});
     }
   }
 };

@@ -1,11 +1,12 @@
+import {plans as spellPlans} from "../blocks/spells.mjs";
 import {effectiveMaximum} from "../automation-runtime.mjs";
 import {withDocumentLock} from "../operation-locks.mjs";
-import {restoreActor,restoreGroup} from "./restoration.mjs";
+import {restoreActor} from "./restoration.mjs";
 import {canRestore,restorableStage,restoreStage} from "../composer/progression.mjs";
 import {cleanse} from "./operations.mjs";
 import {writeSpellDocument,condition,removeSpellEffect} from "./effect-adapter.mjs";
-import {state,list,live,hp,tell,throwDice,affect,prompt,each,choose,escape,resolveRoll,save} from "./spell-tools.mjs";
-import {poolTargets,shares,word,growth} from "./spell-plans.mjs";
+import {state,list,live,hp,tell,throwDice,affect,prompt,each,choose,escape} from "./spell-tools.mjs";
+import {shares} from "./spell-plans.mjs";
 import {recipients} from "./dispatch.mjs";
 
 export const heal=(i,t,value,type="healing")=>value>0&&!i.cancelled()?restoreActor(t.actor,{type,value},i.instance):undefined;
@@ -18,40 +19,32 @@ export async function spendDice(i,t,maximum){
  if(!f)return;
  return withDocumentLock(actor,"hit-dice",async()=>{
    const plans=classes.map((c,n)=>({c,num:Number(f.get(n))})).filter(p=>p.num!==0);
-   if(!plans.length||i.cancelled()||plans.some(({num,c})=>!Number.isSafeInteger(num)||num<=0||num>c.system.hd.value||actor.items.get(c.id)!==c)
-     ||plans.reduce((a,p)=>a+p.num,0)>maximum)return;
-   await actor.updateEmbeddedDocuments("Item",plans.map(({c,num})=>({_id:c.id,"system.hd.spent":Number(c.system.hd.spent||0)+num})));
-   await heal(i,t,await throwDice(i,plans.map(p=>p.num+p.c.system.hd.denomination).join("+")+"+@mod","Dadi vita"));
+   if(!plans.length||i.cancelled()||plans.some(({num,c})=>!Number.isSafeInteger(num)||num<=0||num>c.system.hd.value||actor.items.get(c.id)!==c))return;
+   await spellPlans.run("spell.hit-dice",{
+     count:plans.reduce((a,p)=>a+p.num,0),maximum,formula:plans.map(p=>p.num+p.c.system.hd.denomination).join("+")+"+@mod"
+   },{
+     "resource.spend":()=>actor.updateEmbeddedDocuments("Item",plans.map(({c,num})=>({_id:c.id,"system.hd.spent":Number(c.system.hd.spent||0)+num}))),
+     "dice.roll":({formula,label})=>throwDice(i,formula,label),
+     "healing.grant":({amount})=>heal(i,t,amount)
+   });
  });
 }
-async function divide(i,s){
- const defaults=shares(i.targets,s.points),temporary=s.points===120;
+export async function divide(i,s){
+ const defaults=shares(i.targets,s.points),temporary=s.type==="temphp";
  const f=await prompt(i,"<p>"+s.points+(temporary?" PF temporanei":" PF da distribuire")+"</p>"+
    i.targets.map((t,n)=>'<label class="form-group">'+escape(t.name??t.actor.name)+'<input type="number" min="0" name="'+n+'" value="'+defaults[n]+'"></label>').join(""));
  if(!f)return;
  const amounts=i.targets.map((t,n)=>Number(f.get(n)));
  if(amounts.some(n=>!Number.isSafeInteger(n)||n<0)||amounts.reduce((a,b)=>a+b,0)>s.points)return tell(i,"Ripartizione non valida. Nessun PF modificato.",true);
- return each(i,async(t,n)=>{
-   if(!amounts[n])return;
-   await heal(i,t,amounts[n],temporary?"temphp":"healing");
-   if(!temporary)await cleanse(i,t,["blinded","deafened","diseased"],true);
- });
+ return each(i,(t,n)=>spellPlans.run("spell.grant",{amount:amounts[n],type:s.type,clear:s.clear},{
+   "healing.grant":({amount,type})=>heal(i,t,amount,type),
+   "condition.clear":({statuses,all})=>cleanse(i,t,statuses,all)
+ }));
 }
 async function kill(i,t){
  if(i.cancelled()||t.actor.statuses?.has("dead"))return;
  await writeSpellDocument(t.actor,{"system.attributes.hp.value":0});
  await condition(t.actor,"dead");
-}
-async function resurrect(i,t){
- const full=["resurrection","true-resurrection"].includes(i.rule.id);
- if(hp(t).value>0&&!t.actor.statuses?.has("dead"))return;
- if(!await prompt(i,"<p>Riporta in vita "+escape(t.actor.name)+"?</p>","Conferma"))return;
- if(i.cancelled())return;
- await cleanse(i,t,["dead","unconscious","dying","poisoned",...(full?["diseased"]:[])],true);
- const attrs=t.actor.system.attributes;
- await writeSpellDocument(t.actor,{"system.attributes.hp.value":full?effectiveMaximum(hp(t)):1,
-  ...(attrs.death?{"system.attributes.death.success":0,"system.attributes.death.failure":0}:{})});
- if(["raise-dead","resurrection"].includes(i.rule.id))await affect(i,t,{seconds:345600,label:"Recupero · riduci la penalità dopo un riposo lungo",changes:[["allChecks",-4],["allSaves",-4],["attacks",-4]]},{recovery:4});
 }
 async function removeStage(i,e,identifier,useId){
  const actor=e.parent;
@@ -76,73 +69,47 @@ async function greater(i,t,curse){
  if(value.useId)return removeStage(i,value.e,curse?"remove-curse":"greater-restoration",value.useId);
  return removeSpellEffect(value.e);
 }
-async function harm(i){
+export async function cappedDamage(i,{amount,type,minimum,reduceMaximum}){
  const failed=new Set(i.targets.map(t=>t.actor));
  const saved=recipients((i.result??i.instance).saves);
- const amount=await throwDice(i,"14d6","Necrotico · minimo 1 PF");
  return each({...i,targets:[...i.targets,...saved]},t=>withDocumentLock(t.actor,"harm",async()=>{
    const a=t.actor,fail=failed.has(a);
-   const part={type:"necrotic",value:fail?amount:Math.floor(amount/2)};
-   const loss=a.calculateDamage([part],{})?.amount;
-   if(!Number.isFinite(loss)||loss<=0||hp(t).value<1||i.cancelled())return;
-   const absorbed=Math.min(loss,hp(t).temp||0),actual=Math.min(loss-absorbed,hp(t).value-1);
-   if(!(actual+absorbed>0))return;
-   const update={"system.attributes.hp.value":hp(t).value-actual};
-   if(absorbed)update["system.attributes.hp.temp"]=hp(t).temp-absorbed;
-   if(a.isOwner)await a.applyDamage(actual+absorbed,{ignore:true});
-   else await writeSpellDocument(a,update);
-   if(fail&&actual>0)await affect(i,t,{seconds:3600,label:"Massimo ridotto",changes:[["maximum",-actual]]});
+   if(i.cancelled())return;
+   await spellPlans.run("spell.cap",{
+     type,amount,failed:fail,minimum,hp:hp(t).value,temporary:hp(t).temp??0,duration:reduceMaximum??null
+   },{
+     "damage.calculate":part=>a.calculateDamage([part],{})?.amount||0,
+     "damage.pure":async ({amount,hp:value,temporary})=>{
+       if(a.isOwner)return a.applyDamage(amount,{ignore:true});
+       const update={"system.attributes.hp.value":value};
+       if((hp(t).temp??0)!==temporary)update["system.attributes.hp.temp"]=temporary;
+       await writeSpellDocument(a,update);
+     },
+     "effect.apply":spec=>affect(i,t,spec)
+   });
  }));
 }
-export async function health(i,s,op){
- const id=i.rule.id;
- switch(op){
- case "divide":return divide(i,s);
- case "pool":{
-   const asleep=id==="sleep";
-   const tokens=poolTargets(i.targets,await throwDice(i,((asleep?5:6)+growth(i)*2)+(asleep?"d8":"d10"),"Riserva PF"),asleep);
-   return each({...i,targets:tokens},t=>affect(i,t,s));
- }
- case "harm":return harm(i);
- case "flood":{
-   const dead=t=>t.actor.system.details?.type?.value==="undead";
-   const living=i.targets.filter(t=>!dead(t));
-   if(living.length)await resolveRoll(i,{save:"con",half:true,damage:[[5,12,"necrotic"]]},living);
-   return each({...i,targets:i.targets.filter(dead)},async t=>heal(i,t,Math.floor(await throwDice(i,"5d12","PF temporanei")/2),"temphp"));
- }
- case "feast":{
-   const amount=await throwDice(i,"2d10","PF massimi");
-   return each(i,async t=>{
-     const prior=effectiveMaximum(hp(t));
-     await cleanse(i,t,["poisoned","diseased"],true);
-     await affect(i,t,{...s,changes:[...s.changes,["maximum",amount]]});
-     await heal(i,t,Math.min(amount,Math.max(0,effectiveMaximum(hp(t))-prior)));
-   });
- }
- }
- const errors=[];
- for(const t of i.targets){
-  if(i.cancelled())break;
-  try{
-   const current=hp(t).value;
-   if(op==="stable"&&current===0&&!t.actor.statuses?.has("dead")&&t.actor.system.attributes.death)
-     await writeSpellDocument(t.actor,{"system.attributes.death.failure":0,"system.attributes.death.success":3});
-   if(op==="kill"&&current<=100)await kill(i,t);
-   if(op==="threshold"&&current<=s.limit)await affect(i,t,s);
-   if(op==="word"){
-     const effect=word(current);
-     if(effect?.kill)await kill(i,t);else if(effect)await affect(i,t,effect);
-   }
-   if(op==="revive")await resurrect(i,t);
-   if(op==="hitDice")await spendDice(i,t,i.hitLimit??Math.max(2,i.level));
-   if(op==="greater"||op==="curse")await greater(i,t,op==="curse");
-   if(op==="wish"){
-    await heal(i,t,effectiveMaximum(hp(t)));
-    for(const e of list(t.actor.effects))if(!i.cancelled()&&restorableStage(e,"wish"))
-      await removeStage(i,e,"wish",e.flags["khuzoe-automations"].progression.useId);
-    await cleanse(i,t,["blinded","deafened","poisoned","paralyzed","stunned","petrified","charmed","diseased"],true);
-   }
-  }catch(e){errors.push(e);}
- }
- return {errors};
+
+export function targetHealthPorts(i,t){
+ const actor=t.actor;
+ return {
+   "hp.kill":()=>kill(i,t),
+   "hp.reset":({full,amount,death})=>writeSpellDocument(actor,{
+     "system.attributes.hp.value":full?effectiveMaximum(hp(t)):amount,
+     ...(death&&actor.system.attributes.death?{"system.attributes.death.success":0,"system.attributes.death.failure":0}:{})
+   }),
+   "death.set":({success,failure})=>writeSpellDocument(actor,{
+     "system.attributes.death.failure":failure,"system.attributes.death.success":success
+   }),
+   "hitDice.spend":({maximum})=>spendDice(i,t,maximum),
+   "condition.clear":({statuses,all})=>cleanse(i,t,statuses,all),
+   "effect.restore":({curseOnly})=>greater(i,t,curseOnly),
+   "condition.restore":async ({method})=>{
+     for(const e of list(actor.effects))if(!i.cancelled()&&restorableStage(e,method))
+       await removeStage(i,e,method,e.flags["khuzoe-automations"].progression.useId);
+   },
+   "health.maximum":()=>effectiveMaximum(hp(t)),
+   "healing.grant":({amount})=>heal(i,t,amount),
+   "hp.temporary":({amount})=>heal(i,t,amount,"temphp")
+ };
 }

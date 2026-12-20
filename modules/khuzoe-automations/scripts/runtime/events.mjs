@@ -1,3 +1,5 @@
+import {mechanics} from "./mechanics.mjs";
+import {offer} from "../mf-offer.mjs";
 import {postToCard} from "./compact-chat.mjs";
 import {isTeleportAction,positionChanged} from "../movement-compat.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
@@ -52,9 +54,10 @@ class D20Bonus{
  withDefaultRequest(){this.request=true;return this;}
  withValidation(fn){this.validate=fn;return this;}
  initialize(){return this;}
- async apply(roll){
+ async apply(roll,w){
    if(this.validate&&!await this.validate())return;
-   if(!await dialogUtils.confirm(this.document.name,"Aggiungere "+this.formula+" al tiro?",{userId:owner(this.actor)}))return;
+   if(!await offer(w,this.actor,{heading:this.document.name+" · "+(this.targetActor?.name??"Tiro")+" · "+roll.total,
+     entries:[{title:"Aggiungi "+this.formula}],accept:"Aggiungi"}))return;
    if(this.validate&&!await this.validate())return;
    const next=await rollUtils.addToRoll(roll,this.formula,{rollData:this.actor.getRollData()});
    if(this.consume&&await this.consume()===false)return;
@@ -70,7 +73,7 @@ const optional=async (rows,roll)=>{
  let next=roll;
  for(const e of rows){
    const b=await e.macro({...e,roll:next,D20Bonus});
-   if(b instanceof D20Bonus)next=await b.apply(next)??next;
+   if(b instanceof D20Bonus)next=await b.apply(next,e.workflow)??next;
    else if(b?.terms&&Number.isFinite(b.total))next=b;
  }
  return next;
@@ -101,7 +104,7 @@ export function bindEvents(registry,custom){
  };
  for(const [name,phases] of Object.entries(stages))on(name,async data=>{
    const w=data?.workflow??data;
-   if(!w?.item||w.aborted||w.workflowOptions?.khuzoeInternalActivity)return;
+   if(!w?.item||w.aborted||(w.workflowOptions?.khuzoeInternalActivity&&!w.workflowOptions.mfNpcBlow))return;
    const before=name==="midi-qol.preTargetingV2"||name==="midi-qol.preItemRollV2";
    // V2 supplies the live usage config (including spell slot consumption).
    const extra=before?{config:data.usage,dialog:data.dialog,message:data.message}:{};
@@ -210,6 +213,9 @@ export function onDice(registry){
      const ctx=context(config,group),rows=[];
      for(const p of ["actorBonus","actorOptionalBonus","sceneOptionalBonus","actorPost"])registry.collect(group,p,ctx,rows);
      if(rows.length)try{rolls[0]=await optional(registry.sort(rows),rolls[0]);}catch(e){report(e);}
+     if(group!=="tool"&&nativeCombat())try{
+       rolls[0]=await mechanics.reduce("roll.after",rolls[0],ctx,group);
+     }catch(e){report(e);}
    }
    const result=await postToCard(wrapped,rolls,config,...args);
    const list=rollsPending.get(config);rollsPending.delete(config);

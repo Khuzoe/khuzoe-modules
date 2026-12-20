@@ -69,10 +69,14 @@ function attackActionType(workflow) {
     ?? workflow?.activity?.actionType ?? workflow?.item?.system?.actionType;
 }
 
+import {plans} from "./blocks/legacy-party.mjs";
 export async function embraceMeleeDamage({document: item, workflow} = {}) {
-  if (!item?.actor || !embrace(item.actor, item) || !workflow?.activity?.attack
-    || !["mwak", "msak"].includes(attackActionType(workflow)) || !values(workflow.hitTargets).length) return;
-  await toolkit().utils.workflowUtils.bonusDamage(workflow, "2d4", {damageType: "radiant"});
+  if (!item?.actor || !embrace(item.actor,item) || !workflow?.activity?.attack) return;
+  await plans.run("campaign.embrace-hit",{
+    type:attackActionType(workflow)??null,hit:!!values(workflow.hitTargets).length,attack:true
+  },{
+    "damage.addDice":({count,sides,type})=>toolkit().utils.workflowUtils.bonusDamage(workflow,count+"d"+sides,{damageType:type})
+  });
 }
 
 export function inflictedDamage(workflow, actor) {
@@ -103,13 +107,15 @@ export async function collectEmbraceCharges({document: item, workflow} = {}) {
     || workflow.actor?.uuid !== actor.uuid || workflow.item?.system?.identifier === "khuzoe-ginevra-death") return;
   const id = executionId(workflow);
   const effect = embrace(actor, item);
-  const collect = async (amount, phase = id) => {
-    amount = Math.floor(amount);
-    if (!amount || embrace(actor, item)?.id !== effect?.id) return;
-    const before = Number(effect?.flags?.[MODULE]?.charges ?? 0);
-    const result = await changeGinevraCharges(actor, "collect", {itemUuid: item.uuid, effectId: effect?.id, amount, workflowId: phase});
-    trace(id, "Ginevra", result ? "accredito" : "ignorato", {before, after: result?.value, cost: amount});
-  };
+  const collect = (amount,phase=id)=>plans.run("campaign.embrace-collect",{
+    amount:Number.isFinite(amount)?amount:0,ready:embrace(actor,item)?.id===effect?.id
+  },{
+    "resource.add":async({amount})=>{
+      const before=Number(effect?.flags?.[MODULE]?.charges??0);
+      const result=await changeGinevraCharges(actor,"collect",{itemUuid:item.uuid,effectId:effect?.id,amount,workflowId:phase});
+      trace(id,"Ginevra",result?"accredito":"ignorato",{before,after:result?.value,cost:amount});
+    }
+  });
   for (const target of values(workflow.targets).map(tokenDocument)) {
     if (automaticDamage(workflow, target?.actor)) continue;
     await whenDamageApplied(workflow, target, "Ginevra", applied =>
@@ -175,15 +181,13 @@ export async function spendEmbraceCharges({document: item, workflow} = {}) {
   const {charges, effectId} = reservation;
   let completed = false;
   try {
-    if (mode === LIFE) {
-      completed = await resolveEmbraceAmount(item, target, charges, {healing: true});
-    } else {
-      const dc = Number(actor.system?.attributes?.spell?.dc)
-        || Number(actor.system?.abilities?.wis?.dc)
-        || 8 + Number(actor.system?.abilities?.wis?.mod ?? 0) + Number(actor.system?.attributes?.prof ?? 0);
-      const save = await rollTargetSavingThrow(target, "dex", dc);
-      if (save) completed = await resolveEmbraceAmount(item, target, save.success ? Math.floor(charges / 2) : charges);
-    }
+    const dc=mode===LIFE?0:Number(actor.system?.attributes?.spell?.dc)
+      ||Number(actor.system?.abilities?.wis?.dc)
+      ||8+Number(actor.system?.abilities?.wis?.mod??0)+Number(actor.system?.attributes?.prof??0);
+    completed=await plans.run("campaign.embrace-spend",{amount:charges,healing:mode===LIFE,dc},{
+      "save.roll":async({ability,dc})=>(await rollTargetSavingThrow(target,ability,dc))?.success??null,
+      "hp.apply":({type,amount})=>resolveEmbraceAmount(item,target,amount,{healing:type==="healing"})
+    });
   } finally {
     if (!completed) {
       const restored = await changeGinevraCharges(actor, "refund", {itemUuid: item.uuid, effectId, amount: charges});

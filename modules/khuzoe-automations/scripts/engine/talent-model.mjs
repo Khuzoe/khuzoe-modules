@@ -2,6 +2,7 @@
 import {indexEdition} from "../editions.mjs";
 import {scope,key,itemKey,norm,values,mod} from "./class-model.mjs";
 import {talentData} from "./talent-data.mjs";
+import {plans as sheetPlans,talentProfile} from "../blocks/sheet.mjs";
 const byName=new Map(talentData.map(d=>[key(d.edition,d.id),d]));
 for(const d of talentData)indexEdition("feat",d.id,d.edition);
 const byRule=new Map(talentData.map(d=>[d.n,d]));
@@ -44,7 +45,19 @@ export function ownBonus(e){
 export function talentPlan(item,d,base){
  // Keep the existing ASI and permanent effects. The button manages cast and
  // resource choices without paying for configuration or debiting twice.
- const plan={kind:"sheet",changes:base?.changes??[],select:base?.select??d.select,talent:d};
+ const profile=talentProfile(d.row,base);
+ const plan={kind:"sheet",changes:[],select:d.select,talent:d};
+ if(profile){
+   sheetPlans.runSync(profile,{},{
+     "sheet.bonus":({stat,subject,amount})=>{
+       plan.changes.push(subject==null?[stat,amount]:[stat,subject,amount]);
+     },
+     "sheet.abilityChoice":({from,save,limit})=>{plan.select={from:[...from],save,limit};}
+   });
+ }else{
+   plan.changes=base?.changes??[];
+   plan.select=base?.select??d.select;
+ }
  if(d.stock){
    const [max,recovery]=d.stock.split(".");
    plan.uses=[max==="B"?"@prof":max,[[recovery,"recoverAll",""]],false];
@@ -70,10 +83,6 @@ export function talentAbility(a,item,d){
  const casting=a.system.attributes?.spellcasting;
  return keys.includes(casting)?casting:[...keys].sort((x,y)=>mod(a,y)-mod(a,x))[0];
 }
-export const markSkills=[
- ["inv","ins"],["prc","sur"],["nat","ani"],["med","herb"],["per","brewer","cook"],["arc","artisan"],
- ["ath","acr"],["his","calligrapher"],["ins","prc"],["ste","prf"],["acr","navg"],["inv","thief"]
-];
-export const artisan=new Set("alchemist brewer calligrapher carpenter cartographer cobbler cook glassblower jeweler leatherworker mason painter potter smith tinker weaver woodcarver".split(" "));
+export {markSkills,artisan} from "../blocks/rolls.mjs";
 export const styles={114:"archery",115:"defense",116:"dueling",117:"great",118:"interception",119:"protection",120:"thrown",121:"unarmed",139:"two",148:"blind"};
 export const talentSpellId=t=>norm(t?.system?.identifier||t?.name);

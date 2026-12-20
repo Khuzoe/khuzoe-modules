@@ -1,3 +1,5 @@
+import {plans as events} from "./blocks/spells.mjs";
+import {plans as legacy} from "./blocks/legacy-spells.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {runSyntheticActivityData} from "./activity-compat.mjs";
@@ -48,39 +50,42 @@ export async function applySpellSightRules(workflow) {
   const source = doc(workflow?.token), target = doc(values(workflow?.targets)[0]);
   if (!source || !target) return;
   const tracker = workflow.attackRollModifierTracker;
-  if (outlined(target.actor)) {
-    const removals = ["invisible foe"];
-    if (seesOutline(source, target)) removals.push("Defender not detected");
-    removeRollModifierSources(tracker, "DIS", removals);
-    if (hasSpell(target.actor, ["faerie-fire"]) && seesOutline(source, target)) tracker?.advantage?.add(MODULE, "Faerie Fire");
-  }
-  if (outlined(source.actor)) {
-    const removals = ["Attacker invisible"];
-    if (seesOutline(target, source)) removals.push("Attacker not detected");
-    removeRollModifierSources(tracker, "ADV", removals);
-  }
-  if (hasSpell(source.actor, ["shadow-of-moil"]) && !penetratesMoil(target, source)) tracker?.advantage?.add("khuzoe-moil", "Shadow of Moil");
-  if (hasSpell(target.actor, ["shadow-of-moil"]) && !penetratesMoil(source, target)) tracker?.disadvantage?.add("khuzoe-moil", "Shadow of Moil");
-  if (workflow.item?.system?.identifier === "khuzoe-shadow-blade-weapon") {
-    const dim = await toolkit().utils.dialogUtils.confirm(workflow.item.name,
-      "Il bersaglio si trova in luce fioca o oscurità?", {userId: toolkit().utils.queryUtils.firstOwner(workflow.actor, true)});
-    if (dim) tracker?.advantage?.add("khuzoe-shadow-blade", "Shadow Blade: luce fioca/oscurità");
-  }
+  const ports={
+    "roll.remove":({type,sources})=>removeRollModifierSources(tracker,type,sources),
+    "roll.advantage":({source=MODULE,label})=>{tracker?.advantage?.add(source,label);},
+    "roll.disadvantage":({source,label})=>{tracker?.disadvantage?.add(source,label);},
+    "choice.confirm":({prompt})=>toolkit().utils.dialogUtils.confirm(workflow.item.name,prompt,
+      {userId:toolkit().utils.queryUtils.firstOwner(workflow.actor,true)})
+  };
+  const attacker=outlined(source.actor),defender=outlined(target.actor);
+  if(attacker||defender)events.runSync("spell.proc.faerie-fire",{
+    target:defender,source:attacker,faerie:hasSpell(target.actor,["faerie-fire"]),
+    seesTarget:defender&&seesOutline(source,target),seesSource:attacker&&seesOutline(target,source)
+  },ports);
+  const a=hasSpell(source.actor,["shadow-of-moil"]),b=hasSpell(target.actor,["shadow-of-moil"]);
+  if(a||b)events.runSync("spell.proc.shadow-of-moil.sight",{
+    target:b,source:a,seesSource:a&&penetratesMoil(target,source),seesTarget:b&&penetratesMoil(source,target)
+  },ports);
+  if(workflow.item?.system?.identifier==="khuzoe-shadow-blade-weapon")
+    await events.run("spell.proc.shadow-blade",{},ports);
 }
 
+const bladeState=weapon=>events.runSync("spell.proc.shadow-blade.recall",{
+  equipped:!!weapon.system.equipped,quantity:weapon.system.quantity==null?null:Number(weapon.system.quantity)
+});
 export function checkShadowBladeQuantity(activity) {
-  if (activity?.item?.system?.identifier === "khuzoe-shadow-blade-weapon"
-    && Number(activity.item.system.quantity) === 0) {
+  if(activity?.item?.system?.identifier==="khuzoe-shadow-blade-weapon"&&bladeState(activity.item).unavailable){
     khuzoeLog.warn("Shadow Blade: richiama prima la lama con un’azione bonus.");
     return false;
   }
 }
 
 export async function finishShadowBladeThrow(workflow) {
-  if (workflow?.aborted || workflow?.item?.system?.identifier !== "khuzoe-shadow-blade-weapon") return;
-  const mode = workflow.attackMode ?? workflow.attackRoll?.options?.attackMode ?? "";
-  if (!mode.startsWith("thrown")) return;
-  await updateDocumentSafely(workflow.item, {"system.equipped": false, "system.quantity": 0});
+  if(workflow?.item?.system?.identifier!=="khuzoe-shadow-blade-weapon")return;
+  const mode=workflow.attackMode??workflow.attackRoll?.options?.attackMode??"";
+  await events.run("spell.proc.shadow-blade.throw",{aborted:!!workflow.aborted,thrown:mode.startsWith("thrown")},{
+    "item.update":({equipped,quantity})=>updateDocumentSafely(workflow.item,{"system.equipped":equipped,"system.quantity":quantity})
+  });
 }
 
 export async function breakCharmOnHarm(token, {workflow, damageItem} = {}) {
@@ -91,13 +96,16 @@ export async function breakCharmOnHarm(token, {workflow, damageItem} = {}) {
     const source = await fromUuid(effect.origin);
     const caster = toolkit().utils.actorUtils.getFirstToken(source?.actor);
     const attacker = doc(workflow.token);
-    if (attacker && caster && (attacker.actor?.uuid === source.actor?.uuid || (toolkit().utils.tokenUtils.isAlly?.(doc(caster), attacker) ?? (doc(caster).disposition === attacker.disposition)))) {
-      await toolkit().utils.documentUtils.deleteDocument(effect);
-    }
+    if(!attacker||!caster)continue;
+    await events.run("spell.proc.charm-person",{
+      hp:Number(damageItem?.hpDamage??0),temporary:Number(damageItem?.tempDamage??0),
+      caster:attacker.actor?.uuid===source.actor?.uuid,
+      ally:!!(toolkit().utils.tokenUtils.isAlly?.(doc(caster),attacker)??(doc(caster).disposition===attacker.disposition))
+    },{"effect.remove":()=>toolkit().utils.documentUtils.deleteDocument(effect)});
   }
 }
 
-const RELEASES = {"tashas-caustic-brew": "Rimuovi l’acido", "rimes-binding-ice": "Rompi il ghiaccio", "hypnotic-pattern": "Scuoti la creatura"};
+const releases = new Map(legacy.forEvent("effect.options").map(id => [id.split(".")[1],id]));
 
 export function enhanceSpellActions(app, section) {
   const actor = app?.document ?? app?.actor ?? app?.object;
@@ -115,16 +123,18 @@ export function enhanceSpellActions(app, section) {
       for (const effect of values(target.actor.effects)) {
         if (!active(effect)) continue;
         const identifier = state(effect).identifier;
-        if (RELEASES[identifier]) choices.push({target, effect, label: `${target.name}: ${RELEASES[identifier]}`, action: true});
+        const release = releases.get(identifier);
+        if (release) {
+          const option = legacy.runSync(release,{active:true,self:target.actor.uuid === actor.uuid});
+          if (option) choices.push({target, effect, identifier, action:option.action,
+            label:option.action ? `${target.name}: ${option.label}` : option.label});
+        }
         if (target.actor.uuid === actor.uuid && identifier === "shadow-blade" && state(effect).itemUuid) {
           const weapon = await fromUuid(state(effect).itemUuid);
           if (weapon) {
-            const recall = !weapon.system.equipped || Number(weapon.system.quantity) === 0;
+            const {recall}=bladeState(weapon);
             choices.push({target, effect, weapon, recall, label: recall ? "Shadow Blade: richiama la lama (azione bonus)" : "Shadow Blade: lascia cadere la lama", action: recall ? "bonus" : false});
           }
-        }
-        if (target.actor.uuid === actor.uuid && ["gaseous-form", "death-ward"].includes(identifier)) {
-          choices.push({target, effect, label: identifier === "death-ward" ? "Death Ward: annulla morte istantanea senza danno" : "Termina Gaseous Form", action: false});
         }
       }
     }
@@ -133,18 +143,27 @@ export function enhanceSpellActions(app, section) {
       choices.map(choice => [choice.label, choice.effect.uuid]), {displayAsRows: true});
     const choice = choices.find(entry => entry.effect.uuid === selected);
     if (!choice) return;
-    if (choice.action) {
+    const useAction = async ({type,cost}) => {
       const activity = {_id: "KhzReleaseAct001", name: choice.label, type: "utility",
-        activation: {type: choice.action === "bonus" ? "bonus" : "action", value: 1, override: true}, consumption: {targets: [], spellSlot: false},
+        activation: {type,value:cost,override:true}, consumption: {targets: [], spellSlot: false},
         duration: {units: "inst", override: true}, range: {units: "any", override: true},
         target: {override: true, prompt: false, affects: {type: "creature", count: "1"}, template: {}}, effects: []};
       const item = toolkit().utils.itemUtils.syntheticItem({name: choice.label, type: "feat",
         system: {identifier: "khuzoe-release-effect", activities: {[activity._id]: activity}}}, actor);
       const result = await runSyntheticActivityData(activity, item, [choice.target], {config: {consume: {action: true}}, options: {workflowOptions: {khuzoeManualTarget: true}}});
-      if (!result || result.aborted) return;
+      return Boolean(result && !result.aborted);
+    };
+    if (choice.weapon) {
+      if (choice.action && !await useAction({type:"bonus",cost:1})) return;
+      await updateDocumentSafely(choice.weapon, {"system.equipped":choice.recall,"system.quantity":choice.recall ? 1 : 0});
+      return;
     }
-    if (choice.weapon) await updateDocumentSafely(choice.weapon, {"system.equipped": choice.recall, "system.quantity": choice.recall ? 1 : 0});
-    else await toolkit().utils.documentUtils.deleteDocument(choice.effect);
+    await legacy.run("legacy."+choice.identifier+".end", {
+      active:Boolean(active(choice.effect)), self:choice.target.actor.uuid === actor.uuid
+    }, {
+      "action.use":useAction,
+      "effect.remove":() => toolkit().utils.documentUtils.deleteDocument(choice.effect)
+    });
   });
   section.append(button);
 }

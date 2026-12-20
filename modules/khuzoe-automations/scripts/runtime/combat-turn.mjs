@@ -53,7 +53,7 @@ function missileShield({activity}){
  return activity.item?.type==="spell"&&activity.item.system.identifier==="shield"&&
    values(activity.applicableEffects).some(shieldMarker);
 }
-export async function react(a,{total,tokenId,trigger}){
+export async function react(a,{total,tokenId,trigger,signal,claim}){
  const missile=trigger==="magic-missile";
  if(missile&&protectedFromMissiles(a))return true;
  const options=missile?candidates(a).filter(missileShield):candidates(a);
@@ -62,13 +62,14 @@ export async function react(a,{total,tokenId,trigger}){
    const request={actor:a,total,trigger,options:[...options],selected:null};
    Hooks.callAll(scope+".reactionOptions",request);
    const heading=a.name+(missile?" · Bersaglio di Magic Missile":" · Colpito con "+total);
-   const choice=options.includes(request.selected)?request.selected:await decide({heading,entries:options});
+   const choice=options.includes(request.selected)?request.selected:await decide({heading,entries:options,signal});
    if(missile&&protectedFromMissiles(a))return true;
    if(!choice||!a.isOwner||!reactionReady(a)||used(a,"reaction"))return false;
    const {activity,slot}=choice,token=canvas.tokens.get(tokenId);
    const item=a.items.get(activity.item?.id);
    if(!token||token.actor?.uuid!==a.uuid||!item||activity.canUse===false||!values(item.system?.activities).includes(activity)||
       item.flags?.[scope]?.manualOnly||reactionKind(item,activity)!=="hit"||slot&&!(a.system.spells[slot]?.value>0))return false;
+   if(signal?.aborted||claim&&!await claim())return false;
    const result=await activity.use({...(slot?{spell:{slot}}:{}),midiOptions:{targetsToUse:new Set([token]),
       workflowOptions:{isReaction:true,autoRollDamage:"always",autoRollAttack:true}}},{configure:false},{});
    return !!result&&!result.khuzoeFlow?.aborted&&(!missile||protectedFromMissiles(a));
@@ -95,14 +96,14 @@ export async function missileResponse(token){
 }
 export async function hitResponses(w){
  if(w.workflowOptions.isReaction||w.isFumble)return;
- if(w.workflowOptions.khuzoeInternalActivity&&!w.workflowOptions.khuzoeProjectile)return;
+ if(w.workflowOptions.khuzoeInternalActivity&&!w.workflowOptions.khuzoeProjectile&&!w.workflowOptions.mfNpcBlow)return;
  const seen=new Set();
  for(const t of [...w.hitTargets]){
    const key=t.actor?.uuid??t.actor;
    if(w.aborted||!t.actor||seen.has(key)||used(t.actor,"reaction"))continue;
    seen.add(key);
    try{
-     const response=await askReaction(t.actor,{total:w.attackTotal,tokenId:t.id},react);
+     const response=await askReaction(t.actor,{total:w.attackTotal,tokenId:t.id},react,w);
      if(typeof response!=="boolean")throw Error("Risposta alla reazione assente");
      if(response){
        if(!t.actor.isOwner)await new Promise(r=>setTimeout(r,80));

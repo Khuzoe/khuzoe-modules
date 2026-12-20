@@ -1,6 +1,7 @@
 import {khuzoeLog} from "../diagnostics.mjs";
+import {plans} from "../blocks/classes.mjs";
 import {withDocumentLock} from "../operation-locks.mjs";
-import {poolCandidates,completeCost,scope,prof,ownerClass,sorceryCost,values,turnKey} from "./class-model.mjs";
+import {poolCandidates,completeCost,scope,prof,ownerClass,values,turnKey} from "./class-model.mjs";
 import {choose,tell} from "./spell-tools.mjs";
 
 const isLive=(a,f)=>!!f&&a.items?.get?.(f.id)===f&&f.actor===a;
@@ -20,7 +21,7 @@ export async function pool(i,kind){
 // Called after the optional choice. Honor the cost of the original activity,
 // even when Foundry was explicitly told to skip consumption for this use.
 export async function pay(i,kind=i.spec.spend,amount=i.spec.amount??1){
- if(!kind||completeCost(i.instance.activity)||paid.has(i.instance)||i.free)return true;
+ if(plans.runSync("class.use.guard",{pool:!!kind,native:completeCost(i.instance.activity),paid:paid.has(i.instance),free:!!i.free}))return true;
  const f=await pool(i,kind);
  if(f===undefined)return false;
  if(!f||!capacity(f)){
@@ -47,7 +48,8 @@ export async function recover(actor,f,amount=Infinity,floor){
  if(!isLive(actor,f))return;
  return withDocumentLock(actor,"resources",async()=>{
    if(!isLive(actor,f)||!spent(f))return;
-   const n=Math.min(spent(f),amount,floor==null?Infinity:floor-left(f));
+   const n=plans.runSync("class.recovery",{spent:spent(f),amount:Number.isFinite(amount)?amount:null,
+     floor:floor??null,available:left(f)});
    if(Number.isSafeInteger(n)&&n>0)await f.update({"system.uses.spent":spent(f)-n});
  });
 }
@@ -84,39 +86,38 @@ export async function exchange(i,f,slot,delta,cost,extra={}){
 }
 export async function convert(i){
  const a=i.owner,op=i.spec.op;
- if(completeCost(i.instance.activity)&&!["harness","pact"].includes(op)){
+ const source=plans.runSync("class.slot.source",{kind:op,native:completeCost(i.instance.activity),capacity:capacity(asItem(i))});
+ if(!source.allow){
    await tell(i,"Costo nativo già impostato. Verifica la conversione sulla scheda.",true);return;
  }
  if(op==="pact"){
    const slot=rows(a).find(x=>x.key==="pact"&&x.value<x.max);
    if(!slot)return tell(i,"Non ci sono slot del patto da recuperare.",true);
-   const n=Math.min(slot.max-slot.value,i.spec.id==="magical-cunning"?Math.ceil(slot.max/2):slot.max);
+   const n=plans.runSync("class.pact",{max:slot.max,value:slot.value,feature:i.spec.id});
    const f=asItem(i);
-   const cost=!completeCost(i.instance.activity)&&capacity(f)?1:0;
+   const cost=source.cost;
    if(!await exchange(i,f,slot,n,cost))await tell(i,"Recupero non applicato. Verifica riserva e slot.",true);
    return;
  }
- const kind=op==="resurgence"?"shape":op==="harness"?"channel":"sorcery";
+ const kind=source.pool;
  const f=await pool(i,kind),options=[];
  if(!f)return tell(i,"Aggiungi o scegli la riserva corrispondente. Nessuno slot modificato.",true);
  for(const slot of rows(a)){
     const {rank,value,max,key}=slot;
-    if(op==="harness"){
-      const cost=completeCost(i.instance.activity)?0:1;
-      if(key!=="pact"&&value<max&&rank<=Math.ceil(prof(a)/2)&&left(f)>=cost)
-        options.push({slot,cost,delta:1,label:slot.label+" · recupera"});
-    }else if(op==="resurgence"){
-      if(!left(f)&&value>0)options.push({slot,cost:-1,delta:-1,label:slot.label+" → Forma selvatica"});
-      if(key==="spell1"&&value<max&&left(f)>0&&!asItem(i).flags?.[scope]?.exchangeUsed)
-        options.push({slot,cost:1,delta:1,label:"Forma selvatica → slot di 1°",limited:true});
-    }else{
-      if(value>0&&spent(f)>=rank)options.push({slot,cost:-rank,delta:-1,label:slot.label+" → "+rank+" punti"});
-      if(key!=="pact"&&rank<=5&&left(f)>=sorceryCost[rank])
-        options.push({slot,cost:sorceryCost[rank],delta:1,temporary:true,label:sorceryCost[rank]+" punti → "+slot.label});
-    }
+    const points=left(f),paid=spent(f);
+    if(![rank,value,max,points,paid].every(Number.isFinite))continue;
+    plans.runSync("class.exchange",{kind:op,key,rank,value,max,points,spent:paid,pact:key==="pact",
+      nativeCost:completeCost(i.instance.activity),proficiency:prof(a),used:!!asItem(i).flags?.[scope]?.exchangeUsed},{
+      "choice.add":({label,...entry})=>{
+        const labels={restore:slot.label+" · recupera",toShape:slot.label+" → Forma selvatica",
+          fromShape:"Forma selvatica → slot di 1°",toPoints:slot.label+" → "+rank+" punti",
+          fromPoints:entry.cost+" punti → "+slot.label};
+        options.push({slot,...entry,label:labels[label]});
+      }
+    });
  }
  if(!options.length)return tell(i,"Nessuno scambio disponibile con le riserve attuali.",true);
- const v=options.length===1&&op==="harness"?options[0]:await choose(i,"Conversione",options);
+ const v=options.length===1&&source.automatic?options[0]:await choose(i,"Conversione",options);
  if(!v)return;
  if(await exchange(i,f,v.slot,v.delta,v.cost,v))await tell(i,v.label);
  else await tell(i,"Risorse cambiate. Nessuna seconda spesa.",true);
@@ -129,18 +130,22 @@ export async function rechargeAtRest(actor,result,flags){
    const f=item.flags?.[scope];
    if(!f)continue;
    const entry={_id:item.id};
-   if(long&&f.exchangeUsed)entry["flags."+scope+".exchangeUsed"]=false;
-   if(long&&f.intervention>0)entry["flags."+scope+".intervention"]=Math.max(0,f.intervention-1);
-   if(f.relentlessDC)entry["flags."+scope+".relentlessDC"]=10;
-   if(f.classSpent&&(long||f.classSpent.recovery==="sr"))entry["flags."+scope+".-=classSpent"]=null;
+   const resets=plans.runSync("class.rest",{long,exchangeUsed:!!f.exchangeUsed,intervention:Number(f.intervention)||0,
+     relentless:!!f.relentlessDC,spent:!!f.classSpent,recovery:f.classSpent?.recovery??null});
+   if(resets.clearExchange)entry["flags."+scope+".exchangeUsed"]=false;
+   if(resets.rests!==null)entry["flags."+scope+".intervention"]=resets.rests;
+   if(resets.resetDC)entry["flags."+scope+".relentlessDC"]=10;
+   if(resets.clearCast)entry["flags."+scope+".-=classSpent"]=null;
    if(Object.keys(entry).length>1)update.push(entry);
  }
  if(update.length)await actor.updateEmbeddedDocuments("Item",update);
  if(!long){
-   if(flags.has("sorcerous-restoration"))await recover(actor,single(actor,"sorcery"),4);
-   if(flags.has("font-of-inspiration"))await recover(actor,single(actor,"bardic"));
-   if(flags.has("advanced-artifice"))await recover(actor,single(actor,"flash"),1);
-   const n=Number(actor.system.attributes?.exhaustion);
-   if(flags.has("tireless")&&n>0)await actor.update({"system.attributes.exhaustion":n-1});
+   await plans.run("class.shortRest",{long,features:[...flags.keys()],exhaustion:Number(actor.system.attributes?.exhaustion)||0},{
+     "resource.recover":({pool,count})=>recover(actor,single(actor,pool),count??Infinity),
+     "exhaustion.add":async({levels})=>{
+       const n=Number(actor.system.attributes?.exhaustion);
+       if(n>0)await actor.update({"system.attributes.exhaustion":Math.max(0,n+levels)});
+     }
+   });
  }
 }

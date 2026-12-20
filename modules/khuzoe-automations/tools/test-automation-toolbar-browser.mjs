@@ -147,7 +147,7 @@ try {
   assert.equal(await page.locator("main input:checked").count(), 15);
   await page.locator('input[name="fly"]').uncheck();
   await page.getByText("Salva scelte", {exact: true}).click();
-  assert.deepEqual(await page.evaluate(() => window.savedRules), [{identifier: "fly", rules: "2014", enabled: false}]);
+  assert.deepEqual(await page.evaluate(() => window.savedRules), [{identifier: "fly", rules: "2014", type: "spell", enabled: false}]);
   console.log("Browser toolbar: native Foundry/D&D5e styles, visible header placement, colors, rerenders, live refresh, permissions and duplicate clicks OK");
   console.log(fileURLToPath(new URL("actor-headers.png", output)));
 } finally {

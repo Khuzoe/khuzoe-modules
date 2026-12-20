@@ -1,3 +1,4 @@
+import {legacy} from "./blocks/legacy-classes.mjs";
 import {retainEmbrace,connectEmbrace,snapshotForm,restoreForm} from "./wild-memory.mjs";
 import {mergeGear} from "./runtime/variants.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
@@ -87,20 +88,9 @@ export function getWildShapeLimits(actor) {
   const combatWildShape = actorHasFeature(actor, "combatWildShape");
   const elementalWildShape = actorHasFeature(actor, "elementalWildShape");
   const moon = actorHasFeature(actor, "circleForms") || combatWildShape || elementalWildShape;
-  let maxCr = level >= 8 ? 1 : level >= 4 ? 0.5 : 0.25;
-  if (moon) maxCr = Math.max(1, Math.floor(level / 3));
-  return {
-    level,
-    maxCr,
-    forbidSwim: level < 4,
-    forbidFly: level < 8,
-    moon,
-    combatWildShape,
-    primalStrike: level >= 6 && actorHasFeature(actor, "primalStrike"),
-    elementalWildShape: level >= 10 && elementalWildShape,
-    beastSpells: level >= 18 && actorHasFeature(actor, "beastSpells"),
-    archdruid: level >= 20 && actorHasFeature(actor, "archdruid")
-  };
+  return legacy("form.limits",{level,moon:!!moon,combat:!!combatWildShape,elemental:!!elementalWildShape,
+    primal:!!actorHasFeature(actor,"primalStrike"),spells:!!actorHasFeature(actor,"beastSpells"),
+    archdruid:!!actorHasFeature(actor,"archdruid")});
 }
 
 function normalizeSources(raw, fallback = DEFAULT_WORLD_SOURCES) {
@@ -235,8 +225,7 @@ async function collectSourceForms(actor, sources = itemSourceConfig(null, actor)
 }
 
 function wildShapeCost(form, limits) {
-  if (limits.archdruid) return 0;
-  return form.elemental ? 2 : 1;
+  return legacy("form.cost",{free:!!limits.archdruid,elemental:!!form.elemental});
 }
 
 export function isEligibleWildShapeForm(form, limits, {remainingUses = Infinity, knownOnly = false, knownForms = []} = {}) {
@@ -629,12 +618,8 @@ export function wildShapeOverflowUpdate(actor, overflow) {
   const hp = actor?.system?.attributes?.hp ?? {};
   const amount = Math.max(0, Math.floor(Number(overflow) || 0));
   const currentTemp = Math.max(0, Number(hp.temp ?? 0));
-  const absorbedByTemp = Math.min(currentTemp, amount);
-  const hpDamage = amount - absorbedByTemp;
-  return {
-    "system.attributes.hp.temp": currentTemp - absorbedByTemp,
-    "system.attributes.hp.value": Math.max(0, Number(hp.value ?? 0) - hpDamage)
-  };
+  const restored=legacy("form.overflow",{damage:amount,temp:currentTemp,hp:Number(hp.value??0)});
+  return {"system.attributes.hp.temp":restored.temp,"system.attributes.hp.value":restored.hp};
 }
 
 async function requestAsGm(handler, payload) {
@@ -904,7 +889,7 @@ export function calculateWildShapeOverflow(actor, damageItem) {
   }, 0);
   const fallback = Number(damageItem?.totalDamage ?? damageItem?.rawTotalDamage ?? 0);
   const effective = Math.max(0, Math.floor(Array.isArray(damageItem?.damageDetail) ? amount : fallback));
-  return Math.max(0, effective - Math.max(0, hp) - Math.max(0, temp));
+  return legacy("form.overflow",{hp,temp,damage:effective}).overflow;
 }
 
 async function rememberPendingOverflow(token, data) {

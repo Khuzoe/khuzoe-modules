@@ -1,3 +1,5 @@
+import {plans as policies,start} from "../blocks/activation.mjs";
+import {standardPlan,standardId} from "../blocks/standard.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
 import {combat as combatService} from "../runtime/combat-provider.mjs";
 import {toolkit} from "../runtime/provider.mjs";
@@ -39,11 +41,12 @@ export async function cleanse(input,token,allowed,all=false) {
      const cleared=s=>all?allowedIds.has(s):s===choice;
      if(!statuses(e).some(cleared))continue;
      const rest=statuses(e).filter(s=>!cleared(s));
-     if(rest.length){
+     const mode=start("condition",{remaining:rest.length,hasChanges:!!e.system?.changes?.length,managed:!!e.flags?.[dataKey]?.expandedSpell?.engine32});
+     if(mode==="update"){
        // A combined effect can also carry a permanent modifier. Preserve
        // the other statuses and their duration instead of deleting it.
        await updateDocumentSafely(e,{statuses:rest});
-     }else if(!e.system?.changes?.length||e.flags?.[dataKey]?.expandedSpell?.engine32){
+     }else if(mode==="delete"){
        await remove(e);
      }else{
        khuzoeLog.info("Khuzoe · Verifica l’effetto composto "+label(e.name)+".");
@@ -51,7 +54,7 @@ export async function cleanse(input,token,allowed,all=false) {
    }
  });
 }
-async function dispel(input,token) {
+async function dispel(input,token,options) {
  const actor=token.actor,groups=new Map();
  for(const effect of list(actor.effects)){
    if(!current(actor,effect)||!effect.origin||effect.origin===input.item.uuid||effect.flags?.cat?.auraEffect)continue;
@@ -67,14 +70,18 @@ async function dispel(input,token) {
  }
  for(const {level,effects} of groups.values()){
    if(input.cancelled())return;
-   if(level>input.level){
-     const ability=input.item.actor.system?.attributes?.spellcasting;
-     if(!ability)throw Error("Caratteristica magica assente");
-     const rolls=await input.item.actor.rollAbilityCheck(abjurationCheck(input.item.actor,ability,10+level),{},{create:true});
-     const roll=Array.isArray(rolls)?rolls[0]:rolls;
-     if(!(roll?.total>=10+level))continue;
-   }
-   for(const e of effects)if(!input.cancelled()&&current(actor,e))await remove(e);
+   await policies.run("policy.dispel",{level:options.level,targetLevel:level,baseDC:options.baseDC},{
+     "check.roll":async({dc})=>{
+       const ability=input.item.actor.system?.attributes?.spellcasting;
+       if(!ability)throw Error("Caratteristica magica assente");
+       const rolls=await input.item.actor.rollAbilityCheck(abjurationCheck(input.item.actor,ability,dc),{},{create:true});
+       const value=(Array.isArray(rolls)?rolls[0]:rolls)?.total;
+       return Number.isFinite(value)?value:null;
+     },
+     "effect.removeGroup":async()=>{
+       for(const effect of effects)if(!input.cancelled()&&current(actor,effect))await remove(effect);
+     }
+   });
  }
 }
 function classLevel(item,identifier) {
@@ -85,64 +92,62 @@ function classLevel(item,identifier) {
  if(!(Number.isInteger(n)&&n>=1))throw Error("Livello di classe assente");
  return n;
 }
-export async function runOperation(input,create) {
- const {item,rule,instance}=input;
- const perform=(task,queue=independent)=>perRecipient(input,task,queue);
- const heal=(formula,temp=false)=>restoreGroup(input,formula,temp?"temphp":"healing");
- const effect=(token,options)=>attachedEffect(token,input,{...rule,...options},null,create);
- switch(rule.operation){
-  case "lesser":return perform(t=>cleanse(input,t,["blinded","deafened","paralyzed","poisoned"]),serial);
-  case "poison":return perform(async t=>{
-   await cleanse(input,t,["poisoned"],true);
-   await effect(t,{seconds:3600,changes:[["trait","dr","poison"]]});
-  });
-  case "powerHeal":return perform(async t=>{
-   const hp=t.actor.system?.attributes?.hp;
-   if(!hp||instance.damageRolls?.length)return;
-   await restoreGroup({...input,targets:[t]},String(hp.effectiveMax??hp.max),"healing");
-   await cleanse(input,t,["charmed","frightened","paralyzed","stunned"],true);
-  },serial);
-  case "dispel":return perform(t=>dispel(input,t),serial);
-  case "secondWind":return heal("1d10+"+classLevel(item,"fighter"));
-  case "wholeness":return heal(String(3*classLevel(item,"monk")));
-  case "samurai":{
-    const n=classLevel(item,"fighter");
-    const result=await heal(String(n>=15?15:n>=10?10:5),true);
-    const added=await perform(t=>effect(t,{seconds:6,changes:[["weaponAdvantage"]],expiry:["turnEnd"]}));
-    return {...added,errors:[...(result?.errors??[]),...added.errors]};
-  }
-  case "mantle":{
-    const n=classLevel(item,"bard");
-    return heal(String(n>=14?14:n>=10?11:n>=5?8:5),true);
-  }
-  case "surge":return perform(async t=>{
-    if(combatService()?.hasUsedAction?.(t.actor))await combatService().removeActionUsed(t.actor);
-    await effect(t,{seconds:6,expiry:["turnEnd"],changes:[]});
-  });
-  case "element":{
-   const types=["acid","cold","fire","lightning","thunder"];
-   const picked=types.includes(input.element)?input.element:await choose(item,"Tipo di energia da assorbire",types.map(t=>[t,t]));
-   if(!picked||input.cancelled())return;
-   return perform(async t=>{
-     await effect(t,{id:"absorb-elements-hit",seconds:12,changes:[],elementHit:picked,expiry:["turnEnd"]});
-     await effect(t,{seconds:6,changes:[["trait","dr",picked]],expiry:["turnStartSource"]});
-   });
-  }
-  case "focus":{
-   const choices=["str","dex","con","int","wis","cha"];
-   const attr=await choose(item,"Caratteristica da potenziare",choices.map(v=>[v,v.toUpperCase()]));
-   if(!attr||input.cancelled())return;
-   const result=await perform(t=>effect(t,{seconds:3600,changes:[["checkAdvantage",attr]],concentration:true}));
-   if(attr==="con"&&rule.edition===2014){
-    const applied=await heal("2d6",true);
-    result.errors.push(...(applied?.errors??[]));
-   }
-   return result;
-  }
-  case "burst":{
-    const die=classLevel(item,"monk")>=17?10:classLevel(item,"monk")>=11?8:classLevel(item,"monk")>=5?6:4;
-    return heal("1d"+die+"+"+Number(item.actor.system.attributes.prof));
-  }
-  default:throw Error("Operazione non riconosciuta");
- }
+const labels={str:"Forza",dex:"Destrezza",con:"Costituzione",int:"Intelligenza",wis:"Saggezza",cha:"Carisma",blinded:"Accecato",deafened:"Assordato",acid:"Acido",cold:"Freddo",lightning:"Fulmine",thunder:"Tuono",fire:"Fuoco"};
+export function diceExpression({number,faces,bonus,minimum}){
+  if(!Number.isSafeInteger(number)||number<0||!Number.isSafeInteger(bonus))throw Error("Livello o modificatore non disponibile");
+  if(!number)return String(bonus);
+  if(!Number.isSafeInteger(faces)||faces<1)throw Error("Dado non valido");
+  return number+"d"+faces+(minimum?"min"+minimum:"")+(bonus===0?"":(bonus>0?"+":"")+bonus);
 }
+
+// Foundry owns permission checks, writes, dialogs and scheduling. Each invocation
+// has private ports so overlapping casts cannot exchange a target or a result.
+export async function runOperation(input,create,rollDirect,values={}){
+ const {item,rule}=input, plan=standardPlan(rule), id=standardId(rule);
+ const perTarget=plan.describe(id).on==="target.finish";
+ const prepared={level:input.level??0,element:input.element??null,proficiency:item.actor?.system?.attributes?.prof??null,...values};
+ let outcome;
+ function merge(result){
+   if(!result)return;
+   outcome={...result,errors:[...(outcome?.errors??[]),...(result.errors??[])]};
+ }
+ async function run(token){
+   const hp=token?.actor.system?.attributes?.hp;
+   const facts={...prepared,maximum:input.instance?.damageRolls?.length?null:hp?.effectiveMax??hp?.max??null};
+   const roll=async args=>{
+     if(input.cancelled())return;
+     if(rollDirect){merge(await rollDirect(input,args));return;}
+     const res=await restoreGroup(token?{...input,targets:[token]}:input,diceExpression(args),args.type);
+     if(!token)merge(res);
+   };
+   await plan.run(id,facts,{
+     "class.level":({key})=>classLevel(item,key),
+     "choice.pick":async({options,prompt,preferred})=>{
+       if(options.includes(preferred))return preferred;
+       const picked=await choose(item,prompt,options.map(k=>[k,labels[k]??k]));
+       return input.cancelled()?null:picked;
+     },
+     "condition.clear":({statuses,all})=>cleanse(input,token,statuses,all),
+     "effect.apply":async({recipients:_,...spec})=>{
+       if(input.cancelled())return;
+       const applied=t=>attachedEffect(t,input,{id:rule.id,edition:rule.edition,...spec},null,create);
+       if(token)await applied(token);
+       else merge(await perRecipient(input,applied,independent));
+     },
+     "effect.dispel":args=>dispel(input,token,args),
+     "turn.restore":async({resource})=>{
+       if(resource!=="action")throw Error("Risorsa non prevista");
+       const service=combatService();
+       if(service?.hasUsedAction?.(token.actor))await service.removeActionUsed(token.actor);
+     },
+     "roll.health":roll,"roll.saveDamage":roll
+   });
+ }
+ if(perTarget){
+   const interactive=plan.describe(id).ports.some(key=>["condition.clear","effect.dispel"].includes(key));
+   return perRecipient(input,run,interactive?serial:independent);
+ }
+ await run();
+ return outcome;
+}
+

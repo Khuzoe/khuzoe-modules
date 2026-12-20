@@ -1,3 +1,4 @@
+import {plans} from "./blocks/combat.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -115,11 +116,10 @@ async function refundReservation(reservation) {
   return refundResources(reservation);
 }
 
-async function rollEndurance(actor) {
+async function rollEndurance(actor,{count,sides,bonus:modifier}) {
   const RollClass = globalThis.foundry?.dice?.Roll ?? globalThis.Roll;
   if (typeof RollClass !== "function") throw new Error("Classe Roll di Foundry non disponibile.");
-  const modifier = Number(actor?.system?.abilities?.con?.mod ?? 0);
-  const formula = modifier >= 0 ? `1d12 + ${modifier}` : `1d12 - ${Math.abs(modifier)}`;
+  const formula = count+"d"+sides+(modifier>=0?" + ":" - ")+Math.abs(modifier);
   const roll = await new RollClass(formula, actor?.getRollData?.() ?? actor?.system ?? {}).evaluate();
   return roll;
 }
@@ -140,29 +140,22 @@ export async function useStonesEndurance({workflow, targetToken, ditem, document
   if (!actorCanReact(actor) || !document || damage <= 0 || usesRemaining(document) <= 0) return false;
   if (damageItemWasHandled(ditem, document)) return false;
 
-  const confirmed = await toolkit().utils.dialogUtils.confirm(
-    document.name ?? "Stone's Endurance",
-    `<p>Hai subito <strong>${damage}</strong> danni. Usare la reazione per ridurli di <strong>1d12 + Costituzione</strong>?</p>`,
-    {userId: ownerUserId(actor)}
-  );
-  if (!confirmed) return false;
-
-  let reservation;
+  let reservation,roll;
   try {
-    reservation = await reserveUseAndReaction(document, actor);
-    if (!reservation) return false;
-
-    const roll = await rollEndurance(actor);
-    const reduction = stonesEnduranceReduction(roll.total, damage);
-    if (reduction > 0) {
-      adjustAppliedDamage(ditem, -reduction);
-    }
-    try {
-      await postReductionRoll(roll, actor, targetToken, damage, reduction);
-    } catch (error) {
-      console.warn("Khuzoe Automations | Impossibile pubblicare il tiro di Stone's Endurance.", error);
-    }
-    return true;
+    return await plans.run("combat.stones-endurance",{amount:damage,remaining:usesRemaining(document),
+      modifier:Number(actor?.system?.abilities?.con?.mod??0)},{
+      "reaction.offer":()=>toolkit().utils.dialogUtils.confirm(document.name??"Stone's Endurance",
+        "<p>Hai subito <strong>"+damage+"</strong> danni. Usare la reazione per ridurli di <strong>1d12 + Costituzione</strong>?</p>",
+        {userId:ownerUserId(actor)}),
+      "reaction.ready":()=>!workflow?.aborted&&actorCanReact(actor),
+      "reaction.reserve":async()=>!!(reservation=await reserveUseAndReaction(document,actor)),
+      "dice.roll":async args=>{roll=await rollEndurance(actor,args);return Number(roll.total);},
+      "damage.prevent":({amount})=>{adjustAppliedDamage(ditem,-amount);},
+      "dice.publish":async({reduction})=>{
+        try {await postReductionRoll(roll,actor,targetToken,damage,reduction);}
+        catch(error){console.warn("Khuzoe Automations | Impossibile pubblicare il tiro di Stone's Endurance.",error);}
+      }
+    });
   } catch (error) {
     if (reservation) await refundReservation(reservation, actor);
     console.error("Khuzoe Automations | Stone's Endurance non riuscita; uso e reazione sono stati ripristinati.", error);

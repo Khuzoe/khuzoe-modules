@@ -1,10 +1,15 @@
 import {toolkit} from "./runtime/provider.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 
-const SPELLS = new Set([
-  "hold-person", "synaptic-static", "melfs-acid-arrow", "vitriolic-sphere",
-  "tashas-caustic-brew", "blinding-smite", "wrathful-smite"
-]);
+import {plans,overtime} from "./blocks/ongoing.mjs";
+const SPELLS = new Map(overtime.map(({id})=>[id.slice("overtime.".length),id]));
+function overtimePlan(identifier,{saveDC,castLevel}){
+  const level=Number(castLevel);
+  return plans.runSync(SPELLS.get(identifier),{
+    dc:Number.isFinite(saveDC)?saveDC:null,
+    level:Number.isFinite(level)?level:0
+  });
+}
 
 function values(collection) {
   if (!collection) return [];
@@ -15,22 +20,20 @@ function values(collection) {
 // resulting value, including an already unresolved zero, with the caster's DC.
 export function spellOvertimeChanges(changes, identifier, {saveDC, castLevel} = {}) {
   if (!SPELLS.has(identifier)) return changes;
+  return applyChanges(changes,overtimePlan(identifier,{saveDC,castLevel}));
+}
+function applyChanges(changes,plan) {
   return changes.map(change => {
     if (!String(change.key).startsWith("flags.midi-qol.OverTime")) return change;
     const fields = new Map(String(change.value).split(",").filter(part => part.includes("=")).map(part => {
       const index = part.indexOf("=");
       return [part.slice(0, index).trim(), part.slice(index + 1).trim()];
     }));
-    if (fields.has("saveDC") && Number.isFinite(saveDC)) fields.set("saveDC", String(saveDC));
-    if (identifier === "melfs-acid-arrow") {
-      fields.set("damageRoll", `${Math.max(2, Number(castLevel) || 2)}d4`);
-      // Let Midi remove the effect after resolving this single damage event,
-      // avoiding a competing source-turn expiry before the target takes damage.
-      fields.set("removeCondition", "true");
-    }
-    if (identifier === "tashas-caustic-brew") fields.set("damageRoll", `${2 * Math.max(1, Number(castLevel) || 1)}d4`);
-    fields.set("allowIncapacitated", identifier === "wrathful-smite" ? "false" : "true");
-    fields.set("saveMagic", "true");
+    if (fields.has("saveDC") && plan.dc!=null) fields.set("saveDC",String(plan.dc));
+    if (plan.number!=null) fields.set("damageRoll",plan.number+"d"+plan.faces);
+    if (plan.once) fields.set("removeCondition","true");
+    fields.set("allowIncapacitated",String(plan.allowIncapacitated));
+    fields.set("saveMagic",String(plan.magic));
     return {...change, value: [...fields].map(([key, value]) => `${key}=${value}`).join(",")};
   });
 }
@@ -44,16 +47,18 @@ export async function normalizeSpellOvertime(workflow, item = workflow?.item, op
     ?? item.actor?.system?.attributes?.spell?.dc;
   const state = {saveDC: dc == null ? undefined : Number(dc),
     castLevel: options.castLevel ?? workflow.castData?.castLevel ?? item.system?.level};
+  const plan=overtimePlan(identifier,state);
   const actors = new Set(values(workflow.targets).map(target => target.actor ?? target.document?.actor).filter(Boolean));
   for (const actor of actors) {
     for (const effect of values(actor.effects)) {
       if (effect.origin !== item.uuid && !String(effect.origin ?? "").startsWith(`${item.uuid}.Activity.`)) continue;
       const current = values(effect.system?.changes);
       if (!current.some(change => String(change.key).startsWith("flags.midi-qol.OverTime"))) continue;
-      const next = spellOvertimeChanges(current, identifier, state);
+      const next = applyChanges(current,plan);
       const update = {};
       if (JSON.stringify(current) !== JSON.stringify(next)) update["system.changes"] = next;
-      if (identifier === "melfs-acid-arrow") {
+      // Let the host remove a single pulse only after its damage resolves.
+      if (plan.once) {
         if (effect.flags?.dae?.specialDuration?.length) update["flags.dae.specialDuration"] = [];
         if (effect.duration?.expiry !== "turnStart") update["duration.expiry"] = "turnStart";
       }

@@ -1,4 +1,5 @@
 import {khuzoeLog} from "./diagnostics.mjs";
+import {plans,formId} from "./blocks/scenes.mjs";
 import {engineEdition} from "./editions.mjs";
 import {listen as onCombat} from "./runtime/combat-provider.mjs";
 import {toolkit,cancelChoice} from "./runtime/provider.mjs";
@@ -145,17 +146,27 @@ const formSpells=new Set(["polymorph","truepolymorph","animalshapes","masspolymo
 const normal=s=>String(s??"").toLowerCase().replace(/[^a-z0-9]/g,"");
 export async function resolveForms(input,choose){
   const w=input.instance;
-  const group=w.activity?.type==="save"?w.failedSaves:w.targets;
+  const profile=formId(input.rule?.id??input.item?.system?.identifier);
+  if(!profile)throw Error("Forma non disponibile.");
+  const {group:key}=plans.runSync("scene.form."+profile,{save:w.activity?.type==="save"});
+  const group=w[key];
   const candidates=values(group).map(tokenDocument).filter(t=>t?.actor);
   const targets=Array.from(new Map(candidates.map(t=>[t.uuid,t])).values());
   const errors=[];
   if(!targets.length)return {errors};
   const forms=visibleShapes().filter(f=>!targets.every(t=>t.actor.uuid===f.uuid));
   if(!forms.length)throw Error("Non ci sono forme visibili.");
-  const sourceUuid=await (choose?.(forms)??new Promise((resolve,reject)=>{
-    new ShapechangePicker({forms,target:targets.map(t=>t.name).join(", "),resolve,label:input.item.name})
-      .render({force:true}).catch(reject);
-  }));
+  const selection=await plans.run("scene.form.select",{options:forms.map(f=>f.uuid)},{
+    "choice.pick":async()=>{
+      const uuid=await (choose?.(forms)??new Promise((resolve,reject)=>{
+        new ShapechangePicker({forms,target:targets.map(t=>t.name).join(", "),resolve,label:input.item.name})
+          .render({force:true}).catch(reject);
+      }));
+      if(uuid&&!forms.some(f=>f.uuid===uuid))throw Error("Forma non disponibile.");
+      return uuid?{uuid}:null;
+    }
+  });
+  const sourceUuid=selection?.uuid;
   if(!sourceUuid||input.cancelled())return {errors};
   if(!forms.some(f=>f.uuid===sourceUuid))throw Error("Forma non disponibile.");
   const caster=tokenDocument(w.token);
@@ -172,15 +183,10 @@ export async function resolveForms(input,choose){
   return {errors};
 }
 export function shapechangeSettings(polymorph=false,mental=false) {
-  if(polymorph)return new dnd5e.dataModels.settings.TransformationSetting({
-    effects:new Set(["origin","otherOrigin","spell"]),keep:new Set(mental?["bio","mental"]:["bio"]),merge:new Set(),
-    other:new Set(),spellLists:new Set(),minimumAC:"",tempFormula:"",transformTokens:false
-  });
+  const profile=plans.runSync("scene.form.settings",{polymorph:!!polymorph,mental:!!mental});
   return new dnd5e.dataModels.settings.TransformationSetting({
-    effects: new Set(["origin", "otherOrigin", "spell", "feat", "class", "background"]),
-    keep: new Set(["bio", "class", "feats", "mental", "spells", "languages", "gearProf"]),
-    merge: new Set(["saves", "skills"]), other: new Set(), spellLists: new Set(),
-    minimumAC: "", tempFormula: "", transformTokens: false
+    effects:new Set(profile.effects),keep:new Set(profile.keep),merge:new Set(profile.merge),
+    other:new Set(),spellLists:new Set(),minimumAC:"",tempFormula:"",transformTokens:false
   });
 }
 
@@ -242,9 +248,10 @@ export async function transformShapechange(data, userId) {
     const concentration = await concentrationFor(item);
     if (!concentration || concentration.disabled || concentration.duration?.expired) fail("La concentrazione della trasformazione non è attiva. Controlla la gestione della concentrazione del sistema e di Midi-QOL.");
     const original = target.actor;
-    const mode=normal(item.system.identifier);
-    const mass=mode==="masspolymorph",animal=mode==="animalshapes";
-    const seconds=animal?86400:3600;
+    const hp=original.system.attributes.hp;
+    const {mass,mental:animal,seconds,hp:formHP}=plans.runSync("scene.form."+formId(item.system.identifier),{
+      hp:hp.value,max:hp.max??null,tempMax:hp.tempmax??0,formMax:source.system.attributes.hp.max
+    });
     const state = {polymorph,mass,originalHP:mass?original.system.attributes.hp.value:null,operation: data.operation, userId, targetUuid: target.uuid, itemUuid: item.uuid,
       originalActorUuid: original.uuid, casterActorUuid: item.actor.uuid,
       concentrationUuid: concentration.uuid, concentrationId: concentration.id,
@@ -266,13 +273,7 @@ export async function transformShapechange(data, userId) {
         created.flags["cripta-wiki-sync"] ??= {};
         created.flags["cripta-wiki-sync"].excludeFromSync = true;
         if (created.flags["khuzoe-tokenizer"]) delete created.flags["khuzoe-tokenizer"].syncEvent;
-        if(mass){
-          const hp=original.system.attributes.hp;
-          Object.assign(created.system.attributes.hp,{value:hp.value,max:hp.max,tempmax:hp.tempmax??0,temp:source.system.attributes.hp.max});
-        }else{
-          created.system.attributes.hp.value = source.system.attributes.hp.max;
-          created.system.attributes.hp.temp = 0;
-        }
+        Object.assign(created.system.attributes.hp,formHP);
         if(polymorph&&state.self&&!values(created.effects).some(e=>(e._id??e.id)===concentration.id)){
           const data=concentration.toObject?.();
           if(data)(created.effects??=[]).push(data);
@@ -335,20 +336,16 @@ export function resourceReturnUpdates(original, transformed, state) {
   const retained = Object.keys(state.resources.items).map(id => transformed.items.get(id)).filter(Boolean);
   const items = returnedItemUses(original, state.resources.items, snapshotItemUses(retained));
   if (items.length) updates.items = items;
-  if(state.mass){
-    const hp=original.system.attributes.hp;
-    const delta=Number(transformed.system.attributes.hp.value)-state.originalHP;
-    updates["system.attributes.hp.value"]=Math.max(0,Math.min(hp.effectiveMax??hp.max,Number(hp.value)+delta));
-    updates["system.attributes.hp.temp"]=0;
-    return updates;
-  }
-  const overflow = Number(transformed.system.attributes.hp.value) <= 0
-    ? Math.max(0, Number(state.pendingOverflow?.amount ?? 0)) : 0;
-  if (overflow) {
-    const hp = original.system.attributes.hp;
-    const temp = Math.max(0, Number(hp.temp ?? 0));
-    updates["system.attributes.hp.temp"] = Math.max(0, temp - overflow);
-    updates["system.attributes.hp.value"] = Math.max(0, Number(hp.value) - Math.max(0, overflow - temp));
+  const hp=original.system.attributes.hp,current=Number(transformed.system.attributes.hp.value);
+  const overflow=Number(state.pendingOverflow?.amount??0);
+  if(state.mass||current<=0&&overflow>0){
+    const changed=plans.runSync("scene.form.return",{mass:!!state.mass,current,overflow:state.mass?0:overflow,
+      hp:Number(hp.value),max:Number(hp.effectiveMax??hp.max??0),temp:Math.max(0,Number(hp.temp??0)),
+      start:Number(state.originalHP??0)});
+    if(changed){
+      updates["system.attributes.hp.temp"]=changed.temp;
+      updates["system.attributes.hp.value"]=changed.value;
+    }
   }
   return updates;
 }

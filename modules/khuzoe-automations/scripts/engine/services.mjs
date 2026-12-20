@@ -1,3 +1,4 @@
+import {plans as resourcePlans} from "../blocks/resources.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
 import {advise, independent} from "./targets.mjs";
 import {CANCEL, REJECTED} from "./core.mjs";
@@ -49,7 +50,7 @@ const actions = {
     },
     async run({workflow, item, target, key, index, stopped}, {baseLevel, base, perLevel, seconds}) {
       const level = Number(workflow.castData?.castLevel ?? workflow.workflowOptions?.castData?.castLevel ?? item.system?.level);
-      const amount = base + Math.max(0, (Number.isFinite(level) ? level : baseLevel) - baseLevel) * perLevel;
+      const amount = resourcePlans.runSync("resource.scale",{level:Number.isFinite(level)?level:baseLevel,base,baseLevel,perLevel});
       const actor = target.actor;
       const applied = await withDocumentLock(actor, "aid", () =>
         stopped() || applyOrUpgradeAid(actor, item, amount, key, index, seconds));

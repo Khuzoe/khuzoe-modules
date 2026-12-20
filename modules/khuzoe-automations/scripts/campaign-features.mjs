@@ -10,6 +10,7 @@ import {healActor} from "./healing.mjs";
 import {VERDICT_ID, VERDICT_VERSION, finishVerdictSmite, useManualVerdictSmite} from "./radiant-verdict.mjs";
 import {useDivineSmite} from "./paladin.mjs";
 
+import {plans} from "./blocks/legacy-party.mjs";
 const MODULE = "khuzoe-automations";
 const STATE = "khuzoeCampaignRoll";
 const GUARD = "khuzoe-guarded-stance";
@@ -137,36 +138,42 @@ export async function activateGuard({document: item, workflow}) {
 
 export async function guardTurnStart({document: item, combatant} = {}) {
   const actor = owner(item);
-  if (!actor || (combatant?.actor?.uuid && combatant.actor.uuid !== actor.uuid)
-    || !ownTurn(actor) || effect(actor, GUARD)
-    || actor.flags?.[MODULE]?.firstAttackTurn === turnKey(actor)) return;
-  if (await toolkit().utils.dialogUtils.confirmUseItem(item, {userId: userId(actor)})) {
-    await activateGuard({document: item});
-  }
+  if(!actor||(combatant?.actor?.uuid&&combatant.actor.uuid!==actor.uuid))return;
+  await plans.run("campaign.guard",{
+    ownTurn:ownTurn(actor),active:!!effect(actor,GUARD),attacked:actor.flags?.[MODULE]?.firstAttackTurn===turnKey(actor)
+  },{
+    "choice.offer":()=>toolkit().utils.dialogUtils.confirmUseItem(item,{userId:userId(actor)}),
+    "effect.start":()=>activateGuard({document:item})
+  });
 }
 
 export async function guardAttackConfig({workflow, document: item}) {
-  const actor = owner(item);
-  if (!workflow?.activity?.attack || !actor) return;
-  if (effect(actor, GUARD)) {
-    rollState(workflow).forcedDisadvantage = true;
-    workflow.advantage = false;
-    workflow.disadvantage = true;
-  }
+  const actor=owner(item);
+  if(!workflow?.activity?.attack||!actor||!effect(actor,GUARD))return;
+  plans.runSync("campaign.guard-attack",{active:true,attack:true,self:true,applied:false},{
+    "roll.disadvantage":({forced,cancelAdvantage})=>{
+      rollState(workflow).forcedDisadvantage=forced;
+      if(cancelAdvantage)workflow.advantage=false;
+      workflow.disadvantage=true;
+    }
+  });
 }
 
 export function guardedTarget({workflow, document: item, sourceToken}) {
-  const actor = owner(item);
-  if (!actor || !effect(actor, GUARD) || !workflow?.activity?.attack) return;
-  const defender = sourceToken ?? values(workflow.targets).find(token => token.actor?.uuid === actor.uuid);
-  if (doc(defender)?.actor?.uuid !== actor.uuid) return;
-  const state = rollState(workflow);
-  state.guarded ??= new Set();
-  if (state.guarded.has(actor.uuid)) return;
-  state.guarded.add(actor.uuid);
-  const disadvantage = workflow.attackRollModifierTracker?.disadvantage;
-  if (disadvantage?.add) disadvantage.add(GUARD, item.name);
-  else workflow.disadvantage = true;
+  const actor=owner(item);
+  if(!actor||!effect(actor,GUARD)||!workflow?.activity?.attack)return;
+  const defender=sourceToken??values(workflow.targets).find(token=>token.actor?.uuid===actor.uuid);
+  if(doc(defender)?.actor?.uuid!==actor.uuid)return;
+  const state=rollState(workflow);
+  state.guarded??=new Set();
+  plans.runSync("campaign.guard-attack",{active:true,attack:true,self:false,applied:state.guarded.has(actor.uuid)},{
+    "roll.disadvantage":()=>{
+      state.guarded.add(actor.uuid);
+      const disadvantage=workflow.attackRollModifierTracker?.disadvantage;
+      if(disadvantage?.add)disadvantage.add(GUARD,item.name);
+      else workflow.disadvantage=true;
+    }
+  });
 }
 
 export async function recordFirstAttack({workflow, document: item}) {
@@ -192,22 +199,27 @@ export async function repeatedPremonition({workflow, document: item, sourceToken
   const actor = owner(item);
   const target = sourceToken ?? values(workflow?.hitTargets).find(token => token.actor?.uuid === actor?.uuid);
   if (!actor || !workflow?.attackRoll || !target || !values(workflow.hitTargets).some(token => doc(token)?.uuid === doc(target)?.uuid)) return;
-  if (!(Number(doc(workflow.token)?.disposition) * Number(doc(target)?.disposition) < 0)) return;
-  const cap = Math.max(0, Number(actor.system?.abilities?.wis?.mod ?? 0));
-  if (!cap) return;
-  const key = `${executionId(workflow)}:${workflow.attackRollCount ?? 1}`;
-  await withDocumentLock(actor, PREMONITION, async () => {
-    const previous = effect(actor, PREMONITION);
-    const hits = previous?.flags?.[MODULE]?.hits ?? [];
-    if (hits.includes(key)) return;
-    const count = Math.min(cap, Number(previous?.flags?.[MODULE]?.stacks ?? 0) + 1);
-    const changes = [{key: "system.attributes.ac.bonus", type: "add", value: String(count), priority: 20}];
-    if (previous) await updateDocumentSafely(previous, {"system.changes": changes, [`flags.${MODULE}.stacks`]: count, [`flags.${MODULE}.hits`]: [...hits, key].slice(-100)});
-    else {
-      const data = effectData(item, PREMONITION, changes);
-      data.flags[MODULE].stacks = count; data.flags[MODULE].hits = [key];
-      await toolkit().utils.effectUtils.createEffects(actor, [data], {rules: item.system.source.rules});
-    }
+  const hostile=Number(doc(workflow.token)?.disposition)*Number(doc(target)?.disposition)<0;
+  const wisdom=Number(actor.system?.abilities?.wis?.mod??0);
+  if(!hostile||!(wisdom>0))return;
+  const key=executionId(workflow)+":"+(workflow.attackRollCount??1);
+  await withDocumentLock(actor,PREMONITION,async()=>{
+    const previous=effect(actor,PREMONITION);
+    const hits=previous?.flags?.[MODULE]?.hits??[];
+    await plans.run("campaign.premonition",{
+      hostile,hit:true,duplicate:hits.includes(key),wisdom,previous:Number(previous?.flags?.[MODULE]?.stacks??0)
+    },{
+      "effect.upsert":async({bonus})=>{
+        const changes=[{key:"system.attributes.ac.bonus",type:"add",value:String(bonus),priority:20}];
+        if(previous){
+          await updateDocumentSafely(previous,{"system.changes":changes,["flags."+MODULE+".stacks"]:bonus,["flags."+MODULE+".hits"]:[...hits,key].slice(-100)});
+        }else{
+          const data=effectData(item,PREMONITION,changes);
+          data.flags[MODULE].stacks=bonus;data.flags[MODULE].hits=[key];
+          await toolkit().utils.effectUtils.createEffects(actor,[data],{rules:item.system.source.rules});
+        }
+      }
+    });
   });
 }
 
@@ -219,16 +231,27 @@ export function naturalTwenty(roll) {
 async function chooseReasoning(item, state, {save = false} = {}) {
   if (state.reasoning && !state.reasoning.refunded) return state.reasoning;
   const actor = owner(item);
-  const maximum = Math.max(1, Number(actor?.system?.abilities?.int?.mod ?? 1));
-  const choiceState = state.reasoning = {itemUuid: item.uuid, actorUuid: actor.uuid, save, id: globalThis.crypto.randomUUID()};
-  if (Number(item.system?.uses?.spent ?? 0) >= maximum) return choiceState;
-  const choices = [["Aggiungi 1d6", "bonus"]];
-  if (save && feature(actor, CAMPAIGN_IDS.lucky)) choices.push(["1d6 e vantaggio", "advantage"]);
-  choices.push(["Non usare", false]);
-  const choice = await toolkit().utils.dialogUtils.buttonDialog(item.name, "<p>Usare Ragionamento Preciso per questo tiro? La scelta avviene prima di tirare il d20.</p>", choices, {displayAsRows: true, userId: userId(actor)});
-  if (!choice) return choiceState;
-  choiceState.receipt = await reserveResources(actor, {item});
-  choiceState.advantage = Boolean(choiceState.receipt && choice === "advantage");
+  const choiceState=state.reasoning={itemUuid:item.uuid,actorUuid:actor.uuid,save,id:globalThis.crypto.randomUUID()};
+  const result=await plans.run("campaign.reasoning",{
+    intelligence:Number(actor?.system?.abilities?.int?.mod??1),spent:Number(item.system?.uses?.spent??0),
+    save,lucky:save&&!!feature(actor,CAMPAIGN_IDS.lucky)
+  },{
+    "choice.offer":({count,sides,advantage})=>{
+      const dice=count+"d"+sides;
+      const choices=[["Aggiungi "+dice,"bonus"]];
+      if(advantage)choices.push([dice+" e vantaggio","advantage"]);
+      choices.push(["Non usare",false]);
+      return toolkit().utils.dialogUtils.buttonDialog(item.name,"<p>Usare Ragionamento Preciso per questo tiro? La scelta avviene prima di tirare il d20.</p>",choices,{displayAsRows:true,userId:userId(actor)});
+    },
+    "resource.reserve":async()=>{
+      choiceState.receipt=await reserveResources(actor,{item});
+      return !!choiceState.receipt;
+    }
+  });
+  if(result){
+    choiceState.advantage=result.advantage;
+    choiceState.formula=result.count+"d"+result.sides+"[Ragionamento Preciso]";
+  }
   return choiceState;
 }
 
@@ -243,7 +266,7 @@ export function prepareReasoningRoll(config) {
   if (!choice?.receipt || choice.refunded || !roll) return;
   roll.options ??= {};
   if (roll.options.khuzoeReasoningId === choice.id) return;
-  (roll.parts ??= []).push("1d6[Ragionamento Preciso]");
+  (roll.parts??=[]).push(choice.formula??"1d6[Ragionamento Preciso]");
   roll.options.khuzoeReasoningId = choice.id;
 }
 function markReasoningApplied(config, roll) {
@@ -251,9 +274,12 @@ function markReasoningApplied(config, roll) {
   if (choice?.id && roll?.options?.khuzoeReasoningId === choice.id) choice.applied = true;
 }
 async function recoverTwenty(item, roll, state) {
-  if (!naturalTwenty(roll) || state.recovered) return;
-  state.recovered = true;
-  await recoverResourceUse(owner(item), item, state.id ??= globalThis.crypto.randomUUID());
+  await plans.run("campaign.reasoning-recover",{naturalTwenty:naturalTwenty(roll),recovered:!!state.recovered},{
+    "resource.restore":()=>{
+      state.recovered=true;
+      return recoverResourceUse(owner(item),item,state.id??=globalThis.crypto.randomUUID());
+    }
+  });
 }
 export async function reasoningPost({document: item, config, roll, saveId}) {
   const state = config?.[STATE]?.reasoning;
@@ -269,7 +295,7 @@ export async function reasoningAttackConfig({document: item, workflow}) {
 export async function reasoningAttackBonus({workflow}) {
   const choice = workflow?.[STATE]?.reasoning;
   if (!choice?.receipt || choice.applied || choice.refunded || !workflow.attackRoll) return;
-  await toolkit().utils.workflowUtils.bonusAttack(workflow, "1d6[Ragionamento Preciso]");
+  await toolkit().utils.workflowUtils.bonusAttack(workflow,choice.formula??"1d6[Ragionamento Preciso]");
   choice.applied = true;
 }
 export async function reasoningAttackPost({document: item, workflow}) {
@@ -304,14 +330,19 @@ export async function guardianRegeneration({document: item, combatant, token}) {
   const actor = owner(item);
   if (!actor || (combatant?.actor?.uuid && combatant.actor.uuid !== actor.uuid)) return;
   await withDocumentLock(actor, "guardian-regeneration", async () => {
-    const hp = actor.system?.attributes?.hp;
-    if (!(Number(hp?.value) > 0) || Number(hp.value) >= Number(hp.max) + Number(hp.tempmax ?? 0)) return;
-    // The turn executor is normally the GM. Ask the online guardian owner
-    // directly and re-read the HP after the choice, still inside the lock.
-    const userId = nativeCombat() && playerOwner(actor, false);
-    if (userId && !await toolkit().utils.dialogUtils.confirm(item.name, actor.name+" · Recuperare 10 PF?", {userId})) return;
-    if (userId && !(actor.system.attributes.hp.value > 0 && actor.system.attributes.hp.value < Number(actor.system.attributes.hp.max) + Number(actor.system.attributes.hp.tempmax ?? 0))) return;
-    await healActor(actor, 10, {sourceItem: item, token: combatant?.token ?? token, fast: !!userId});
+    const hp=actor.system?.attributes?.hp;
+    if(!(Number(hp?.value)>0)||!Number.isFinite(Number(hp.max)))return;
+    const userId=nativeCombat()&&playerOwner(actor,false);
+    await plans.run("campaign.regeneration",{
+      hp:Number(hp.value),max:Number(hp.max),tempmax:Number(hp.tempmax??0),online:!!userId
+    },{
+      "choice.offer":({amount})=>toolkit().utils.dialogUtils.confirm(item.name,actor.name+" · Recuperare "+amount+" PF?",{userId}),
+      "flow.current":()=>{
+        const current=actor.system.attributes.hp;
+        return current.value>0&&current.value<Number(current.max)+Number(current.tempmax??0);
+      },
+      "hp.heal":({amount,fast})=>healActor(actor,amount,{sourceItem:item,token:combatant?.token??token,fast})
+    });
   });
 }
 

@@ -1,5 +1,10 @@
 import {khuzoeLog} from "./diagnostics.mjs";
-import {combat as combatService} from "./runtime/combat-provider.mjs";
+import {plans as npc} from "./blocks/npc.mjs";
+import {combat as combatService,nativeCombat} from "./runtime/combat-provider.mjs";
+import {chooseBlow,moveCrush,ownCrushTurn,psychicDc,byName,isElathel} from "./mf-npc-attacks.mjs";
+import {pickSceneTargets} from "./runtime/scene-targets.mjs";
+import {offer} from "./mf-offer.mjs";
+import {swap} from "./mf-swap.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {executionId} from "./automation-runtime.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
@@ -9,13 +14,14 @@ import {grantTemporaryHP} from "./temporary-hp.mjs";
 import {runSyntheticActivity} from "./activity-compat.mjs";
 import {healActor} from "./healing.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
-import {reserveResources, refundResources} from "./resource-transactions.mjs";
+import {reserveResources, refundResources, commitResources} from "./resource-transactions.mjs";
 import {applyResolvedDamage} from "./resolved-damage.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {rollTargetSavingThrow as savingThrow} from "./target-saves.mjs";
 
 const MODULE_ID = "khuzoe-automations";
 const MODULE_TITLE = "Khuzoe Automations";
+import {plans as encounters} from "./blocks/encounters.mjs";
 const RULES = "2014";
 const VERSION = RELEASE_VERSION;
 const PACK = "Compendium.khuzoe-automations.KhuzoeNpcFeatures2014.Item";
@@ -155,18 +161,17 @@ function escapeHtml(value) {
   return element.innerHTML;
 }
 
-function isConscious(actor) {
-  if (!actor || Number(actor.system?.attributes?.hp?.value ?? 0) <= 0) return false;
-  return !["dead", "incapacitated", "paralyzed", "stunned", "unconscious"].some(status => actor.statuses?.has?.(status));
+function consciousness(actor) {
+  return {hp:Number(actor?.system?.attributes?.hp?.value??0),statuses:values(actor?.statuses)};
 }
-
-function canReact(actor) {
-  const marker = actor?.flags?.[MODULE_ID]?.nanissDanceReaction;
-  const combat = game.combat;
-  const danceReactionUsed = Boolean(combat?.started && marker?.combatId === combat.id);
-  return isConscious(actor)
-    && !danceReactionUsed
-    && !toolkit()?.utils?.actorUtils?.hasUsedReaction?.(actor);
+function isConscious(actor) {
+  return npc.runSync("npc.conscious",consciousness(actor));
+}
+function canReact(actor,program="npc.reaction.ready") {
+  const marker=actor?.flags?.[MODULE_ID]?.nanissDanceReaction;
+  const combat=game.combat;
+  return npc.runSync(program,{...consciousness(actor),started:!!combat?.started,combat:combat?.id??null,
+    spentIn:marker?.combatId??null,spent:!!toolkit()?.utils?.actorUtils?.hasUsedReaction?.(actor)});
 }
 
 function isAlly(source, target) {
@@ -205,24 +210,24 @@ function auraSourceEntries(scene = globalThis.canvas?.scene) {
 
 function auraFamily(actor, scene) {
   if (!actor) return null;
-  const explicit = actor.flags?.[MODULE_ID]?.npcSummonerUuid;
-  const summon = toolkit()?.lib?.constants?.summons?.getSummonData?.(actor);
-  if (explicit || summon?.ownerUuid) return explicit ?? summon.ownerUuid;
-  if (actorItem(actor, NPC_IDS.spiritAura)) {
-    const sources = new Map(values(scene?.tokens).filter(token => actorItem(token.actor, NPC_IDS.nanissAura))
-      .map(token => [token.actor.uuid, token.actor]));
-    if (sources.size === 1) return sources.keys().next().value;
-  }
-  return actor.uuid;
+  const explicit=actor.flags?.[MODULE_ID]?.npcSummonerUuid;
+  const summon=toolkit()?.lib?.constants?.summons?.getSummonData?.(actor);
+  const spirit=!!actorItem(actor,NPC_IDS.spiritAura);
+  const leaders=!explicit&&!summon?.ownerUuid&&spirit
+    ?new Set(values(scene?.tokens).filter(t=>actorItem(t.actor,NPC_IDS.nanissAura)).map(t=>t.actor.uuid)):new Set();
+  return npc.runSync("npc.aura.family",{actor:actor.uuid??null,explicit:explicit??null,owner:summon?.ownerUuid??null,
+    spirit,leaders:leaders.size,soleLeader:leaders.values().next().value??null});
 }
 
 function eligibleAuraTargets(scene = globalThis.canvas?.scene, {includeInactiveSource = false, sourceActor} = {}) {
   const api = auraApi({notify: true});
   const targets = new Map();
   if (!api || !scene) return [];
+  const sourceFamily=auraFamily(sourceActor,scene);
   for (const {token, aura} of auraSourceEntries(scene)) {
-    if (sourceActor && auraFamily(token.actor, scene) !== auraFamily(sourceActor, scene)) continue;
-    const allowInactive = includeInactiveSource && token.actor?.uuid === sourceActor?.uuid;
+    const {include,allowInactive}=npc.runSync("npc.aura.source",{source:sourceActor?.uuid??null,sourceFamily,
+      actor:token.actor?.uuid??null,family:sourceActor?auraFamily(token.actor,scene):null,includeInactive:includeInactiveSource});
+    if(!include)continue;
     for (const target of api.getEligibleTargets(token, aura.id, {includeInactiveSource: allowInactive})) {
       targets.set(target.uuid ?? `${scene.id}.${target.id}`, target);
     }
@@ -234,10 +239,14 @@ function targetInsideAuras(target, options = {}) {
   return eligibleAuraTargets(target?.parent ?? globalThis.canvas?.scene, options).some(candidate => sameToken(candidate, target));
 }
 
-function targetInsideSpiritAura(spiritToken, target) {
-  const api = auraApi({notify: true});
-  if (!api?.isTargetEligible) return false;
-  return Boolean(api.isTargetEligible(spiritToken, target, NPC_AURA_IDS.spirit));
+function spiritCoverage(spiritToken,target) {
+  const api=auraApi({notify:true});
+  if(!api?.isTargetEligible)return {inside:false,insideOwner:false,owner:null};
+  const inside=!!api.isTargetEligible(spiritToken,target,NPC_AURA_IDS.spirit);
+  const owner=spiritToken.actor?.flags?.[MODULE_ID]?.npcSummonerUuid??null;
+  const insideOwner=!inside&&!!owner&&api.getAuraSources(target.parent,NPC_AURA_IDS.naniss).some(({token})=>
+    token.actor?.uuid===owner&&api.isTargetEligible(token,target,NPC_AURA_IDS.naniss));
+  return {inside,owner,insideOwner};
 }
 
 function workflowSpiritTransferQueue(workflow, {create = false} = {}) {
@@ -256,26 +265,10 @@ function workflowSpiritTransferQueue(workflow, {create = false} = {}) {
 }
 
 function reinvigoratingAura(id, name, color, visual = {}) {
+  const {action,...definition}=encounters.runSync("aura.reinvigorate");
   return {
-    id,
-    name,
-    enabled: true,
-    area: {distance: 15, walls: false, elevation: false},
-    targets: {relation: "ally", includeSource: true},
-    source: {requiresConscious: true},
-    triggers: [
-      {event: "turnStart", subject: "affected", frequency: "oncePerPhase"},
-      {event: "turnEnd", subject: "affected", frequency: "oncePerPhase"}
-    ],
-    actions: [{
-      id: `${id}-heal`,
-      type: "healing",
-      formula: "1d6",
-      damageType: "radiant",
-      rollMode: "perTarget",
-      save: {enabled: false, ability: "con", dc: "0", onSuccess: "none"}
-    }],
-    stacking: {group: "", mode: "stack", priority: 0},
+    id,name,enabled:true,...structuredClone(definition),
+    actions:[{id:id+"-heal",...action,save:{enabled:false,ability:"con",dc:"0",onSuccess:"none"}}],
     visual: {
       visible: true,
       color,
@@ -301,9 +294,35 @@ const AURA_DEFINITIONS = Object.freeze({
   )
 });
 
+// Khuzoe Auras expands omitted save defaults when reading a stored aura.
+// Compare the fields we own, including the number and order of actions.
 function managedAuraMatches(current, expected) {
-  return ["id", "name", "area", "targets", "source", "triggers", "actions", "stacking", "visual"]
-    .every(field => JSON.stringify(current?.[field]) === JSON.stringify(expected?.[field]));
+  if (current === expected) return true;
+  if (!current || !expected || typeof expected !== "object") return false;
+  if (Array.isArray(expected)) return Array.isArray(current) && current.length === expected.length &&
+    expected.every((value, i) => managedAuraMatches(current[i], value));
+  return Object.keys(expected).every(key => managedAuraMatches(current[key], expected[key]));
+}
+
+async function reconcileNpcAura(api, token) {
+  if (token.parent?.tokens?.get && token.parent.tokens.get(token.id) !== token) return false;
+  if (!token.actor) return false;
+  const definition = Object.entries(AURA_DEFINITIONS).find(([id]) => actorItem(token.actor, id))?.[1];
+  const current = api.getAuras(token);
+  if (!definition) {
+    const retained = current.filter(aura => !Object.values(NPC_AURA_IDS).includes(aura.id));
+    if (retained.length === current.length) return false;
+    await api.setAuras(token, retained);
+    return true;
+  }
+  const existing = current.find(a => a.id === definition.id);
+  const expected = {...definition, enabled: existing?.enabled ?? true, area: existing?.area ?? {
+    ...definition.area, distance: definition.area.distance * sceneUnitsPerFoot(token.parent)
+  }};
+  if (!existing?.visualOnly && managedAuraMatches(existing, expected)) return false;
+  const next = existing ? current.map(a => a.id === definition.id ? expected : a) : [...current, expected];
+  await api.setAuras(token, next);
+  return true;
 }
 
 export async function ensureHomebrewNpcAuras(subject = globalThis.canvas?.scene) {
@@ -316,30 +335,11 @@ export async function ensureHomebrewNpcAuras(subject = globalThis.canvas?.scene)
   let changed = false;
   for (const token of tokens) {
     if (!token?.actor) continue;
-    const auraDefinition = Object.entries(AURA_DEFINITIONS).find(([itemIdentifier]) => actorItem(token.actor, itemIdentifier));
-    if (!auraDefinition) {
-      const current = api.getAuras(token);
-      const retained = current.filter(aura => !Object.values(NPC_AURA_IDS).includes(aura.id));
-      if (retained.length !== current.length) { await api.setAuras(token, retained); changed = true; }
-      continue;
-    }
-    const [, baseDefinition] = auraDefinition;
-    const existing = api.getAura(token, baseDefinition.id);
-    const definition = {...baseDefinition, area: existing?.area ?? {
-      ...baseDefinition.area, distance: baseDefinition.area.distance * sceneUnitsPerFoot(token.parent)
-    }};
-    if (!existing) {
-      await api.setAuras(token, [...api.getAuras(token), definition]);
-      changed = true;
-      continue;
-    }
-    if (managedAuraMatches(existing, definition)) continue;
-    await api.setAuras(token, api.getAuras(token).map(aura => (
-      aura.id === definition.id
-        ? {...structuredClone(definition), enabled: aura.enabled}
-        : aura
-    )));
-    changed = true;
+    // The creation hook and the summon flow can both request the same install.
+    // Serialize only potential sources and tokens with a stale managed aura.
+    if (!Object.keys(AURA_DEFINITIONS).some(id => actorItem(token.actor, id)) &&
+        !api.getAuras(token).some(a => Object.values(NPC_AURA_IDS).includes(a.id))) continue;
+    if (await withDocumentLock(token, "npc-aura", () => reconcileNpcAura(api, token))) changed = true;
   }
   return changed;
 }
@@ -480,24 +480,51 @@ function timedDuration(seconds, expiry = "turnEnd") {
   return {value: seconds, units: "seconds", expiry, expired: false};
 }
 
-async function applyPsychicStun(item, target) {
-  const save = await savingThrow(target, "int", 16);
-  if (!save || save.success) return;
+function savePorts(target, item) {
+  let last;
+  return {
+    "save.roll":async ({ability,dc,magic=false}) => {
+      last = await savingThrow(target,ability,dc,{isMagicSave:magic,saveItemUuid:magic ? item?.uuid : ""});
+      return last?.success ?? null;
+    },
+    "save.report":async ({dc,success}) => {
+      if (!last) {
+        khuzoeLog.warn(`${item.name}: il tiro salvezza su Costituzione del bersaglio non è stato completato.`);
+        return null;
+      }
+      await createChat(item, [
+        `<p><strong>${escapeHtml(target.name)}</strong> è stato colpito almeno due volte nello stesso turno.</p>`,
+        `<p>TS Costituzione CD ${dc}: <strong>${last.total}</strong> — <strong>${success ? "superato" : "fallito"}</strong>.</p>`
+      ].join(""), target.actor);
+      return last.margin;
+    }
+  };
+}
+
+async function applyHitCondition(item,target,{status,seconds,expiry}) {
+  const stun = status === "stunned";
   await replaceEffect(target.actor, {
-    name: `${item.name}: Stordito`,
-    img: item.img,
-    origin: item.uuid,
-    type: "base",
-    system: {changes: []},
-    duration: timedDuration(6, "turnEnd"),
-    statuses: ["stunned"],
-    description: "<p>Stordito fino alla fine del prossimo turno di questa creatura.</p>",
+    name: stun ? `${item.name}: Stordito` : "Psychic Crush · Trattenuto",
+    img: item.img, origin: item.uuid, type: "base", system: {changes: []},
+    duration: timedDuration(seconds, expiry),
+    statuses: [status],
+    ...(stun ? {description:"<p>Stordito fino alla fine del prossimo turno di questa creatura.</p>"} : {}),
     showIcon: 1,
     flags: {
-      cat: {identifier: EFFECT_IDS.psychicStun},
-      dae: {transfer: false, stackable: "noneNameOnly", specialDuration: [], expiryMode: "delete"}
+      cat: {identifier: stun ? EFFECT_IDS.psychicStun : "khuzoe-elathel-crush"},
+      dae: {transfer:false, stackable:stun ? "noneNameOnly" : "noneName",
+        specialDuration:expiry==="sourceStart" ? ["turnStartSource"] : [], expiryMode:"delete"}
     }
   });
+}
+
+function hitPorts(item,target,workflow) {
+  return {
+    ...savePorts(target,item),
+    "counter.advance":({family,threshold})=>recordHit(item.actor,target,family,workflow,threshold),
+    "condition.apply":args=>applyHitCondition(item,target,args),
+    "movement.offer":({feet})=>moveCrush(item,workflow,target,feet)
+  };
 }
 
 function turnCounterKey(actor, target, family) {
@@ -506,46 +533,63 @@ function turnCounterKey(actor, target, family) {
   return `${family}:${actor.uuid}:${target.uuid}:world:${Math.floor(Date.now() / 30000)}`;
 }
 
-async function recordHit(actor, target, family, workflow) {
+async function recordHit(actor, target, family, workflow, threshold) {
   return withDocumentLock(actor, "npc-hits", async () => {
-  const key = turnCounterKey(actor, target, family);
+  // Dots in a synthetic actor UUID are expanded to nested keys by Foundry.
+  const key = turnCounterKey(actor, target, family).replaceAll(".", "_");
   const stored = actor.flags?.[MODULE_ID]?.npcHits ?? {};
   const state = structuredClone(stored[key] ?? attackCounters.get(key) ?? {hits: 0, fired: false, workflows: []});
   const event = executionId(workflow);
   if (event && state.workflows?.includes(event)) return false;
   state.workflows ??= [];
   if (event) state.workflows.push(event);
-  state.hits += 1;
+  const {hits,reached,fired} = npc.runSync("npc.counter",{hits:state.hits ?? 0,fired:Boolean(state.fired),threshold});
+  Object.assign(state,{hits,fired});
   attackCounters.set(key, state);
   if (attackCounters.size > 200) attackCounters.delete(attackCounters.keys().next().value);
-  const reached = state.hits >= 2 && !state.fired;
-  if (reached) state.fired = true;
   const currentTurn = game.combat?.started ? `:${game.combat.id}:${game.combat.round}:${game.combat.turn}` : `:world:${Math.floor(Date.now() / 30000)}`;
   const retained = Object.fromEntries(Object.entries(stored).filter(([entry]) => entry.endsWith(currentTurn)));
   retained[key] = state;
-  await updateDocumentSafely(actor, {[`flags.${MODULE_ID}.npcHits`]: retained});
+  const stale = Object.fromEntries(Object.keys(stored).filter(k => !Object.hasOwn(retained,k)&&!k.includes(".")).map(k => ["-="+k,null]));
+  await updateDocumentSafely(actor, {[`flags.${MODULE_ID}.npcHits`]: {...retained,...stale}});
   return reached;
   });
 }
 
 async function handlePsychicStrike({workflow, document, item} = {}) {
+  if (workflow?.workflowOptions?.mfNpcBlow && document) return;
   const strike = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!strike || !workflow) return;
   const target = targetDocuments(workflow, "hitTargets")[0];
   if (!target) return;
-  if (await recordHit(strike.actor, target, "elathel-psychic", workflow)) await applyPsychicStun(strike, target);
+  await npc.run("npc.strike",{},hitPorts(strike,target,workflow));
 }
 
-async function applyMaximizedHealing(item, target) {
+export async function finishPsychicCrush({workflow, item=workflow?.item}={}) {
+  const target=targetDocuments(workflow,"hitTargets")[0];
+  if (!target || !item?.actor || workflow.aborted) return;
+  await npc.run("npc.crush",{
+    ownTurn:Boolean(ownCrushTurn(item.actor,workflow)),
+    size:target.actor?.system?.traits?.size ?? null,
+    immune:Boolean(target.actor?.system?.traits?.ci?.value?.has?.("restrained")),
+    dc:psychicDc(item)
+  },hitPorts(item,target,workflow));
+}
+
+export async function applyMaximizedHealing(item, target, {seconds=60, expiry="sourceStart"}={}) {
+  if (nativeCombat() && !target.actor.isOwner) {
+    const {requestNpc}=await import("./mf-npc.mjs");
+    return requestNpc(item,{action:"maximize",targetId:target.id});
+  }
   await replaceEffect(target.actor, {
     name: "Cure massimizzate da Na'Niss",
     img: item.img,
     origin: item.uuid,
     type: "base",
     system: {
-      changes: [{key: "flags.midi-qol.grants.max.damage.heal", value: "1", priority: 20, type: "custom"}]
+      changes: [{key: "flags.midi-qol.grants.max.damage.heal", value: "1", priority: 20, type: nativeCombat()?"override":"custom"}]
     },
-    duration: timedDuration(60, "sourceStart"),
+    duration: timedDuration(seconds, expiry),
     statuses: [],
     description: `<p>Tutti i dadi di cura ricevuti sono massimizzati fino all'inizio del prossimo turno di Na'Niss.</p>`,
     showIcon: 1,
@@ -556,45 +600,41 @@ async function applyMaximizedHealing(item, target) {
   });
 }
 
+function recoveryPorts(item,message) {
+  let chosen;
+  return {
+    "target.choose":async () => {
+      chosen=await chooseAuraTarget(item,{message});
+      return Boolean(chosen);
+    },
+    "healing.maximize":args=>applyMaximizedHealing(item,chosen,args),
+    "healing.grant":({amount,maximized})=>applyHealing(item,chosen,amount,{maximized}),
+    "hp.temporary":({amount})=>applyTemporaryHitPoints(item,chosen,amount)
+  };
+}
+
 async function resolvePurifyingThreshold(item, struckTarget) {
-  const save = await savingThrow(struckTarget, "con", 16);
-  if (!save) {
-    khuzoeLog.warn(`${item.name}: il tiro salvezza su Costituzione del bersaglio non è stato completato.`);
-    return;
-  }
-  await createChat(item, [
-    `<p><strong>${escapeHtml(struckTarget.name)}</strong> è stato colpito almeno due volte nello stesso turno.</p>`,
-    `<p>TS Costituzione CD 16: <strong>${save.total}</strong> — <strong>${save.success ? "superato" : "fallito"}</strong>.</p>`
-  ].join(""), struckTarget.actor);
-  if (save.success) return;
-  const target = await chooseAuraTarget(item, {
-    message: `<p><strong>${escapeHtml(struckTarget.name)}</strong> ha fallito il TS di Multiattacco. Scegli chi curare di 2d8.</p>`
-  });
-  if (!target) return;
-  const maximized = save.margin >= 5;
-  if (maximized) await applyMaximizedHealing(item, target);
-  const amount = maximized ? 16 : "2d8";
-  await applyHealing(item, target, amount, {maximized});
+  const message = `<p><strong>${escapeHtml(struckTarget.name)}</strong> ha fallito il TS di Multiattacco. Scegli chi curare di 2d8.</p>`;
+  await npc.run("npc.purify.bonus",{}, {...savePorts(struckTarget,item),...recoveryPorts(item,message)});
 }
 
 async function handlePurifyingStrike({workflow, document, item} = {}) {
+  if (workflow?.workflowOptions?.mfNpcBlow && document) return;
   const strike = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!strike || !workflow) return;
   const struckTarget = targetDocuments(workflow, "hitTargets")[0];
   if (!struckTarget) return;
-  const thresholdReached = await recordHit(strike.actor, struckTarget, "naniss-purifying", workflow);
+  const thresholdReached = await npc.run("npc.purify",{},hitPorts(strike,struckTarget,workflow));
   await whenDamageApplied(workflow, struckTarget, "Colpo Purificante", async applied => {
     const damage = damageDone(applied, struckTarget);
-    if (damage <= 0) return;
-    const healed = await chooseAuraTarget(strike, {
-      message: `<p>Il Colpo Purificante ha inflitto <strong>${damage}</strong> danni. Scegli un alleato dentro le aure da curare.</p>`
-    });
-    if (healed) await applyHealing(strike, healed, damage);
+    const message = `<p>Il Colpo Purificante ha inflitto <strong>${damage}</strong> danni. Scegli un alleato dentro le aure da curare.</p>`;
+    await npc.run("npc.purify.heal",{damage},recoveryPorts(strike,message));
   });
   if (thresholdReached) await resolvePurifyingThreshold(strike, struckTarget);
 }
 
 async function handleEnergeticStrike({workflow, document, item} = {}) {
+  if (workflow?.workflowOptions?.mfNpcBlow && document) return;
   const strike = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!strike || !workflow) return;
   const struckTarget = targetDocuments(workflow, "hitTargets")[0];
@@ -604,11 +644,8 @@ async function handleEnergeticStrike({workflow, document, item} = {}) {
 
 export async function grantStrikeHP(applied, struckTarget, strike) {
   const damage = damageDone(applied, struckTarget);
-  if (damage <= 0) return;
-  const target = await chooseAuraTarget(strike, {
-    message: `<p>Il Colpo Energico ha inflitto <strong>${damage}</strong> danni. Scegli chi riceve i PF temporanei.</p>`
-  });
-  if (target) await applyTemporaryHitPoints(strike, target, damage);
+  const message = `<p>Il Colpo Energico ha inflitto <strong>${damage}</strong> danni. Scegli chi riceve i PF temporanei.</p>`;
+  await npc.run("npc.energy",{damage},recoveryPorts(strike,message));
 }
 
 function bonusTargetToken(data) {
@@ -623,6 +660,12 @@ async function consumeEncouragingDanceReaction(sourceActor) {
   if (!canReact(sourceActor)) return false;
   const receipt = await reserveResources(sourceActor, {reaction: true});
   if (!receipt) return false;
+  // The native GM transaction already marks the reaction and displays the
+  // indicator. An allied roller need not own Na'Niss to accept the bonus.
+  if (nativeCombat()) {
+    await commitResources(receipt);
+    return true;
+  }
   const combat = game.combat;
   try {
     if (combat?.started) {
@@ -690,6 +733,7 @@ async function performEncouragingDanceReactionReset(actor) {
   // entrambi gli stati, come per qualunque altra reazione di D&D 5e.
   await combatService()?.setReactionUsed?.(actor, false);
   const spentEffect = effectByIdentifier(actor, EFFECT_IDS.danceSpent);
+  if (nativeCombat() && !marker && !spentEffect) return true;
   if (spentEffect) {
     try {
       await toolkit().utils.documentUtils.deleteDocument(spentEffect);
@@ -714,8 +758,9 @@ function provideEncouragingDanceBonus(data) {
   const sourceActor = item?.actor;
   const rolledToken = bonusTargetToken(data);
   if (!item || typeof data?.D20Bonus !== "function" || !rolledToken || !canReact(sourceActor)) return;
-  if (!targetInsideAuras(rolledToken, {sourceActor})) return;
-  const bonus = new data.D20Bonus(item, {formula: "1d10 + 5", actor: sourceActor, targetActor: data.actor});
+  const choice=encounters.runSync("bonus.dance",{ready:true,inside:!!targetInsideAuras(rolledToken,{sourceActor})});
+  if(!choice)return;
+  const bonus=new data.D20Bonus(item,{formula:choice.formula,actor:sourceActor,targetActor:data.actor});
   return bonus
     // CAT routes an ally's bonus through request(), whose default is rejection.
     // Ask the source actor's owner before the selected bonus spends a reaction.
@@ -735,6 +780,47 @@ function selectedTargets(workflow) {
   const workflowTargets = targetDocuments(workflow);
   if (workflowTargets.length) return workflowTargets;
   return values(game.user?.targets).map(tokenDocument).filter(token => token?.actor);
+}
+
+export async function runNpcAttacks(multiattack,kind) {
+  const actor=multiattack.actor,scene=globalThis.canvas?.scene;
+  if(!scene||!actor?.isOwner)return false;
+  let item,target,activity,result;
+  return encounters.run("sequence."+kind,{combat:!!game.combat?.started},{
+    "attack.choose":async({index,count,choices,single,maxTargets})=>{
+      if(globalThis.canvas?.scene!==scene)return false;
+      if(single||choices.length>1){
+        const choice=await chooseBlow(actor,index,count,single);
+        if(!choice)return false;
+        ({item,target}=choice);
+      }else{
+        item=byName(actor,choices[0]);
+        if(!item)return false;
+        const ids=await pickSceneTargets({sceneId:scene.id,max:maxTargets,title:item.name+" · "+(index+1)+"/"+count},index===0);
+        target=scene.tokens.get(ids?.[0]);
+      }
+      activity=values(item?.system?.activities).find(a=>a.type==="attack");
+      return !!activity&&!!target?.actor&&globalThis.canvas?.scene===scene;
+    },
+    "attack.execute":async({manual,autoRollDamage})=>{
+      result=await runSyntheticActivity(activity,[target],{
+        options:{workflowOptions:{khuzoeManualTarget:manual,autoRollDamage,mfNpcBlow:true}},userId:game.user.id
+      });
+      return !!result&&!result.aborted;
+    },
+    "turn.consume":async({action})=>{
+      const {mark}=await import("./runtime/combat-bridge.mjs");
+      if(game.combat?.started)await mark(actor,action);
+    },
+    "attack.after":async()=>{
+      // A linked attack skips the item macro. Resolve only the actual blow
+      // against its final target, including any successful redirection.
+      const fn=item.flags?.[MODULE_ID]?.mfRoll==="crush"?finishPsychicCrush:
+        identifier(item)===NPC_IDS.purifyingStrike?handlePurifyingStrike:
+        identifier(item)===NPC_IDS.energeticStrike?handleEnergeticStrike:handlePsychicStrike;
+      await fn({workflow:result,item});
+    }
+  });
 }
 
 async function executeRepeatedAttack(multiattack, workflow, attack, count) {
@@ -769,6 +855,9 @@ async function executeNpcMultiattack({workflow, document, item} = {}) {
   if (!multiattack || !workflow || workflow.options?.workflowOptions?.khuzoeNpcMultiattack) return;
   if (workflow.activity?.type && workflow.activity.type !== "utility") return;
   const id = identifier(multiattack);
+  if (nativeCombat() && (isElathel(multiattack.actor) || [NPC_IDS.nanissMultiattack,NPC_IDS.spiritMultiattack].includes(id))) {
+    return runNpcAttacks(multiattack,isElathel(multiattack.actor)?"psychic":id===NPC_IDS.spiritMultiattack?"energy":"purifying");
+  }
   if (id === NPC_IDS.nanissMultiattack) {
     return executeRepeatedAttack(multiattack, workflow, actorItem(multiattack.actor, NPC_IDS.purifyingStrike), 3);
   }
@@ -852,7 +941,8 @@ async function summonFeySpirit({workflow, document, item} = {}) {
   return placed;
 }
 
-async function applyBrainStormPoison(item, target) {
+export async function applyBrainStormPoison(item, target) {
+  if (target.actor.system?.traits?.ci?.value?.has?.("poisoned")) return;
   await replaceEffect(target.actor, {
     name: `${item.name}: Avvelenato`,
     img: item.img,
@@ -877,28 +967,34 @@ async function applyBrainStormPoison(item, target) {
 async function finishBrainStorm({workflow, document, item} = {}) {
   const feature = document?.documentName === "Item" ? document : item ?? workflow?.item;
   if (!feature || !workflow) return;
-  for (const target of targetDocuments(workflow, "failedSaves")) await applyBrainStormPoison(feature, target);
+  for (const target of targetDocuments(workflow, "failedSaves")) {
+    if (nativeCombat() && !target.actor.isOwner) {
+      const {requestNpc}=await import("./mf-npc.mjs");
+      await requestNpc(feature,{action:"brain",targetId:target.id},tokenDocument(workflow.token));
+    } else await applyBrainStormPoison(feature,target);
+  }
 }
 
 async function repeatBrainStormSave({document, actor} = {}) {
   if (document?.documentName !== "ActiveEffect" || !actor) return;
   const token = sourceTokenForActor(actor) ?? {actor, name: actor.name};
-  const save = await savingThrow(token, "int", 16);
-  if (!save) return false;
-  if (save.success) return toolkit().utils.documentUtils.deleteDocument(document);
-  const remaining = Math.max(0, Number(document.flags?.[MODULE_ID]?.brainStorm?.remainingSaves ?? 10) - 1);
-  if (!remaining) return toolkit().utils.documentUtils.deleteDocument(document);
-  await updateDocumentSafely(document, {[`flags.${MODULE_ID}.brainStorm.remainingSaves`]: remaining});
+  const remaining = Number(document.flags?.[MODULE_ID]?.brainStorm?.remainingSaves ?? 10);
+  return npc.run("npc.poison.repeat",{remaining},{
+    ...savePorts(token),
+    "effect.remove":async ()=>{await toolkit().utils.documentUtils.deleteDocument(document);},
+    "effect.update":async ({remaining})=>{
+      await updateDocumentSafely(document, {[`flags.${MODULE_ID}.brainStorm.remainingSaves`]: remaining});
+    }
+  });
 }
 
 function egoActive(actor) {
-  if (!actor || Number(actor.system?.attributes?.hp?.value ?? 0) <= 0
-    || ["dead", "unconscious"].some(status => actor.statuses?.has?.(status))) return false;
-  return !values(actor.items).some(item => {
-    if (item.type !== "equipment" || !item.system?.equipped) return false;
-    const armorType = String(item.system?.type?.value ?? item.system?.armor?.type ?? "");
-    return ["light", "medium", "heavy", "shield"].includes(armorType);
-  });
+  if(!actor)return false;
+  const hp=Number(actor.system?.attributes?.hp?.value??0);
+  const equipped=values(actor.items).filter(item=>item.type==="equipment"&&item.system?.equipped)
+    .map(item=>String(item.system?.type?.value??item.system?.armor?.type??""));
+  return encounters.runSync("passive.unarmored",{hp:Number.isFinite(hp)?hp:0,equipped,
+    statuses:["dead","unconscious"].filter(k=>actor.statuses?.has?.(k))});
 }
 
 function npcMaintenanceWriter() {
@@ -916,8 +1012,8 @@ export async function reconcileImpenetrableEgo(actor) {
     const match = /^@attributes\.ac\.armor\+@attributes\.ac\.dex\+([+-]?\d+)$/.exec(formula);
     // Only reconcile the known NPC formula or an explicitly declared embedded bonus.
     const embedded = feature?.flags?.[MODULE_ID]?.embeddedEgoAcBonus ?? (match ? Number(match[1]) : null);
-    const delta = feature && ac?.calc === "custom" && embedded !== null
-      ? (egoActive(actor) ? Number(actor.system?.abilities?.cha?.mod ?? 0) : 0) - Number(embedded) : 0;
+    const delta=npc.runSync("npc.ego",{feature:!!feature,custom:ac?.calc==="custom",embedded:embedded===null?null:Number(embedded),
+      active:!!feature&&!!egoActive(actor),charisma:Number(actor.system?.abilities?.cha?.mod??0)});
     if (!delta) { if (effect) await toolkit().utils.documentUtils.deleteDocument(effect); return; }
     const changes = [{key: "system.attributes.ac.bonus", value: String(delta), type: "add", priority: 20}];
     if (effect) {
@@ -951,7 +1047,7 @@ function saveContextText(config, options) {
 function impenetrableEgoAdvantage({actor, document, config, options} = {}) {
   actor ??= document?.actor;
   if (!egoActive(actor) || !options) return;
-  if (/(charm|charmed|fright|frightened|paura|affascinat)/i.test(saveContextText(config, options))) options.advantage = true;
+  if(encounters.runSync("passive.mental",{active:true,context:saveContextText(config,options)}))options.advantage=true;
 }
 
 async function appealToFervent({workflow, document} = {}) {
@@ -963,33 +1059,54 @@ async function appealToFervent({workflow, document} = {}) {
   if (!elathel) return;
   const attacker = tokenDocument(workflow.token);
   if (!attacker || (combatService()?.canSee && !combatService().canSee(elathel.object ?? elathel, attacker.object ?? attacker))) return;
-  const candidates = values(elathel.parent?.tokens).filter(candidate => (
-    candidate?.actor && !sameToken(candidate, elathel) && !sameToken(candidate, attacker)
-    && isAlly(elathel, candidate) && isConscious(candidate.actor) && within(elathel, candidate, 5)
-  ));
-  if (!candidates.length) return;
-  const selection = await toolkit().utils.dialogUtils.selectTargetDialog(
-    document.name,
-    `<p><strong>${escapeHtml(elathel.name)}</strong> è bersaglio di un attacco. Scegli un alleato adiacente con cui scambiare posizione e bersaglio.</p>`,
-    candidates,
-    {type: "one", coverToken: elathel, userId: ownerUserId(document.actor)}
-  );
-  const ally = tokenDocument(selection?.result);
-  if (!ally) return;
-  const first = {x: elathel.x, y: elathel.y, elevation: elathel.elevation};
-  const second = {x: ally.x, y: ally.y, elevation: ally.elevation};
-  const receipt = await reserveResources(document.actor, {reaction: true});
-  if (!receipt) return;
+  let candidates,ally,original,receipt,undo,completed=false;
+  const open=()=>!workflow.aborted&&!workflow.done;
+  const eligible=(t,feet)=>!!t?.actor&&npc.runSync("npc.ally",{self:sameToken(t,elathel),attacker:sameToken(t,attacker),
+    ally:!!isAlly(elathel,t),conscious:isConscious(t.actor),near:within(elathel,t,feet)});
   try {
-    // One scene update validates and commits both positions together.
-    await toolkit().utils.documentUtils.updateEmbeddedDocuments(elathel.parent, "Token", [
-      {_id: elathel.id, ...second}, {_id: ally.id, ...first}
-    ], {teleport: true});
-    await toolkit().utils.workflowUtils.updateTargets(workflow, targetDocuments(workflow).map(target => sameToken(target, elathel) ? ally : target));
+    await encounters.run("reaction.interpose",{attack:true,visible:true},{
+      "reaction.ready":()=>!!canReact(document.actor)&&open(),
+      "target.find":({feet})=>{
+        candidates=values(elathel.parent?.tokens).filter(t=>eligible(t,feet));
+        return candidates.length>0;
+      },
+      "reaction.offer":async()=>!!await offer(workflow,document.actor,{heading:document.name,accept:"Scambia",entries:[{
+        title:candidates.length===1?"Scambia posizione e bersaglio con "+candidates[0].name:"Scambia posizione e bersaglio con un alleato adiacente",value:true
+      }]}),
+      "target.choose":async()=>{
+        if(!open())return false;
+        const selection=candidates.length===1?candidates[0]:await toolkit().utils.dialogUtils.selectTargetDialog(
+          document.name,"Scegli un alleato adiacente sulla mappa.",candidates,
+          {type:"one",coverToken:elathel,userId:ownerUserId(document.actor)}
+        );
+        ally=tokenDocument(selection?.result??selection);
+        return candidates.includes(ally);
+      },
+      "target.valid":({feet})=>{
+        original=targetDocuments(workflow);
+        return eligible(ally,feet)&&original.some(t=>sameToken(t,elathel))&&open();
+      },
+      "reaction.reserve":async()=>!!(receipt=await reserveResources(document.actor,{reaction:true})),
+      "position.swap":async()=>open()&&!!(undo=await swap(elathel,ally,{item:document,workflow})),
+      "event.open":open,
+      "target.redirect":async()=>{
+        await toolkit().utils.workflowUtils.updateTargets(workflow,original.map(t=>sameToken(t,elathel)?ally:t));
+        if(!targetDocuments(workflow).some(t=>sameToken(t,ally)))throw Error("Cambio bersaglio non riuscito.");
+        return open();
+      },
+      "resource.commit":async()=>{await commitResources(receipt);completed=true;}
+    });
   } catch (error) {
-    await toolkit().utils.documentUtils.updateEmbeddedDocuments(elathel.parent, "Token", [{_id: elathel.id, ...first}, {_id: ally.id, ...second}], {teleport: true});
-    await refundResources(receipt);
-    throw error;
+    console.warn("Khuzoe | Appeal",error);
+  } finally {
+    if (receipt&&!completed) {
+      try {
+        if (undo) {
+          try { if (!await undo()) globalThis.ui?.notifications?.warn("Appeal · controlla le posizioni dei due token."); }
+          finally { await toolkit().utils.workflowUtils.updateTargets(workflow,original); }
+        }
+      } finally { await refundResources(receipt); }
+    }
   }
 }
 
@@ -997,125 +1114,230 @@ function incomingDamage(ditem) {
   return appliedDamageAmount(ditem);
 }
 
+// A target only in the summoner's aura has no local protector effect.
+// Both paths can run for one hit, even if a token moved while deciding.
+const protectionOffers = new WeakMap();
+export async function offerSpiritProtection(token,{workflow,damageItem}={}) {
+  const target=tokenDocument(token);
+  if(!target?.actor||!workflow||!damageItem)return;
+  const context={amount:incomingDamage(damageItem),aborted:!!workflow.aborted,transfer:!!workflow.workflowOptions?.khuzoeDamageTransfer,
+    unreducible:!!workflow.workflowOptions?.khuzoeUnreducible};
+  const api=auraApi();
+  if (!api || target.parent!==globalThis.canvas?.scene) return;
+  for (const {token:source} of api.getAuraSources(target.parent,NPC_AURA_IDS.spirit)) {
+    const feature=actorItem(source.actor,NPC_IDS.spiritProtector);
+    if(!feature||!npc.runSync("npc.protect.listen",{...context,manual:!!feature.flags?.[MODULE_ID]?.manualOnly,enabled:!!feature.flags?.cat?.macros?.aura?.length}))continue;
+    if (await useSpiritualProtector({workflow,document:feature,ditem:damageItem,targetToken:target})) return;
+  }
+}
+
 export async function useSpiritualProtector({workflow, document, ditem, targetToken} = {}) {
-  if (workflow?.workflowOptions?.khuzoeDamageTransfer || workflow?.workflowOptions?.khuzoeUnreducible) return false;
   const spirit = document?.actor;
   const spiritToken = sourceTokenForActor(spirit);
-  const protectedTarget = tokenDocument(targetToken);
+  const target = tokenDocument(targetToken);
+  if (!workflow || !spiritToken || !target || !ditem) return false;
   const amount = incomingDamage(ditem);
-  if (!workflow || !spiritToken || !protectedTarget || amount <= 0 || !canReact(spirit)) return false;
-  if (sameToken(spiritToken, protectedTarget)
-    || !isAlly(spiritToken, protectedTarget)
-    || !targetInsideSpiritAura(spiritToken, protectedTarget)) return false;
-  const confirmed = await toolkit().utils.dialogUtils.confirm(
-    document.name,
-    `<p><strong>${escapeHtml(protectedTarget.name)}</strong> sta per subire <strong>${amount}</strong> danni. Farli subire interamente allo Spirito?</p>`,
-    {userId: ownerUserId(spirit)}
-  );
-  if (confirmed !== true) return false;
-  const receipt = await reserveResources(spirit, {reaction: true});
-  if (!receipt) return false;
-
-  // Midi-QOL può sovrascrivere gli update agli attori eseguiti durante
-  // preTargetDamageApplication. Conserviamo quindi il trasferimento sullo
-  // stesso workflow e lo applichiamo solo dopo RollComplete.
+  const native = nativeCombat();
+  const valid=({program="npc.protect.target"}={})=>{
+    const live=!!(native&&target.parent===globalThis.canvas?.scene&&target.parent?.tokens?.get(target.id)===target
+      &&spiritToken.parent===target.parent&&spiritToken.parent.tokens.get(spiritToken.id)===spiritToken
+      &&spiritToken.actor===spirit&&spirit.items.get(document.id)===document);
+    return npc.runSync(program,{amount,current:incomingDamage(ditem),aborted:!!workflow.aborted,same:sameToken(spiritToken,target),
+      ally:!!isAlly(spiritToken,target),native:!!native,live,transferred:!!ditem.mfLilaTransfer,...spiritCoverage(spiritToken,target)});
+  };
+  let receipt, deferred=false, queue;
   try {
-    if (Array.isArray(ditem.damageDetail)) adjustAppliedDamage(ditem, -amount);
-    else toolkit().utils.workflowUtils.negateDamageItemDamage(ditem);
-  } catch (error) { await refundResources(receipt); throw error; }
-  workflowSpiritTransferQueue(workflow, {create: true}).push({
-    status: "pending",
-    item: document,
-    spirit,
-    spiritToken,
-    protectedTarget,
-    amount,
-    receipt
-  });
-  return true;
+    return await npc.run("npc.protect", {
+      amount,
+      transfer:Boolean(workflow.workflowOptions?.khuzoeDamageTransfer),
+      unreducible:Boolean(workflow.workflowOptions?.khuzoeUnreducible)
+    }, {
+      "reaction.ready":({program})=>canReact(spirit,program),
+      "target.valid":valid,
+      "event.claim":()=>{
+        if (!native) return true;
+        const seen=protectionOffers.get(ditem)??new Set();
+        if (seen.has(spirit.uuid)) return false;
+        seen.add(spirit.uuid);
+        protectionOffers.set(ditem,seen);
+        return true;
+      },
+      "reaction.offer":async ({amount})=>native ? Boolean(await offer(workflow,spirit,{
+        heading:document.name,accept:"Proteggi",entries:[{title:"Assorbi "+amount+" danni al posto di "+target.name,value:true}]
+      })) : true===await toolkit().utils.dialogUtils.confirm(
+        document.name,
+        `<p><strong>${escapeHtml(target.name)}</strong> sta per subire <strong>${amount}</strong> danni. Farli subire interamente allo Spirito?</p>`,
+        {userId:ownerUserId(spirit)}
+      ),
+      "reaction.reserve":async ()=>{
+        receipt=await reserveResources(spirit,{reaction:true,workflow});
+        return Boolean(receipt);
+      },
+      "damage.prevent":({amount})=>{
+        // Last live check after payment. Prepare the queue before changing
+        // damage. Prevent and enqueue run synchronously in the same turn.
+        if (!valid() || !isConscious(spirit)) return false;
+        queue=workflowSpiritTransferQueue(workflow,{create:true});
+        if (!Array.isArray(queue) || !Object.isExtensible(queue)) return false;
+        if (Array.isArray(ditem.damageDetail)) adjustAppliedDamage(ditem,-amount);
+        else toolkit().utils.workflowUtils.negateDamageItemDamage(ditem);
+        return true;
+      },
+      "damage.defer":({amount})=>{
+        queue.push({status:"pending",item:document,spirit,spiritToken,protectedTarget:target,ditem,amount,receipt});
+        deferred=true;
+      }
+    });
+  } finally {
+    if (receipt && !deferred) await refundResources(receipt);
+  }
 }
 
 export async function resolveQueuedNpcDamageTransfers({workflow} = {}) {
   const queue = workflowSpiritTransferQueue(workflow);
   if (!queue?.length) return;
-
-  for (const entry of queue.filter(candidate => candidate.status === "pending")) {
+  for (const entry of queue) {
     if (entry.status !== "pending") continue;
     entry.status = "processing";
-    let applied = false;
-    try {
-      applied = await applyResolvedDamage(entry.spirit, entry.amount, {sourceItem: entry.item, token: entry.spiritToken});
-    } catch (error) {
-      console.error(`${MODULE_TITLE} | Protettore Spirituale: trasferimento non riuscito.`, error);
-    }
-
-    if (applied) {
-      entry.status = "applied";
+    const native=nativeCombat();
+    const status=await npc.run("npc.transfer",{
+      amount:entry.amount,native:!!native,applied:!native||!!entry.ditem?.applied,included:!!workflow.damageList?.includes(entry.ditem),conscious:!native||isConscious(entry.spirit)
+    },{
+      "damage.pure":async ({recipient,amount})=>{
+        const isSource=recipient==="source";
+        const token=isSource?entry.spiritToken:entry.protectedTarget;
+        const actor=isSource?entry.spirit:entry.protectedTarget.actor;
+        try {
+          if (!native) return Boolean(await applyResolvedDamage(actor,amount,{sourceItem:entry.item,token}));
+          if (token?.parent?.tokens?.get(token.id)!==token || token.actor!==actor) return false;
+          const {pure}=await import("./mf-lila-damage.mjs");
+          return Boolean(await pure(actor,amount,workflow));
+        } catch (error) {
+          console.error(MODULE_TITLE+" | Protettore Spirituale · "+recipient,error);
+          return false;
+        }
+      },
+      "resource.commit":async ()=>{
+        entry.status="applied";
+        if (native) await commitResources(entry.receipt);
+      },
+      "resource.refund":async ()=>{await refundResources(entry.receipt);}
+    });
+    entry.status=status;
+    if (status==="applied") {
       await createChat(entry.item, `<p>Lo Spirito subisce <strong>${entry.amount}</strong> danni al posto di <strong>${escapeHtml(entry.protectedTarget.name)}</strong>.</p>`, entry.spirit);
-      continue;
-    }
-
-    let restored = false;
-    try {
-      restored = await applyResolvedDamage(entry.protectedTarget.actor, entry.amount, {sourceItem: entry.item, token: entry.protectedTarget});
-    } catch (error) {
-      console.error(`${MODULE_TITLE} | Protettore Spirituale: ripristino sul bersaglio non riuscito.`, error);
-    }
-    entry.status = restored ? "restored" : "failed";
-    await refundResources(entry.receipt);
-    if (restored) {
+    } else if (status==="restored") {
       khuzoeLog.warn(`${entry.item.name}: trasferimento non riuscito; il danno è stato applicato al bersaglio originale.`);
-    } else {
+    } else if (status==="failed") {
       khuzoeLog.error(`${entry.item.name}: impossibile applicare il danno. Controlla la console.`);
     }
   }
 }
 
-async function radiantExplosion(item) {
-  return withDocumentLock(item, "radiant-explosion", async () => {
-    if (item.flags?.[MODULE_ID]?.radiantExplosion?.triggered) return;
-    // Lo Spirito è già morto quando l'esplosione si risolve: non deve potersi
-    // auto-curare attraverso la propria aura (o quella sovrapposta di Na'Niss).
-    const targets = eligibleAuraTargets(globalThis.canvas?.scene, {includeInactiveSource: true, sourceActor: item.actor})
-      .filter(target => target.actor?.uuid !== item.actor?.uuid && target.actor?.id !== item.actor?.id);
-    const state = structuredClone(item.flags?.[MODULE_ID]?.radiantExplosion ?? {});
-    if (!Number.isFinite(state.total)) state.total = Number((await rollFormula("4d6", item.actor)).total);
-    state.completed ??= [];
-    await updateDocumentSafely(item, {[`flags.${MODULE_ID}.radiantExplosion`]: state});
-    for (const target of targets) {
-      const key = target.actor.uuid ?? target.actor.id;
-      if (state.completed.includes(key)) continue;
-      await applyHealing(item, target, state.total, {maximizeFormula: "4d6"});
-      state.completed.push(key);
-      await updateDocumentSafely(item, {[`flags.${MODULE_ID}.radiantExplosion`]: state});
-    }
-    await updateDocumentSafely(item, {[`flags.${MODULE_ID}.radiantExplosion.triggered`]: true});
+function healingFeatures(actor) {
+  const active=values(actor.effects).filter(e=>!e.disabled&&!e.isSuppressed&&e.active!==false&&!e.duration?.expired);
+  const flag=actor.flags?.["midi-qol"]?.grants?.max?.damage?.heal;
+  return {maximumFlag:typeof flag==="object"?null:flag??null,
+    effects:active.map(e=>e.flags?.cat?.identifier??null),expanded:active.map(e=>e.flags?.[MODULE_ID]?.expandedSpell?.identifier??null)};
+}
+async function radiantExplosion(item,scene=globalThis.canvas?.scene) {
+  return withDocumentLock(item,"radiant-explosion",async()=>{
+    const state=structuredClone(item.flags?.[MODULE_ID]?.radiantExplosion??{});
+    state.completed??=[];
+    const field="flags."+MODULE_ID+".radiantExplosion";
+    const write=async()=>{await updateDocumentSafely(item,{[field]:state});};
+    const native=!!nativeCombat(),restored=[],completed=new Set(state.completed);
+    const ports={
+      "program.run":({program,input})=>npc.run(program,input,ports),
+      "dice.roll":async({formula})=>Number((await rollFormula(formula,item.actor)).total),
+      "checkpoint.write":async({total})=>{state.total=total;await write();},
+      "target.each":async({program,input,includeInactiveSource})=>{
+        const targets=eligibleAuraTargets(scene,{includeInactiveSource,sourceActor:item.actor});
+        for(const target of targets){
+          const actor=target.actor,key=actor.uuid??actor.id,hp=actor.system?.attributes?.hp;
+          const sameActor=actor===item.actor||actor.uuid===item.actor.uuid||Boolean(actor.id&&actor.id===item.actor.id);
+          const gained=await npc.run(program,{
+            ...input,sameActor,completed:completed.has(key),native,wounded:!native,hp:hp?.value??null,hpMax:hp?.effectiveMax??hp?.max??null,
+            ...native?healingFeatures(actor):{}
+          },{
+            "healing.grant":async({amount,formula})=>{
+              if(!native)return applyHealing(item,target,amount,{maximizeFormula:formula});
+              // Use the recipient’s native immunity and effective HP calculation.
+              const before=hp.value;
+              await actor.applyDamage([{type:"healing",value:amount}]);
+              return actor.system.attributes.hp.value-before;
+            },
+            "checkpoint.complete":async()=>{
+              completed.add(key);state.completed.push(key);await write();
+            }
+          });
+          if(native&&gained>0)restored.push(escapeHtml(target.name)+" +"+gained);
+        }
+        return restored.length;
+      },
+      "checkpoint.finish":async({triggered})=>{await updateDocumentSafely(item,{[field+".triggered"]:triggered});},
+      "healing.summary":({formula,total})=>createChat(item,"<p>"+formula+" · <strong>"+total+" PF</strong></p><p>"+restored.join(" · ")+"</p>")
+    };
+    await npc.run("npc.burst.apply",{native,triggered:!!state.triggered,total:Number.isFinite(state.total)?state.total:null},ports);
   });
 }
 
 async function detectRadiantExplosion({document, item} = {}) {
+  if (nativeCombat()) return; // the primary GM reacts to committed HP changes
   const feature = document?.documentName === "Item" ? document : item;
   if (!feature?.actor || Number(feature.actor.system?.attributes?.hp?.value ?? 1) > 0) return;
   return radiantExplosion(feature);
 }
 
+// A manual template can share all the features of the actual summon.
+// Only the primary GM may retire the disposable actor created for this cast.
+export async function finishSpirit(actor) {
+  const explosion=actorItem(actor,NPC_IDS.spiritExplosion);
+  if (!explosion || !nativeCombat() || !npcMaintenanceWriter()) return;
+  const manager=toolkit().lib?.constants?.summons;
+  const record=manager?.getSummonData?.(actor);
+  const owner=actor.flags?.[MODULE_ID]?.npcSummonerUuid;
+  const summoned=owner && record?.ownerUuid===owner && record.actor===actor &&
+    record.source?.startsWith(owner+".Item.") && actor.flags?.[MODULE_ID]?.summonedByKhuzoe?.source===record.source;
+  if (!summoned) {
+    if (sourceTokenForActor(actor)) await radiantExplosion(explosion);
+    return;
+  }
+  return withDocumentLock({uuid:owner},"mf-spirit",async()=>{
+    const lifecycle=()=>npc.runSync("npc.spirit.retire",{
+      unchanged:game.actors.get(actor.id)===actor&&manager.getSummonData(actor)?.source===record.source,
+      hp:Number(actor.system.attributes.hp.value),dead:!!actor.statuses?.has("dead"),triggered:!!explosion.flags?.[MODULE_ID]?.radiantExplosion?.triggered});
+    if (!lifecycle().ready) return;
+    const scene=values(game.scenes).find(s=>values(s.tokens).some(t=>t.actorId===actor.id));
+    if (!scene || !auraApi({notify:true})) return;
+    await radiantExplosion(explosion,scene);
+    if(lifecycle().retire)await manager.deleteSummon(record);
+  });
+}
+
 export async function handleHomebrewNpcActorUpdate(actor, changes) {
   await reconcileImpenetrableEgo(actor);
+  if (nativeCombat() && !npcMaintenanceWriter()) return;
   if (!foundry.utils.hasProperty(changes ?? {}, "system.attributes.hp.value")) return;
   const hp = Number(actor.system?.attributes?.hp?.value ?? 0);
   const explosion = actorItem(actor, NPC_IDS.spiritExplosion);
-  if (explosion) {
-    if (hp <= 0) await radiantExplosion(explosion);
-    else if (explosion.flags?.[MODULE_ID]?.radiantExplosion) {
-      await updateDocumentSafely(explosion, {[`flags.${MODULE_ID}.radiantExplosion`]: {triggered: false, total: null, completed: []}});
-    }
-  }
-  if (hp > 0) return;
+  const outcome=npc.runSync("npc.burst.trigger",{hp,hasExplosion:!!explosion,native:!!nativeCombat(),
+    saved:!!explosion?.flags?.[MODULE_ID]?.radiantExplosion,dead:!!actor.statuses?.has?.("dead")});
+  if(outcome.explode)return nativeCombat()?finishSpirit(actor):radiantExplosion(explosion);
+  if(outcome.reset)await updateDocumentSafely(explosion,{["flags."+MODULE_ID+".radiantExplosion"]:structuredClone(outcome.cleared)});
+  if(outcome.dismiss)return dismissNpcSpirit(actor);
+}
+
+export async function dismissNpcSpirit(actor) {
   const summonFeature = actorItem(actor, NPC_IDS.nanissSummon);
   const manager = toolkit()?.lib?.constants?.summons;
   if (!summonFeature || !manager) return;
-  for (const summon of manager.getSummonsBySource(summonFeature)) await manager.deleteSummon(summon);
+  return withDocumentLock(actor,"mf-spirit",async()=>{
+    for (const summon of manager.getSummonsBySource(summonFeature)) await manager.deleteSummon(summon);
+  });
 }
+
+export const receivesNanissHealing=(actor,target)=>targetInsideAuras(target,{sourceActor:actor});
 
 function preserveExistingNpcItem(item, changes) {
   const sourceCat = structuredClone(changes?.flags?.cat ?? {});

@@ -1,6 +1,6 @@
 import {toolkit} from "../runtime/provider.mjs";
 import {restoreGroup} from "./restoration.mjs";
-import {validAction,healingFormula} from "./book.mjs";
+import {bindingRoute,linkable,healingFormula} from "../blocks/manual.mjs";
 import {recipients} from "./dispatch.mjs";
 import {independent} from "./targets.mjs";
 import {runSyntheticActivityData} from "../activity-compat.mjs";
@@ -8,7 +8,7 @@ import {runSyntheticActivityData} from "../activity-compat.mjs";
 const bindings=new Map();
 const scope="khuzoe-automations", setting="activityBindings";
 export const groups=["targets","failedSaves","hitTargets","self"];
-export const linkable=op=>validAction(op)&&["damage","healSpell","condition","roll"].includes(op[0]);
+export {linkable};
 const id=(item,activity)=>item.uuid+"#"+activity.id;
 // Exact provenance and activity identity only. An NPC's embedded item can
 // inherit the compendium of that specific NPC if embedded ids are stable.
@@ -47,7 +47,7 @@ export function hasDamage(activity){
 export function bindingFor(item,activity){
   const b=bound(item,activity);
   if(!b)return;
-  const ops=hasDamage(activity)?b.ops.filter(op=>!["damage","healSpell"].includes(op[0])):b.ops;
+  const ops=hasDamage(activity)?b.ops.filter(op=>bindingRoute(op,true)):b.ops;
   if(!ops.length)return;
   return {id:"collegamento",group:b.group,ops};
 }
@@ -93,15 +93,16 @@ export async function resolveBinding(input){
   if(!tokens.length||cancelled())return;
   for(const op of rule.ops){
     const [kind,a,type]=op;
-    if(kind==="condition")statuses.push(a);
-    else if(kind==="roll") {
+    const route=bindingRoute(op);
+    if(route==="condition")statuses.push(a);
+    else if(route==="roll") {
       const result=await new Roll(a).evaluate();
       if(cancelled())return;
       await result.toMessage({speaker:ChatMessage.getSpeaker({actor:item.actor})});
     } else {
       const formula=kind==="healSpell"?healingFormula(op,level,abilityMod):a;
       const label=kind==="healSpell"?"healing":type;
-      const parts=["healing","temphp"].includes(label)?heals:damage;
+      const parts=route==="heal"?heals:damage;
       parts.push({custom:{enabled:true,formula},number:null,denomination:0,types:[label],bonus:"",scaling:{mode:"",number:null}});
     }
   }

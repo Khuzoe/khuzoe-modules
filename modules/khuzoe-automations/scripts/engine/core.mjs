@@ -1,5 +1,7 @@
 // The rule compiler has no dependency on Foundry. Only named operations
 // supplied by the host can run. Rules contain data, never JavaScript expressions.
+import {compile} from "../blocks/core.mjs";
+import {catalogAction,catalogPhase} from "../blocks/catalog.mjs";
 export const CANCEL = Symbol("cancel");
 export const REJECTED = Symbol("rejected");
 export const EVENTS = Object.freeze(["beforeUse", "prepare", "damageBonus", "finish"]);
@@ -37,26 +39,31 @@ function compileStep(step, services, label) {
   action.validate?.(params);
   if (cost && !action.payable) throw Error(label + " · costo incompatibile");
   if (!cost && action.payable) throw Error(label + " · manca il costo");
-  return async context => {
+  const op=catalogAction(step).op;
+  return async (context,plans,{program,isolate,suggested,limit}) => {
     const targets = select(context);
-    if (step.suggested) services.advise?.(context.workflow, targets.length, step.suggested);
-    const count = Math.min(targets.length, step.limit ?? Infinity);
+    if (suggested) services.advise?.(context.workflow, targets.length, suggested);
+    const count = Math.min(targets.length, limit ?? Infinity);
     const apply = async (target, i) => {
       if (context.stopped()) return;
       const current = {...context, target, index: i + 1};
-      if (condition && !condition(current)) return;
       try {
-        const run = () => action.run(current, params);
-        const result = cost ? await cost(current, run) : await run();
-        if (result === REJECTED) { context.partial(); services.failure(current); }
-        if (result === CANCEL) return CANCEL;
+        return await plans.run(program,{},{
+          "condition.test":()=>!!condition(current),
+          [op]:async({params})=>{
+            const run=()=>action.run(current,params);
+            const result=cost?await cost(current,run):await run();
+            if(result===REJECTED){context.partial();services.failure(current);}
+            return result===CANCEL?"cancel":null;
+          }
+        });
       } catch (error) {
-        if (!step.isolate) throw error;
+        if (!isolate) throw error;
         context.partial();
         services.failure(current, error);
       }
     };
-    if (step.isolate) {
+    if (isolate) {
       // Only independent targets run in parallel. Each target has its own lock
       // and compensation; a failure cannot roll back a successful sibling.
       const selected = count === targets.length ? targets : targets.slice(0, count);
@@ -65,7 +72,7 @@ function compileStep(step, services, label) {
       return;
     }
     for (let i = 0; i < count; i++) {
-      if (await apply(targets[i], i) === CANCEL) return CANCEL;
+      if (await apply(targets[i], i) === "cancel") return "cancel";
     }
   };
 }
@@ -87,13 +94,18 @@ export function compileCatalog(definitions, services) {
     const plans = new Map();
     for (const [event, steps] of Object.entries(events)) {
       if (!Array.isArray(steps) || !steps.length) throw Error(key + " · evento vuoto " + event);
-      plans.set(event, steps.map(step => compileStep(step, services, key + "/" + event)));
+      const adapters=steps.map(step=>compileStep(step,services,key+"/"+event));
+      const [entry,...children]=catalogPhase(rule,event);
+      const runner=compile([entry,...children]);
+      const byId=new Map(children.map(({id},i)=>[id,adapters[i]]));
+      plans.set(event,async context=>runner.run(entry.id,{},{
+        "target.each":args=>context.stopped()?"cancel":byId.get(args.program)(context,runner,args)
+      }));
     }
     const execute = async (event, context) => {
-      for (const run of plans.get(event) ?? []) {
-        if (context.stopped()) return;
-        if (await run({...context, rule, event}) === CANCEL) return CANCEL;
-      }
+      if (context.stopped()) return;
+      const result=await plans.get(event)?.({...context,rule,event});
+      if(result==="cancel")return CANCEL;
     };
     rules.set(key, Object.freeze({rule, execute}));
   }

@@ -6,6 +6,7 @@ import {createRegistry} from "../scripts/runtime/registry.mjs";
 import {bindEvents} from "../scripts/runtime/events.mjs";
 import {Flow} from "../scripts/runtime/combat-flow.mjs";
 import {combatUtils,tokenUtils} from "../scripts/runtime/scene.mjs";
+import {useRuntime} from "../scripts/runtime/provider.mjs";
 
 const scope="khuzoe-automations",reg=createRegistry();
 // Foundry deepClone retains class instances, including the live Flow.
@@ -184,4 +185,62 @@ assert.deepEqual(order,["damage"]);
 assert.equal(hp(),32);
 assert.equal(inspiration.system.uses.spent,0);
 assert.equal(choices.length,0);
+// Same attack in the Khuzoe-only runtime. Both the NPC's movement and HP
+// must be committed by the GM. The player still pays for exactly one die.
+useRuntime(cat);
+const player=Object.assign(game.user,{active:true,isGM:false,character:bard,viewedScene:scene.id});
+const gm={id:"gm",active:true,isGM:true};
+game.users.set(gm.id,gm);game.users.set(player.id,player);game.users.activeGM=gm;
+const handlers=new Map(),commands=[];
+globalThis.socketlib={registerModule:()=>({
+  register(name,fn){handlers.set(name,fn);},
+  async executeAsUser(name,id,action,payload){
+    const sender=game.user;
+    game.user=game.users.get(id);
+    if(name==="khuzoeCombat"&&["hp","forcedMotion"].includes(action))commands.push(action);
+    try{return await handlers.get(name).call({socketdata:{userId:sender.id}},action,structuredClone(payload));}
+    finally{game.user=sender;}
+  }
+})};
+Hooks.callAll("socketlib.ready");
+scene.grid={size:100,distance:5,units:"ft"};
+scene.dimensions={sceneWidth:1200,sceneHeight:800};
+scene.tokens=new Map([bard,foe].map((a,i)=>{
+  a.documentName="Actor";
+  a.testUserPermission=u=>a===bard||u.isGM;
+  Object.defineProperty(a,"isOwner",{get(){return a.testUserPermission(game.user);}});
+  Object.assign(a.token,{x:100+i*100,y:100,width:1,height:1,
+    object:{document:a.token,id:a.token.id,actor:a,checkCollision:()=>false}});
+  return [a.token.id,a.token];
+}));
+foe.token.move=async(p,opts)=>{
+  assert.equal(game.user,gm);
+  assert.equal(opts.khuzoeForced,true);
+  assert.equal(p.action,"displace");
+  foe.token.x=p.x;foe.token.y=p.y;
+  return true;
+};
+activity.activation.type="action";
+game.combat.round++;
+choices.push("mobile",true);
+const originalPosts=published.length;
+await start({auto:true});
+assert.deepEqual(order,["Blade Flourish","damage","Mobile Flourish"]);
+assert.deepEqual(commands,["forcedMotion","hp"]);
+assert.equal(foe.token.x,440);
+assert.equal(foe.token.y,100);
+assert.equal(hp(),25);
+assert.equal(inspiration.system.uses.spent,1);
+assert.equal(published.length,originalPosts+1);
+assert.equal(game.user,player);
+game.combat.round++;
+foe.token.object.checkCollision=()=>true;
+commands.length=0;
+choices.push("mobile",true);
+await start({auto:true});
+assert.deepEqual(commands,["forcedMotion","hp"]);
+assert.equal(foe.token.x,440);
+assert.equal(hp(),25);
+assert.equal(inspiration.system.uses.spent,2);
+assert.equal(published.length,originalPosts+2);
 console.log("Blade Flourish · native damage, chat, effects and cancellation OK");

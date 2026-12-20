@@ -1,10 +1,10 @@
 import {khuzoeLog} from "../diagnostics.mjs";
-import {list,scope,state,live,context,doc,caster,affect,hp,choose,escape,throwDice,resolveRoll,save,tell,advance,discard,prompt,logFailure} from "./spell-tools.mjs";
+import {list,scope,state,live,context,caster,affect,choose,escape,resolveRoll,save,tell,advance,discard,logFailure} from "./spell-tools.mjs";
 import {withDocumentLock} from "../operation-locks.mjs";
 import {recipients} from "./dispatch.mjs";
 import {standardRule} from "./standard.mjs";
-import {charges} from "./spell-plans.mjs";
-import {condition} from "./effect-adapter.mjs";
+import {plans as commandsPlan} from "../blocks/follow.mjs";
+import {plans as specialPlans,specialId} from "../blocks/follow-special.mjs";
 import {cleanse} from "./operations.mjs";
 
 const session={};
@@ -24,10 +24,10 @@ export function registerCommands(allowed,create,execute){
 }
 export async function makeCommands(i,s,extra={}){
  if(!s.commands?.length||i.cancelled())return;
- const remaining=charges(i,s);
+ const remaining=s.remaining??undefined;
  if(remaining===0)return;
  const owner=caster(i);
- const [effect]=await affect(i,owner,{suffix:"-actions",seconds:s.seconds||(["glyph-of-warding","symbol","linked-glyphs","drawmijs-instant-summons"].includes(i.rule.id)?0:60),concentration:s.concentration,label:"Azioni",tick:s.tick==="charge"?"charge":undefined},
+ const [effect]=await affect(i,owner,{suffix:"-actions",seconds:s.seconds,concentration:s.concentration,label:"Azioni",tick:s.tick??undefined},
   {controls:true,option:i.option,remaining,linked:extra.linked,selected:i.targets.map(t=>t.uuid).filter(Boolean)});
  if(!effect)return;
  const message=await ChatMessage.create({speaker:ChatMessage.getSpeaker({actor:i.item.actor}),
@@ -53,83 +53,81 @@ export async function useCommand(id,index){
    const i=context(item,rule,e,session.create);
    i.caption=cmd.label;
    i.targets=recipients(game.user.targets);
-   if(!i.targets.length&&(cmd.heal||cmd.roll||cmd.statuses||cmd.move||["escape","grip","break","strength","maze","hitDice"].includes(cmd.mechanic))){
-     if(cmd.heal)i.targets=[caster(i)];
-     else return tell(i,"Seleziona le pedine per l’azione.",true);
-   }
+   i.manualCommand=true;
    const result=await session.execute(i,cmd);
    if(result===false||i.cancelled())return;
    if(result?.errors?.length)throw result.errors[0];
-   if(st.remaining!=null){
-      const left=Math.max(0,st.remaining-1);
-      await advance(e,{remaining:left});
-      await tell(i,cmd.label+" · "+left+" usi residui",true);
-      if(!left){
-        if(rule.id==="produce-flame"){
-           const glow=list(e.parent.effects).find(x=>x.origin===e.origin&&state(x)?.identifier===rule.id);
-           await discard(glow);
-        }
-        await discard(e);
-      }
-   }
+   await commandsPlan.run("follow.settle",{completed:true,remaining:st.remaining??null,endSource:!!cmd.endSource},{
+     "resource.update":({remaining})=>advance(e,{remaining}),
+     "resource.report":({remaining})=>tell(i,cmd.label+" · "+remaining+" usi residui",true),
+     "effect.remove":({group})=>discard(group==="actions"?e:
+       list(e.parent.effects).find(x=>x.origin===e.origin&&state(x)?.identifier===rule.id))
+   });
  });
 }
+// Target iteration remains serial. The second player must not receive a save
+// prompt while the first one is still resolving, and effects are actor-local.
+async function targetCommand(i,t,program,facts){
+ let effect;
+ await specialPlans.run(program,facts,{
+   "effect.find":({activeOnly,controls})=>{
+     effect=list(t.actor.effects).find(x=>x.origin===i.item.uuid&&(!activeOnly||live(x))
+       &&state(x)?.library&&Boolean(state(x).controls)===controls);
+     return Boolean(effect);
+   },
+   "effect.remove":()=>discard(effect),
+   "check.roll":async ({ability,dc})=>{
+     const rolls=await t.actor.rollAbilityCheck({ability},{target:dc},{create:true});
+     const total=(rolls?.[0]??rolls)?.total;
+     return total==null?null:total>=dc;
+   },
+   "save.roll":({ability,dc})=>save(i,t,ability,dc),
+   "effect.apply":spec=>affect(i,t,spec),
+   "condition.clear":({statuses,all})=>cleanse(i,t,statuses,all)
+ });
+}
+
 export async function commandSpecial(i,s){
- const owner=caster(i),e=i.effect,st=state(e);
- switch(s.mechanic){
- case "linked":{
-   const link=st.linked&&await fromUuid(st.linked);
-   if(!link||link.actor!==i.item.actor||link.type!=="spell")return false;
-   const activity=await choose(i,"Attività custodita",list(link.system.activities));
-   if(!activity)return false;
-   return activity.use({consume:{spellSlot:false,resources:false,action:false}});
- }
- case "potion":{
-   const a=i.item.actor;
-   const model=await choose(i,"Modello di pozione",list(a.items).filter(x=>x.type==="consumable"&&x.system.type?.value==="potion"));
-   if(!model)return false;
-   const copy=model.toObject();delete copy._id;
-   copy.system.quantity=1;copy.name+=" · "+i.item.name;
-   copy.flags??={};copy.flags[scope]={conjured:i.item.uuid};
-   return a.createEmbeddedDocuments("Item",[copy]);
- }
- case "weaponRoll":{
-   const item=await choose(i,"Arma",list(i.item.actor.items).filter(t=>t.type==="weapon"));
-   if(!item)return false;
-   return item.use();
- }
- case "escape":{
-   const stat=s.stat;
-   for(const t of i.targets){
-     const effect=list(t.actor.effects).find(x=>x.origin===i.item.uuid&&live(x)&&state(x)?.library&&!state(x).controls);
-     if(effect&&await save(i,t,stat))await discard(effect);
-   }
-   return;
- }
- case "strength":case "maze":{
-   for(const t of i.targets){
-     const maze=s.mechanic==="maze",target=maze?20:i.dc+(i.level>=6?10:i.level>=4?5:0);
-     const rolls=await t.actor.rollAbilityCheck({ability:maze?"int":"str"},{target},{create:true});
-     if(maze&&(rolls?.[0]??rolls)?.total>=target){
-       const fx=list(t.actor.effects).find(x=>x.origin===i.item.uuid&&state(x)?.library&&!state(x)?.controls);
-       await discard(fx);
+ const program=specialId(s.mechanic);
+ if(!program)return;
+ const owner=caster(i),e=i.effect,st=state(e),actor=i.item.actor;
+ const facts={dc:i.dc==null?null:Number(i.dc),level:Number(i.level??0),stat:s.stat??null,count:i.targets?.length??0,
+   elapsed:Number(st?.elapsed??0),linked:st?.linked??null};
+ // Opaque results stay local, preserving native cancellation and return types.
+ let selected,activity,nativeResult;
+ const result=await specialPlans.run(program,facts,{
+   "item.resolve":async ({uuid})=>{
+     selected=await fromUuid(uuid);
+     return selected?{sameActor:selected.actor===actor,type:selected.type??null}:null;
+   },
+   "activity.choose":async ({prompt})=>{
+     activity=await choose(i,prompt,list(selected.system.activities));
+     return Boolean(activity);
+   },
+   "activity.use":async config=>{nativeResult=await activity.use(structuredClone(config));},
+   "item.choose":async ({type,subtype,prompt})=>{
+     selected=await choose(i,prompt,list(actor.items).filter(x=>x.type===type&&(!subtype||x.system.type?.value===subtype)));
+     return Boolean(selected);
+   },
+   "item.use":async ()=>{nativeResult=await selected.use();},
+   "item.copy":async ({quantity,appendOrigin,conjured})=>{
+     const copy=selected.toObject();
+     delete copy._id;
+     copy.system.quantity=quantity;
+     if(appendOrigin)copy.name+=" · "+i.item.name;
+     if(conjured){
+       copy.flags??={};
+       copy.flags[scope]={conjured:i.item.uuid};
      }
-   }
-   return;
- }
- case "break":
-   for(const t of i.targets)await cleanse(i,t,["charmed","frightened","possessed"],true);
-   return;
- case "grip":for(const t of i.targets)await affect(i,t,{statuses:["restrained"],seconds:6});return;
- case "dash":return affect(i,owner,{suffix:"-dash",seconds:6,changes:[["speedFactor",2]],expiry:["turnEnd"]});
- case "zephyr":return affect(i,owner,{suffix:"-strike",seconds:6,changes:[["weaponAdvantage"],["weaponDamage","1d8[force]"],["speed",30]],expiry:["1Attack","turnEnd"]});
- case "fortune":return affect(i,owner,{suffix:"-boon",seconds:6,changes:[["attackAdvantage"],["saveAdvantage","all"],["checkAdvantage","all"]],expiry:["1Attack","1Save","1Check"]});
- case "fatigue":return save(i,owner,"con",15);
- case "detonate":{
-   if(!i.targets.length)return false;
-   const result=await resolveRoll(i,{save:"dex",half:true,damage:[[12+(st.elapsed??0),6,"fire",1]]});
-   if(result)await discard(e);
-   return !!result;
- }
- }
+     nativeResult=await actor.createEmbeddedDocuments("Item",[copy]);
+   },
+   "target.each":async ({program})=>{
+     for(const t of i.targets)await targetCommand(i,t,program,facts);
+   },
+   "save.roll":({ability,dc})=>save(i,owner,ability,dc),
+   "effect.apply":async spec=>{nativeResult=await affect(i,owner,spec);},
+   "roll.resolve":async spec=>Boolean(await resolveRoll(i,spec)),
+   "effect.remove":()=>discard(e)
+ });
+ return result??nativeResult;
 }

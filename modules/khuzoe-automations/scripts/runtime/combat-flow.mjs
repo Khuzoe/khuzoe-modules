@@ -1,3 +1,4 @@
+import {mechanics} from "./mechanics.mjs";
 import {publishResolution,markResolvedEffects} from "./card-resolution.mjs";
 import {fixedSpellSlot,isSpellFollowUp} from "../activity-keys.mjs";
 import {prepareRollSenses} from "../sense-ranges.mjs";
@@ -31,6 +32,7 @@ const queue=actionQueue(notice);
 const open=new Map(),preparing=new Map();
 // Keep optional roll handlers off the data D&D5e copies to a dialog. Each
 // attempt (including a retry after Cancel) gets its own config and callback.
+import {continueRoll,readyForDamage,advanceCast} from "../mf-offer.mjs";
 const damageSteps=new WeakMap();
 const counters={started:0,completed:0,aborted:0,errors:0,attacks:0,damage:0,saves:0};
 const profile=Object.freeze({autoApplyDamage:"yesCard",enforceReactions:"all",reactionTimeout:30,autoCheckHit:"all",
@@ -57,7 +59,7 @@ function targets(activity,options){
 function defaultType(a){
  return a?.type==="heal"?values(a.healing?.types)[0]??"healing":values(a?.damage?.parts?.[0]?.types)[0]??"none";
 }
-const stage=(w,name)=>{w.phase=name;};
+const stage=(w,name)=>{if(name==="attack")readyForDamage(w);w.phase=name;};
 export class Flow {
  constructor(a,usage={}){
    this.id=foundry.utils.randomID();this.phase="start";this.userId=game.user.id;
@@ -88,7 +90,7 @@ export class Flow {
  }
  queueTargetSaveRoll({target,rollInfo}){
    const ability=rollInfo.abilities[0];
-   return {promise:requestRoll(target.actor,"save",ability,{origin:this.itemCardId&&!doc(target)?.hidden?{source:this.itemCardId,target:uuid(target)}:undefined,dc:this.castData.saveDC,advantage:saveAdvantage(this,target.actor,ability)||magicWard(target.actor,this)})};
+   return {promise:requestRoll(target.actor,"save",ability,{origin:this.itemCardId&&!doc(target)?.hidden?{source:this.itemCardId,target:uuid(target)}:undefined,dc:this.castData.saveDC,magic:this.item?.type==="spell",advantage:saveAdvantage(this,target.actor,ability)||magicWard(target.actor,this)||mechanics.advantage(this,target.actor)})};
  }
 }
 function remember(w){
@@ -106,7 +108,7 @@ function forget(w){
 }
 async function abort(w){
  if(w.done)return;
- w.aborted=true;w.done=true;stage(w,"aborted");counters.aborted++;forget(w);
+ w.aborted=true;w.done=true;continueRoll(w);stage(w,"aborted");counters.aborted++;forget(w);
  await signal("preAbort",w);
  await signal("postCleanup",w);
 }
@@ -197,7 +199,7 @@ async function attack(w,roll,config){
    if(w.aborted||w.done){await abort(w);return [];}
    await onMiss(w);
    if(!hasDamage(w.activity)){await finish(w);return w.attackRolls;}
-   stage(w,"damage");
+   readyForDamage(w);stage(w,"damage");
    if(w.targets.size)notice(w.item.name+" · "+w.attackTotal+" · "+w.hitTargets.size+" su "+w.targets.size+" colpiti");
    if(w.reactionUnconfirmed){
      queue.drop(w,"Richiesta sospesa. Puoi tirare i danni dalla scheda in chat.");
@@ -220,6 +222,7 @@ function damageNow(w){
  return w.activity.rollDamage({workflow:w},dialog,{create:true,data:{"flags.dnd5e.originatingMessage":w.itemCardId}});
 }
 async function damage(w,roll,config){
+ if(w.phase==="checking"||w.phase==="attacking")continueRoll(w);
  if(w.phase==="attack")return roll(); // free roll before an attack
  return queue.run(w,async()=>{
    if(w.phase!=="damage")return [];
@@ -324,16 +327,17 @@ async function use(w,wrapped,usage,dialog,message){
  await consume(spell,"spell");
  await spendAction(w);
  w.fast=!!(o.fastForward||o.fastForwardAttack||options.autoFastDamage||options.fastForwardAttack||options.fastForwardDamage);
- w.autoDamage=["always","onHit"].includes(options.autoRollDamage)||options.autoRollDamage===true||options.khuzoeInternalActivity||!w.itemCardId;
+ readyForDamage(w);
+ w.autoDamage=w.mfNext==="rollDamage"||["always","onHit"].includes(options.autoRollDamage)||options.autoRollDamage===true||options.khuzoeInternalActivity||!w.itemCardId;
  if(w.activity.type==="attack"){
    stage(w,"attack");
-   if(options.autoRollAttack||options.khuzoeInternalActivity||!w.itemCardId||w.item.type==="spell"&&w.item.system?.identifier==="spiritual-weapon")
+   if(w.mfNext==="rollAttack"||options.autoRollAttack||options.khuzoeInternalActivity||!w.itemCardId||w.item.type==="spell"&&w.item.system?.identifier==="spiritual-weapon")
      await w.activity.rollAttack({workflow:w},{configure:!w.fast},{create:true,data:{"flags.dnd5e.originatingMessage":w.itemCardId}});
  }else{
    await saves(w);
    if(!reserveAid(w)&&hasDamage(w.activity)){
      stage(w,"damage");
-     if(w.autoDamage)await damageNow(w);
+     if(w.autoDamage||w.mfNext==="rollDamage"){readyForDamage(w);await damageNow(w);}
    }else await finish(w);
  }
  return results;
@@ -413,6 +417,7 @@ function installUse(){
  Hooks.on("renderChatMessageHTML",markResolvedSaves);
  Hooks.on("renderChatMessageHTML",markResolvedEffects);
  Hooks.on("dnd5e.preRollDamageV2",tollDamage);
+ Hooks.on("dnd5e.preActivityConsumption",(_a,usage)=>mechanics.valid(preparing.get(usage?.khuzoeFlowId),usage));
  Hooks.on("dnd5e.preRollV2",(config,dialog)=>{
    if(config?.workflow instanceof Flow&&dialog?.configure!==false)prepareRollSenses(config);
  });
@@ -420,7 +425,7 @@ function installUse(){
    const w=preparing.get(config.khuzoeFlowId);
    if(!w)return;
    if(a.type==="attack"&&!a.actionType&&Object.isExtensible(a))Object.defineProperty(a,"actionType",{value:w.actionType,configurable:true});
-   w.activity=a;w.item=a.item;w.castData.saveDC=getSaveDC(a);
+   w.activity=a;w.item=a.item;w.castData.saveDC=w.mfImprovedDC?Math.max(w.mfImprovedDC,Number(getSaveDC(a))||0):getSaveDC(a);
    const slot=w.actor.system.spells?.[config.spell?.slot];
    const base=Number(a.item.system.level??w.castData.castLevel);
    const extra=w.workflowOptions.khuzoeInternalActivity&&a.item.type==="spell"?Number(config.scaling)||0:0;
@@ -435,6 +440,8 @@ function installUse(){
      // Only the chosen spell starts a flow and consumes resources.
      if(type==="utility"&&isCatalogFocus(this))return useCatalogFocus(this,[usage,dialog,message]);
      if(!this.item?.actor||!this.item.isOwner||usage.khuzoeManual||this.item.flags?.[scope]?.manualOnly)return wrapped(usage,dialog,message);
+     const campaignResult=await mechanics.use(this,usage,dialog,message);
+     if(campaignResult!==undefined)return campaignResult;
      if(this.item.flags?.[scope]?.compatibility&&!usage.midiOptions?.workflowOptions?.khuzoeInternalActivity){
        let next;
        try{next=await runtimeActivity(this);}
@@ -463,6 +470,7 @@ function installUse(){
      if(!cls.prototype[method])continue;
      libWrapper.register(scope,path+method,async function(wrapped,config={},dialog={},message={}){
        const w=related(this,config,message);
+       if(!config.workflow&&advanceCast(w,method))return [];
        if(method==="rollDamage"&&type==="attack"){
          // D&D5e normally reads these from a separate attack child. The
          // compact version must also work from an old card after a reload.
@@ -506,7 +514,12 @@ async function applyTokenDamage(parts,total,ts,item,saved=new Set(),options={}){
  if(options.initialHeal)w.initialHeal=options.initialHeal;
  w.damageSource=item?.actor?item:null; // The synthetic host can be the target itself.
  w.saves=new Set(saved);w.workflowOptions.khuzoeInternalActivity=true;
- await applyDamage(w,parts);await summary(w);return w.damageList;
+ // Direct damage has no RollComplete. Settle only transfers and actual HP losses.
+ try{await applyDamage(w,parts);}
+ finally{
+   await mechanics.settle("damage.direct",w);
+ }
+ await summary(w);return w.damageList;
 }
 class DamageOnlyWorkflow extends Flow{
  constructor(actor,token,amount,type,ts,roll,{itemData}){

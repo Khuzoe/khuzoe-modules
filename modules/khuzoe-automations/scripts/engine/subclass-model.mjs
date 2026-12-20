@@ -2,6 +2,9 @@
 import {scope,norm,values,level,actorLevel,mod,prof,bardDie,martialDie,key,itemKey} from "./class-model.mjs";
 import {subclassData,sharedSubclasses} from "./subclass-data.mjs";
 import {indexEdition} from "../editions.mjs";
+import {plans as scaling} from "../blocks/scaling.mjs";
+import {recipeFormula} from "../blocks/recipes-language.mjs";
+export {branches,possibleTypes,types} from "../blocks/recipes-language.mjs";
 const index=new Map(),catalogue=new Map();
 for(const d of subclassData){
  indexEdition("feat",d.id,d.edition);
@@ -65,7 +68,8 @@ export function subclassSheet(item,d){
  const plan={kind:"sheet",changes:[],sub:d};
  if(d.stock){
    const [max,recovery]=Array.isArray(d.stock)?d.stock:d.stock.split(".");
-   plan.uses=[resources[max]??max,[[recovery,"recoverAll",""]],false];
+   const stock=scaling.runSync("scaling.stock",{maximum:resources[max]??max,recovery});
+   plan.uses=[stock.maximum,[[stock.period,stock.mode,""]],stock.spent];
  }
  if(d.recipe){
    plan.button=d.n===109?"bonus":d.n===221?"action":"special";plan.personal=false;
@@ -79,34 +83,7 @@ export function numbers(actor,d){
  return {L,B,S,D,C,I,W,H,K,J,Q,maxH:Math.max(1,H),maxW:Math.max(1,W),maxI:Math.max(1,I),maxhp:Number(actor.system.attributes?.hp?.effectiveMax??actor.system.attributes?.hp?.max??0)};
 }
 export function expression(i,raw){
- const {L,W,K}=i.stats,X=Number(i.number??0);
- const last=(n,a,b)=>L>=n?a:b;
- const forms={samurai:last(15,15,last(10,10,5)),whip:(X+1)+"d10",jolt:last(15,"4d6","2d6"),spirit:(2+Number(L>=10)+Number(L>=14))+"d6",
-  cleaver:last(14,"2d6","1d6"),tree:(2+Number(L>=9)+Number(L>=16))+"d6",divine:last(14,"2d8","1d8"),
-  whispers:[2,3,5,8][[5,10,15].filter(n=>L>=n).length]+"d6",
-  stars:last(10,"2d8+W","1d8+W"),land:(2+Number(L>=10)+Number(L>=14))+"d6",
-  spores:(i.symbiotic?2:1)+"d"+(4+2*[6,10,14].filter(n=>L>=n).length),
-  oceandice:Math.max(1,W)+"d6",breath:(L>=11?3:2)+"d"+K,twiceXd10:2*X+"d10",sunburst:(2+2*X)+"d6",
-  dreadful:last(11,"1d6","1d4"),drake:last(15,"10d6","8d6"),swarm:last(11,"1d8","1d6"),
-  wails:Math.ceil(Math.ceil(L/2)/2)+"d6",tentacle:last(10,"2d8","1d8"),spellfire:last(6,"1d4+H+L","1d4+H"),flare:last(6,"1d8","1d4"),
-  count:i.targets.length,telepathy:60*L,vessel:7200*i.stats.B};
- const s=String(forms[raw]??raw),keys={...i.stats,count:i.targets.length,X};
- return s.replace(/maxhp|max[HIW]|count|[LBSDCIWHKJQXMV]/g,k=>String(keys[k])).replaceAll("+-","-");
-}
-export const possibleTypes={
- physical:["bludgeoning","piercing","slashing"],holy:["radiant","necrotic"],nature:["cold","fire","lightning"],
- standard:["acid","cold","fire","lightning","thunder"],storm:["lightning","thunder"],dragon:["acid","cold","fire","lightning","poison"],
- genie:["bludgeoning","cold","fire","thunder"],scion:["psychic","poison","necrotic"],solar:["fire","radiant"]
-};
-possibleTypes.monk=possibleTypes.standard;
-possibleTypes.energy=[...possibleTypes.standard,"necrotic","poison","psychic","radiant"];
-possibleTypes.all=[...new Set(Object.values(possibleTypes).flat().concat("force"))];
-export const types=possibleTypes.all;
-export function branches(recipe){
- return recipe.split("|").map(part=>{
-  const [label,body]=part.includes(">")?part.split(">"):["",part];
-  return {label,steps:body.split(";").map(s=>s.trim().split(/\s+/))};
- });
+ return recipeFormula(raw,{stats:i.stats,number:i.number,symbiotic:i.symbiotic,count:i.targets.length});
 }
 
 let enabled=()=>false;

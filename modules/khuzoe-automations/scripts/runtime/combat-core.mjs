@@ -1,3 +1,4 @@
+import {mechanics} from "./mechanics.mjs";
 import {potent} from "./combat-flags.mjs";
 import {appliedRules} from "../editions.mjs";
 // No Foundry globals in this file. One independent state machine per use.
@@ -17,7 +18,7 @@ export function hasDamage(a){
 export function checkHits(w){
  const hits=new Set();
  for(const t of w.targets){
-   const ac=Number(t.actor?.system?.attributes?.ac?.value);
+   const ac=Number(t.actor?.system?.attributes?.ac?.value)+mechanics.bonus(t);
    if(!w.isFumble&&(w.isCritical||w.attackTotal>=ac))hits.add(t);
  }
  w.hitTargets=hits;

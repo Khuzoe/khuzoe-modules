@@ -1,3 +1,4 @@
+import {legacy,plans as legacyPlans} from "./blocks/legacy-classes.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
@@ -59,7 +60,7 @@ function workflowAttackAbility(workflow) {
 }
 
 export function qualifiesKeeperAttack(workflow) {
-  return workflowActionType(workflow) === "mwak" && workflowAttackAbility(workflow) === "str";
+  return legacy("strengthAttack",{action:String(workflowActionType(workflow)),ability:String(workflowAttackAbility(workflow))});
 }
 
 function sizeIndex(actor) {
@@ -135,7 +136,8 @@ export function qualifiesKeeperPowerAttack(workflow) {
   if (!target || targetDocuments(workflow).length !== 1) return false;
   const source = tokenDocument(workflow?.token);
   if (!source?.actor) return false;
-  return keeperSizeDifference(source.actor, target.actor) > 0 || isGrappledBy(target, source);
+  const difference=keeperSizeDifference(source.actor,target.actor);
+  return legacy("powerAttack",{difference,grappled:difference<=0&&!!isGrappledBy(target,source)});
 }
 
 export async function configureKeeperPowerAttack({workflow, document} = {}) {
@@ -162,13 +164,12 @@ export async function configureKeeperPowerAttack({workflow, document} = {}) {
 
 export async function applyKeeperAttackPenalty({workflow} = {}) {
   const state = workflow?.[WORKFLOW_STATE];
-  if (!state?.powerAttack || state.attackPenaltyApplied) return false;
-  await toolkit().utils.workflowUtils.bonusAttack(
-    workflow,
-    "-5[Keeper of Giant's Strength]"
-  );
-  state.attackPenaltyApplied = true;
-  return true;
+  return legacyPlans.run("legacy.penalty",{power:!!state?.powerAttack,applied:!!state?.attackPenaltyApplied},{
+    "roll.add":async({amount})=>{
+      await toolkit().utils.workflowUtils.bonusAttack(workflow,amount+"[Keeper of Giant's Strength]");
+      state.attackPenaltyApplied=true;
+    }
+  });
 }
 
 function isCritical(workflow) {
@@ -208,42 +209,34 @@ async function addPowerAttackDamage(workflow) {
   const chosenTarget = targetDocuments(workflow).find(target =>
     target.id === state.targetId || target.uuid === state.targetUuid
   );
-  if (!chosenTarget || !hits.some(target => sameToken(target, chosenTarget))) return false;
-
-  await toolkit().utils.workflowUtils.bonusDamage(workflow, "10", {
-    damageType: workflow.defaultDamageType,
-    ignoreCrit: true
+  const selectedHit=!!chosenTarget&&hits.some(target=>sameToken(target,chosenTarget));
+  return legacyPlans.run("legacy.powerDamage",{selectedHit},{
+    "damage.add":async({amount,ignoreCrit})=>{
+      await toolkit().utils.workflowUtils.bonusDamage(workflow,String(amount),{damageType:workflow.defaultDamageType,ignoreCrit});
+    }
   });
-  return true;
 }
 
 async function addCriticalSizeDamage(workflow, document, token) {
   return withDocumentLock(document, "addCriticalSizeDamage", async () => {
-  if (!isCritical(workflow)) return false;
-  const hits = targetDocuments(workflow, "hitTargets");
-  if (hits.length !== 1) return false;
-
-  const actor = document?.parent ?? workflow.actor;
-  const difference = keeperSizeDifference(actor, hits[0].actor);
-  const strengthModifier = Number(actor?.system?.abilities?.str?.mod ?? 0);
-  const amount = difference * strengthModifier;
-  if (difference <= 0 || amount <= 0) return false;
-
-  const context = combatContext(token ?? workflow.token);
-  if (!isSourceTurn(context, actor)) return false;
-  const stamps = document.flags?.[MODULE_ID]?.keeperGiantsStrength?.criticalStamps ?? [];
-  if (toolkit().utils.combatUtils.isStampedThisTurn(stamps, context.tokenId, context.data)) return false;
-
-  await toolkit().utils.workflowUtils.bonusDamage(workflow, String(amount), {
-    damageType: workflow.defaultDamageType,
-    ignoreCrit: true
+  const hits=targetDocuments(workflow,"hitTargets");
+  const actor=document?.parent??workflow.actor;
+  const difference=hits[0]?.actor?keeperSizeDifference(actor,hits[0].actor):0;
+  const strength=Number(actor?.system?.abilities?.str?.mod??0);
+  const amount=legacy("sizeDamage",{difference,strength});
+  const context=combatContext(token??workflow.token);
+  const stamps=document.flags?.[MODULE_ID]?.keeperGiantsStrength?.criticalStamps??[];
+  return legacyPlans.run("legacy.critical",{critical:isCritical(workflow),hits:hits.length,amount,
+    combat:!!context.data.inCombat,ownTurn:!!isSourceTurn(context,actor),
+    used:!!toolkit().utils.combatUtils.isStampedThisTurn(stamps,context.tokenId,context.data)},{
+    "damage.add":async({amount,ignoreCrit})=>{
+      await toolkit().utils.workflowUtils.bonusDamage(workflow,String(amount),{damageType:workflow.defaultDamageType,ignoreCrit});
+    },
+    "turn.mark":async()=>{
+      const updated=toolkit().utils.combatUtils.addTurnStamp(stamps,context.tokenId,context.data);
+      await updateDocumentSafely(document,{[CRITICAL_STAMPS_FLAG]:updated});
+    }
   });
-
-  if (context.data.inCombat) {
-    const updated = toolkit().utils.combatUtils.addTurnStamp(stamps, context.tokenId, context.data);
-    await updateDocumentSafely(document, {[CRITICAL_STAMPS_FLAG]: updated});
-  }
-  return true;
   });
 }
 
