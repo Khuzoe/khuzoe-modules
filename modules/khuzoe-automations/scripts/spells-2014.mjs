@@ -1,4 +1,5 @@
 import {plans as legacy} from "./blocks/legacy-spells.mjs";
+import {plans as events} from "./blocks/spells.mjs";
 import {standardPlan,standardId} from "./blocks/standard.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -24,7 +25,6 @@ const GUARDIAN_ACTOR_UUID = "Compendium.khuzoe-automations.KhuzoeSummons2014.Act
 const GUARDIAN_TOKEN_IMAGE_SETTING = "guardianOfFaithTokenImage";
 const GUARDIAN_DEFAULT_TOKEN_IMAGE = "icons/magic/holy/angel-winged-humanoid-blue.webp";
 const AURA_VITALITY_HEAL_IDENTIFIER = "aura-of-vitality-healing";
-const PROTECTION_CREATURE_TYPES = new Set(["aberration", "celestial", "elemental", "fey", "fiend", "undead"]);
 
 export const SPELL_2014_IDS = Object.freeze({
   boomingBlade: "booming-blade",
@@ -147,13 +147,14 @@ export function prepareShieldEffectExpiry(effect) {
     .find(candidate => candidate?.started && candidate.getCombatantsByActor?.(actor)?.length);
   const combatant = combat?.getCombatantsByActor(actor)?.[0];
   const special = effect.flags?.dae?.specialDuration;
+  const timing = events.runSync("spell.proc.shield.expiry", {combat:!!combatant});
   const changes = {
-    "duration.expiry": "turnStart",
+    "duration.expiry": timing.expiry,
     "duration.expired": false,
-    "duration.units": combatant ? "turns" : "seconds",
-    "duration.value": combatant ? 1 : 6,
+    "duration.units": timing.units,
+    "duration.value": timing.value,
     "flags.dae.specialDuration": (Array.isArray(special) ? special : [])
-      .filter(value => !["turnStartSource", "turnStart"].includes(value))
+      .filter(value => !timing.superseded.includes(value))
   };
   if (combatant) Object.assign(changes, {
     // Count from the casting turn, but expire only at the Shield owner's start.
@@ -315,17 +316,18 @@ export async function useBoomingBlade({workflow, document, item}) {
     khuzoeLog.warn(`${spell.name}: nessun risultato per il tiro di attacco.`);
     return;
   }
-  if (!workflowHitTarget(attack, targets[0])) return;
+  const mark=events.runSync("spell.proc.booming-blade.mark",{hit:workflowHitTarget(attack,targets[0])});
+  if (!mark) return;
 
   const existing = effectByIdentifier(targets[0].actor, SPELL_2014_EFFECT_IDS.boomingMoved);
-  if (existing) await removeEffect(existing);
+  if (mark.replace && existing) await removeEffect(existing);
   const movementDice = scale.movement;
   await createEffects(targets[0].actor, [{
     name: spell.name,
     img: spell.img,
     origin: spell.uuid,
     type: "base",
-    duration: effectDuration(12),
+    duration: effectDuration(mark.seconds),
     description: `<p>Se ${escapeHtml(targets[0].name)} si muove volontariamente prima dell'inizio del prossimo turno dell'incantatore, subisce <strong>${movementDice}d8</strong> danni da tuono.</p>`,
     showIcon: 1,
     flags: {
@@ -333,7 +335,7 @@ export async function useBoomingBlade({workflow, document, item}) {
         identifier: SPELL_2014_EFFECT_IDS.boomingMoved,
         macros: {move: [macroReference(SPELL_2014_EFFECT_IDS.boomingMoved)]}
       },
-      dae: {stackable: "noneNameOnly", specialDuration: ["turnStartSource"], expiryMode: "delete"},
+      dae: {stackable: "noneNameOnly", specialDuration: mark.end, expiryMode: "delete"},
       [MODULE_ID]: {boomingBlade: {dice: movementDice, casterLevel: level}}
     }
   }]);
@@ -501,13 +503,14 @@ export function preventProtectedConditions(effect) {
   const actor = effect?.parent?.actor ?? effect?.parent;
   const protection = effectByIdentifier(actor, SPELL_2014_EFFECT_IDS.protection);
   if (!protection || protection.disabled || protection.isSuppressed || protection.active === false || protection.duration?.expired) return;
-  if (!values(effect.statuses).some(status => ["charmed", "frightened", "possessed"].includes(status))) return;
+  const control=events.runSync("spell.proc.protection-from-evil-and-good.block",{statuses:values(effect.statuses)});
+  if (!control) return;
   const source = effect.origin ? globalThis.fromUuidSync?.(effect.origin, {strict: false}) : null;
   const attacker = source?.actor ?? (source?.documentName === "Actor" ? source : null);
-  if (attacker && PROTECTION_CREATURE_TYPES.has(sourceCreatureType(attacker))) return false;
+  if (attacker && nativePlans.runSync("native.protection-from-evil-and-good.save",{type:sourceCreatureType(attacker)??null,control})) return false;
 }
 
-export async function applyOrUpgradeAid(targetActor, spell, amount, key, target, seconds = 28800) {
+export async function applyOrUpgradeAid(targetActor, spell, amount, key, target, seconds = null) {
   // A generic cross-owner effect omits private callback flags. Let the GM
   // build the predefined effect and change current HP in the same operation.
   if (nativeCombat() && targetActor?.isOwner === false && !game.user.isGM) {
@@ -527,14 +530,16 @@ export async function applyOrUpgradeAid(targetActor, spell, amount, key, target,
     if (!origin && !e.flags?.[MODULE_ID]?.aid && !/^(?:aid|aiuto)$/i.test(e.name?.trim?.() ?? "")) return false;
     return values(e.system?.changes ?? e.changes ?? []).some(c => /^system\.attributes\.hp\.(?:max|tempmax|value)$/.test(c.key));
   });
-  if (conflicting || live.length > 1 || (live.length && !(Number(live[0].flags?.[MODULE_ID]?.aid?.amount) > 0))) {
+  const existing = live[0] ?? effects[0];
+  const currentAmount = activeEffect(existing) ? Number(existing.flags?.[MODULE_ID]?.aid?.amount ?? 0) : 0;
+  const plan=events.runSync("spell.proc.aid.upgrade",{conflicting,live:live.length,
+    current:Number.isFinite(currentAmount)?currentAmount:0,amount,seconds});
+  if (plan.action==="review") {
     trace(key, "Aid", "altro bonus PF da verificare", {target});
     return false;
   }
-  const existing = live[0] ?? effects[0];
-  const currentAmount = activeEffect(existing) ? Number(existing.flags?.[MODULE_ID]?.aid?.amount ?? 0) : 0;
-  if (currentAmount > amount) return true;
-  const increase = amount - currentAmount;
+  if (plan.action==="retain") return true;
+  const {increase}=plan;
   const hp = targetActor.system?.attributes?.hp;
   if (!Number.isFinite(hp?.value)) return false;
   const before = hp.value, maximum = hp.effectiveMax;
@@ -549,7 +554,7 @@ export async function applyOrUpgradeAid(targetActor, spell, amount, key, target,
     origin: spell.uuid,
     type: "base",
     system: {changes: [{key: "system.attributes.hp.tempmax", value: String(amount), priority: 20, type: "add"}]},
-    duration: effectDuration(seconds),
+    duration: effectDuration(plan.seconds),
     showIcon: 1,
     flags: {
       cat: {
@@ -638,7 +643,7 @@ export async function removeAidHitPoints({document, actor} = {}) {
   // holds the last persisted HP, including the bonus and any intervening damage.
   const hp = actor.system?.attributes?.hp;
   const raw = Number(actor._source?.system?.attributes?.hp?.value ?? hp?.value);
-  const next = Math.max(0, Math.min(hp?.effectiveMax ?? Infinity, raw - amount));
+  const next = events.runSync("spell.proc.aid.expire",{raw,amount,maximum:Number.isFinite(hp?.effectiveMax)?hp.effectiveMax:null});
   if (!await writeBalances(actor, {"system.attributes.hp.value": next}, {event: "Aid · scadenza"})) {
     khuzoeLog.warn("Aid · Rimozione incompleta. Verifica i PF.");
   }
@@ -747,7 +752,8 @@ function guardianTokenImage() {
 function guardianStamp(target) {
   const combat = game.combat;
   if (combat?.started) return `${combat.id}:${combat.round}:${combat.turn}:${target.id}`;
-  return `world:${Math.floor(Number(game.time?.worldTime ?? 0) / 6)}:${target.id}`;
+  const interval=events.runSync("spell.proc.guardian-of-faith.interval",{time:Number(game.time?.worldTime??0)});
+  return `world:${interval}:${target.id}`;
 }
 
 export async function summonGuardianOfFaith({workflow, document, item}) {

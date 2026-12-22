@@ -23,6 +23,8 @@ const weapon = eq(input("item"),"greatswordofdestruction");
 const stepDown = (key,max,otherwise) => calc("if",present(key),max,otherwise);
 const limit = stepDown("magicitemmaster",7,stepDown("magicitemsavant",6,stepDown("magicitemadept",5,4)));
 
+export const availableMode=(active,spent,mode,current,previous)=>
+  yes(active,calc("not",spent),calc("ne",mode,current),calc("ne",mode,previous));
 export const rules = [
   {id:"gear.quickCandidate",on:"attunement.choices",steps:[
     guard(calc("not",input("locked"))),
@@ -186,8 +188,7 @@ export const rules = [
     result(calc("lt",input("count"),calc("min",7,input("slots"))))
   ]},
   {id:"gear.switch",on:"summon.choices",steps:[
-    result(yes(input("active"),calc("not",input("spent")),calc("ne",input("mode"),input("current")),
-      calc("ne",input("mode"),input("previous"))))
+    result(availableMode(input("active"),input("spent"),input("mode"),input("current"),input("previous")))
   ]},
   {id:"gear.freeCast",on:"spell.check",steps:[
     guard(yes(present("fratturaarcana"),calc("not",input("spent")),

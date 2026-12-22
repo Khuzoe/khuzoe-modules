@@ -1,4 +1,8 @@
+import {decide} from "./blocks/form-events.mjs";
+
 const values = collection => Array.from(collection?.values?.() ?? (Array.isArray(collection) ? collection : Object.values(collection ?? {})));
+const restored=(start,current,destination)=>[start,current].every(Number.isFinite)
+  ?decide("shape.slot",{start,current,destination:Number(destination??0)}):null;
 
 export function snapshotItemUses(items) {
   return Object.fromEntries(items.map(item => [item.id, {
@@ -16,13 +20,13 @@ export function returnedItemUses(original, before, after) {
     const destination = original.items.get(id);
     if (!current || !destination) continue;
     const update = {_id: id};
-    const spent = current.spent - baseline.spent;
-    if (spent) update["system.uses.spent"] = Math.max(0, Number(destination.system.uses?.spent ?? 0) + spent);
+    const spent = restored(baseline.spent,current.spent,destination.system.uses?.spent);
+    if (spent!==null) update["system.uses.spent"] = spent;
     for (const [key, start] of Object.entries(baseline.activities)) {
       const activity = destination.system.activities?.get?.(key);
       if (!activity || !Object.hasOwn(current.activities, key)) continue;
-      const difference = current.activities[key] - start;
-      if (difference) update[`system.activities.${key}.uses.spent`] = Math.max(0, Number(activity.uses?.spent ?? 0) + difference);
+      const next = restored(start,current.activities[key],activity.uses?.spent);
+      if (next!==null) update[`system.activities.${key}.uses.spent`] = next;
     }
     if (Object.keys(update).length > 1) updates.push(update);
   }

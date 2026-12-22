@@ -399,7 +399,7 @@ export function installComposition(){
   Hooks.on("updateActor",(actor,changes)=>{
     if(changes?.effects||changes?.items)invalidate(actor);
   });
-  installHistory();installFailures();
+  installHistory();installFailures(legendary);
   installAreas({areasOf,effectFor,invalidate,fire:async(item,rule,source,target)=>{
     const w={actor:item.actor,item,token:source,targets:[target],damageList:[]};
     await resolveRules(w,[rule],services(w));

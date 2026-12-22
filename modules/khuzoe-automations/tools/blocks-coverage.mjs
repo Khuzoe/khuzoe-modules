@@ -4,6 +4,15 @@ import {readFileSync,readdirSync} from "node:fs";
 import {VERSION,inventory,requirements,manifest} from "../scripts/blocks/index.mjs";
 import {profiles as standards,profileAlias} from "../scripts/blocks/profiles.mjs";
 import {itemLinks} from "../scripts/blocks/campaign.mjs";
+import {motionId} from "../scripts/blocks/motion.mjs";
+function contextual(type,edition,key){
+ const ids=[motionId(key,type)].filter(Boolean);
+ if(type==="feat"&&Number(edition)===2014){
+   if(["reckless-attack","second-wind","patient-defense"].includes(key))ids.push("policy.fallback-sheet");
+   if(key==="bardic-inspiration")ids.push("policy.inspiration-die");
+ }
+ return ids;
+}
 import {definitionOf} from "../scripts/blocks/activation.mjs";
 import {links as nativeLinks} from "../scripts/blocks/native.mjs";
 import * as npcs from "../scripts/blocks/npc.mjs";
@@ -25,9 +34,15 @@ import {links as rolls} from "../scripts/blocks/rolls.mjs";
 import {links as progression} from "../scripts/blocks/progression.mjs";
 import {grants,passiveEvents} from "../scripts/blocks/grants.mjs";
 import {pilotRules} from "../scripts/engine/catalog.mjs";
+import {links as forms,campaignLinks as formItems} from "../scripts/blocks/form-events.mjs";
+import {links as effects} from "../scripts/blocks/effect-events.mjs";
+import {links as responses,legacyLinks as interrupts,itemLinks as responseItems} from "../scripts/blocks/response-events.mjs";
+import {links as companions} from "../scripts/blocks/companions.mjs";
+import {links as featureEvents} from "../scripts/blocks/feature-events.mjs";
+import {links as equipment} from "../scripts/blocks/equipment.mjs";
 
 const traitPrograms={
- "sculpt-spells":["trait.sculpt-spells"],
+ "sculpt-spells":["trait.sculpt-spells","trait.sculpt-target"],
  "improved-abjuration":["trait.improved-abjuration"],
  "empowered-evocation":["trait.damage"],"potent-spellcasting":["trait.damage"],
  "disciple-of-life":["trait.healing"],"supreme-healing":["trait.healing"],
@@ -81,6 +96,9 @@ function recipeRows(definitions,index,link){
    const roots=detail.flatMap(b=>b.program?[b.entry,b.setup,b.program]:b.commands);
    const passives=(d.pass?.split(",")??[]).concat(d.row?[]:[passiveEvents[d.n]]).map(t=>grants.get(t)).filter(Boolean);
    roots.push(...passives,...(progression[source]??[]),...(rolls[source]??[]),...(sheet[source]??[]),...(d.row?[]:scalingLinks(d)));
+   roots.push(...(effects[source]??[]),...(responses[source]??[]));
+   if(source==="subclass.914")roots.push(...traitPrograms["sculpt-spells"]);
+   if(roots.length && requirements(roots).ports["effect.grant"])roots.push("effects.prepare","effects.decode","effects.replace");
    const status=!d.recipe?(roots.length?"partial":"no-recipe"):!roots.length?"host":detail.every(b=>b.program)?"program":"partial";
    const note=d.event==="superiority"||d.event==="spellfire"?"Progressione condivisa per livello. Nessun controllo separato sulla presenza del miglioramento.":!d.recipe&&d.stock?d.hint:null;
    const definition=definitionOf(d.row?{id:d.n,talent:d}:{id:"subclass-"+d.n,sub:d});
@@ -98,7 +116,7 @@ const passive=new Set(["masters-flourish","great-stature","master-of-runes","run
 // Direct calls outside the common resolver. Keys include the type and edition:
 // an identically named new ruleset is never automatically credited.
 const additional={
- "feat.2014.blade-flourish":["reaction.flourish","reaction.flourish-turn","class.inspiration","combat.flourish","combat.flourish.result"],
+ "feat.2014.blade-flourish":["reaction.flourish","reaction.flourish-turn","class.inspiration","combat.flourish.window","combat.flourish.target","combat.flourish.effect","combat.flourish","combat.flourish.result"],
  "spell.2014.heat-metal":["ongoing.heat","ongoing.heat.contact"],
  "spell.2014.mirror-image":["ongoing.mirror"],
  "spell.2014.dragons-breath":["ongoing.breath"],
@@ -106,9 +124,9 @@ const additional={
  "spell.2014.chaos-bolt":["ongoing.chaos","ongoing.chaos.bounce"],
  "spell.2014.vampiric-touch":["ongoing.touch"],
  "spell.2014.shapechange":sceneRuleIds({scene:"form",id:"shapechange"}),
- "spell.2014.armor-of-agathys":["combat.retaliation"],
- "spell.2024.armor-of-agathys":["combat.retaliation"],
- "feat.2014.stones-endurance":["combat.stones-endurance"],
+ "spell.2014.armor-of-agathys":["combat.temporary-armor","combat.retaliation"],
+ "spell.2024.armor-of-agathys":["combat.temporary-armor","combat.retaliation"],
+ "feat.2014.stones-endurance":["combat.stones-endurance","combat.stoneReduction"],
  "feat.2014.uncanny-dodge":["combat.uncanny-dodge"],
  "feat.2014.sneak-attack":["combat.sneak-attack"],
  "weapon.2014.colpo-purificante":["npc.purify","npc.purify.bonus","npc.purify.heal","npc.counter","trait.maximize"],
@@ -146,7 +164,10 @@ function legacyRows(available,link){
      const roots=phases.map(event=>"catalog."+key+"."+event);
      if(pilot)roots.push(...(pilotHelpers[key]??[]));
      if(route==="passive")roots.push("trait."+identifier);
-     for(const links of [additional,encounters,legacyClasses,legacyParty,legacySpells,spellEventLinks,npcs.links??{},nativeLinks])roots.push(...(links[key]??[]));
+     roots.push(...contextual(type,edition,identifier));
+     for(const links of [additional,encounters,legacyClasses,legacyParty,legacySpells,spellEventLinks,npcs.links??{},nativeLinks,equipment,forms,interrupts,companions,featureEvents])roots.push(...(links[key]??[]));
+     // Shared button visibility alone never proves that an automation exists.
+     if(roots.length)roots.push("policy.activity","policy.action-grant");
      const alternatives=[...(alternate[key]??[])];
      // Expanded handlers share an identifier namespace only for 2014 spells.
      if(type==="spell"&&edition===2014){
@@ -205,6 +226,9 @@ export function coverage(){
  }
  const standard=standards().map(r=>{
    const [route,ids,host]=standardLinks(r);
+   const key=[r.type,r.edition,r.id].join(".");
+   for(const table of [equipment,forms,interrupts])ids.push(...(table[key]??[]));
+   ids.push(...contextual(r.type,r.edition,r.id));
    const source=r.source;
    const entry=r.event==="trait"||r.event==="reaction"?null:ids[0];
    const definition=definitionOf(r);
@@ -219,7 +243,12 @@ export function coverage(){
  if(new Set(rows.map(r=>r.source)).size!==rows.length||rows.reduce((n,r)=>n+r.branches.length,0)!==recipeIndex.length)
    throw Error("Indice ricette non univoco o incompleto");
  const legacy=legacyRows(available,link);
- const campaign=Object.entries(itemLinks).map(([identifier,roots])=>{
+ const campaign=Object.entries(itemLinks).map(([identifier,base])=>{
+   const roots=[...new Set([...base,...contextual("campaign",null,identifier),...(formItems[identifier]??[]),
+     ...(responseItems[identifier]??[]),...(identifier==="fratturaarcana"?interrupts["spell.2014.counterspell"]:[]),
+     ...(identifier==="mending"?["companion.repair","companion.restore"]:[]),
+     ...(identifier==="switchrapido"?["companion.switch","companion.route"]:[]),
+     ...(["fortifiedposition","posizionefortificata","switchrapido"].includes(identifier)?["companion.turret","companion.options"]:[])])];
    if(!roots.length)throw Error("Capacità di campagna senza regole · "+identifier);
    return {identifier,roots,type:"campaign",edition:null,source:"campaign."+identifier,route:"events",entry:null,
      status:"partial",...link([...roots,"campaign.command"])};

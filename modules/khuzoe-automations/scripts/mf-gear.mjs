@@ -10,6 +10,7 @@ import {withDocumentLock} from "./operation-locks.mjs";
 import {available,named,canonical,worn,spent,spend,refund,resetGear,castFracture,fracture} from "./mf-gear-resources.mjs";
 import {modifyGearRoll,gearEffect,gearFacts,within} from "./mf-gear-passive.mjs";
 import {plans} from "./blocks/gear.mjs";
+import {response} from "./blocks/response-events.mjs";
 import {fateEligible} from "./mf-gear-defense.mjs";
 import {grantExtraTurns} from "./mf-gear-turns.mjs";
 import {summonsOf,summonToken,sendSummon,actorTurn} from "./summon-service.mjs";
@@ -105,7 +106,7 @@ export async function receiveGear(a,p,sender,ask){
    if(p.action==="bubble"&&(sender.isGM||a.testUserPermission(sender,"OWNER"))){
      const item=named(a,"Bolla del Tempo");
      if(!item||spent(a,"bubble"))return false;
-     return once(item,"bubble","day",()=>bubble(a,item,t));
+     return once(item,"bubble",response("period",{key:"bubble"}),()=>bubble(a,item,t));
    }
    if(p.action==="fate"){
      const target=scene.tokens.get(p.victim);
@@ -118,7 +119,7 @@ export async function receiveGear(a,p,sender,ask){
      const payment=await reserveResources(a,{reaction:true});
      if(!payment)return false;
      try{
-       await once(item,"fate","day",async()=>{
+       await once(item,"fate",response("period",{key:"fate"}),async()=>{
          await ChatMessage.create({speaker:ChatMessage.getSpeaker({actor:a}),
            content:"<strong>Fate Swap</strong> · "+escape(target.name)+" può effettuare subito un’azione aggiuntiva."});
        });
@@ -128,11 +129,12 @@ export async function receiveGear(a,p,sender,ask){
    }
    if(p.action!=="wings"||spent(a,"wings"))return false;
    const item=named(a,"Spallacci Angelici");
-   const ready=()=>valid()&&worn(item)&&a.items.get(item.id)===item&&p.oldHP>0&&a.system.attributes.hp.value===p.oldHP;
+   const ready=()=>valid()&&item&&a.items.get(item.id)===item&&Number.isFinite(p.oldHP)&&
+      response("wingsReady",{equipped:worn(item),previous:p.oldHP,hp:a.system.attributes.hp.value??null});
    if(!ready())return false;
    if(!sender.isGM&&(!source?.actor?.testUserPermission(sender,"OWNER")||source.hidden||
      !await ask?.("Ali del Martire",a.name+" scenderebbe a 0 PF. Attivare gli Spallacci Angelici?")||!ready()))return false;
-   return once(item,"wings","lr",async()=>{
+   return once(item,"wings",response("period",{key:"wings"}),async()=>{
      await plans.run("gear.wings",{},effectPorts(item));
      return true;
    });
@@ -155,7 +157,7 @@ function slotCost(a,lay,level){
  return plans.runSync("gear.slotCost",{level,value,max,points});
 }
 export function recoverableSlots(a,lay){
- return Array.from({length:9},(_,i)=>i+1).filter(n=>slotCost(a,lay,n));
+ return response("slots").filter(n=>slotCost(a,lay,n));
 }
 async function restoreSlot(a){
  const lay=named(a,"Lay on Hands")??named(a,"Imposizione delle Mani");
@@ -185,7 +187,8 @@ async function restoreSlot(a){
 const locked=i=>!!(i?.system?.cursed||i?.system?.properties?.has?.("cursed")||i?.flags?.[scope]?.cursed||
   i?.flags?.[scope]?.boundTo&&i.flags[scope].boundTo!==i.actor.uuid);
 export function quickChoices(a){
- const items=values(a.items),bound=items.filter(i=>i.system?.attuned),slots=Number(a.system.attributes.attunement?.max??3);
+ const items=values(a.items),bound=items.filter(i=>i.system?.attuned);
+ const slots=Number(a.system.attributes.attunement?.max??response("attune").slots);
  const add=[],remove=[];
  for(const i of items){
    const kind=i.system?.attunement;
@@ -198,7 +201,7 @@ export function quickChoices(a){
 }
 async function attune(item){
  const a=item.actor,{add,remove,allowed}=quickChoices(a),row=i=>[i.id,i.name];
- check(!spent(a,"attune")&&add.length&&(remove.length||allowed),"Nessuno scambio disponibile.");
+ check(response("attune",{spent:spent(a,"attune"),add:!!add.length,remove:!!remove.length,allowed:!!allowed}).available,"Nessuno scambio disponibile.");
  const f=await summonDialog(item.name,select("add","Entra in sintonia",add.map(row))+
    select("remove","Interrompi", [...(allowed?[["","Nessun oggetto"]]:[]),...remove.map(row)])+
    "<p>Conferma che non ci siano maledizioni o legami con altre creature.</p>","Conferma");
@@ -232,16 +235,17 @@ async function wind(item){
  const a=item.actor;
  check(worn(item),"Lama del Vento richiede sintonia ed equipaggiamento.");
  const read=()=>{
-   const pool=Number(item.system.uses?.max)===3;
-   const balance=pool?remaining(item):Number(item.flags?.[scope]?.windCharges??3);
+   const limit=Number(item.system.uses?.max);
+   const {native:pool,maximum}=response("wind",{maximum:Number.isFinite(limit)?limit:null});
+   const balance=pool?remaining(item):Number(item.flags?.[scope]?.windCharges??maximum);
    check(Number.isFinite(balance),"Numero di cariche non valido.");
    const modes=plans.runSync("gear.windChoices",{equipped:worn(item),charges:balance,native:pool,
      danceUsed:spent(a,"dance"),dawnUsed:spent(a,"windDawn")});
-   return {pool,balance,modes};
+   return {pool,balance,modes,maximum};
  };
- const {balance,modes}=read(),options=[];
+ const {balance,modes,maximum}=read(),options=[];
  if(modes.dance)options.push({key:"dance",title:"Danza · +10 ft e un attacco aggiuntivo della Lama"});
- if(modes.gust)options.push({key:"gust",title:"Raffica · cono 15 ft · "+balance+"/3 cariche"});
+ if(modes.gust)options.push({key:"gust",title:"Raffica · cono 15 ft · "+balance+"/"+maximum+" cariche"});
  if(modes.restore)options.push({key:"restore",title:"All'alba · recupera 1d3 cariche"});
  check(options.length);
  const mode=(await choose(item.name,options))?.key;
@@ -285,7 +289,7 @@ async function gravity(item){
  const [t]=await targets("Ingresso o uscita · nemico al confine");
  if(!t)return;
  const s=actorToken(a);
- check(s&&t.disposition*s.disposition<0&&gearEffect(a,"gravity"));
+ check(s&&response("cross",{hostile:t.disposition*s.disposition<0,active:!!gearEffect(a,"gravity")}));
  await plans.run("gear.boundary",{proficiency:Number(a.system.attributes.prof),charisma:Number(a.system.abilities.cha.mod)},
    targetPorts(item,t,s));
 }
@@ -295,7 +299,7 @@ async function chrono(item){
  check(ready(),"Time Bandit richiede sintonia ed è disponibile a inizio turno.");
  if(!await decide({heading:"Time Bandit",text:"A inizio turno tira 1d6. Fate Swap viene proposto quando una creatura subisce danni.",accept:"Tira"}))return;
  if(!ready())return;
- await once(item,"bandit","day",()=>plans.run("gear.bandit",{},effectPorts(item)));
+ await once(item,"bandit",response("period",{key:"bandit"}),()=>plans.run("gear.bandit",{},effectPorts(item)));
 }
 async function aegis(item){
  check(worn(item),"Astral Aegis richiede sintonia ed equipaggiamento.");
@@ -323,8 +327,10 @@ async function aegis(item){
  tell("Controlla al tavolo i teletrasporti nel raggio di 50 ft. Astral Defender può scambiare le posizioni.");
 }
 async function useFracture(a){
- const entries=plans.runSync("gear.fractureChoices",{}).flatMap(id=>fracture(a,id)?
-   [{id,title:(id==="counterspell"?"Counterspell · reazione":"Dispel Magic")+" · 3° gratuito"}]:[]);
+ const entries=plans.runSync("gear.fractureChoices",{}).flatMap(id=>{
+   const candidate=fracture(a,id);
+   return candidate?[{id,title:candidate.item.name+(candidate.grant.reaction?" · reazione":"")+" · "+candidate.grant.level+"° gratuito"}]:[];
+ });
  check(entries.length,"Magie gratuite esaurite o attività mancanti.");
  const choice=await choose("Frattura Arcana",entries);
  if(!choice)return;

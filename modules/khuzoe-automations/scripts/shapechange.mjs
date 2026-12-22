@@ -1,5 +1,6 @@
 import {khuzoeLog} from "./diagnostics.mjs";
 import {plans,formId} from "./blocks/scenes.mjs";
+import {decide} from "./blocks/form-events.mjs";
 import {engineEdition} from "./editions.mjs";
 import {listen as onCombat} from "./runtime/combat-provider.mjs";
 import {toolkit,cancelChoice} from "./runtime/provider.mjs";
@@ -36,24 +37,26 @@ export const SHAPECHANGE_AUTOMATION = {
   notes: "Trasforma un bersaglio (oppure il lanciatore) in un actor visibile a chi lancia. Ritorno alla forma originale con fine concentrazione, durata o 0 PF."
 };
 
-export function canChooseShape(actor, user) {
-  return Boolean(actor && ["character", "npc"].includes(actor.type) && !actor.isPolymorphed
-    && !stateOf(actor) && (user?.isGM || actor.testUserPermission?.(user, "LIMITED")));
+export function canChooseShape(actor, user, same=false) {
+  return Boolean(actor && (user?.isGM || actor.testUserPermission?.(user,"LIMITED")) &&
+    decide("shape.source",{type:actor.type??null,transformed:!!actor.isPolymorphed,active:!!stateOf(actor),same}));
 }
 
-export function visibleShapes(user = game.user) {
-  return values(game.actors).filter(actor => canChooseShape(actor, user))
+export function visibleShapes(user = game.user, targets=[]) {
+  return values(game.actors).filter(actor => canChooseShape(actor,user,targets.length>0&&targets.every(t=>t.actor.uuid===actor.uuid)))
     .map(actor => ({uuid: actor.uuid, name: actor.name, img: actor.img}))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function selectShapechangeTarget(workflow) {
   const targets = values(workflow?.targets).map(tokenDocument);
-  if (targets.length > 1) fail("Seleziona una sola creatura, oppure nessuna per trasformare il lanciatore.");
-  const target = targets[0] ?? tokenDocument(workflow?.token);
-  if (!target?.actor || !target.parent) fail("Il destinatario deve avere un token nella scena.");
-  if (target.actor.isPolymorphed || stateOf(target.actor)) fail("La creatura è già trasformata: torna prima alla forma originale.");
-  return target;
+  const caster=tokenDocument(workflow?.token);
+  const facts=t=>({present:!!t?.actor&&!!t.parent,transformed:!!t?.actor?.isPolymorphed||!!stateOf(t?.actor)});
+  const mode=decide("shape.target",{count:targets.length,caster:facts(caster),target:facts(targets[0])});
+  if(mode==="multiple")fail("Seleziona una sola creatura, oppure nessuna per trasformare il lanciatore.");
+  if(mode==="missing")fail("Il destinatario deve avere un token nella scena.");
+  if(mode==="transformed")fail("La creatura è già trasformata: torna prima alla forma originale.");
+  return mode==="caster"?caster:targets[0];
 }
 
 const appApi = globalThis.foundry?.applications?.api;
@@ -122,7 +125,7 @@ export async function prepareShapechange({workflow}) {
     if (!game.user.isGM && (!socket || !game.users.activeGM)) fail("Serve un GM connesso per gestire la trasformazione.");
     const target = selectShapechangeTarget(workflow);
     if (!workflow.targets?.size) workflow.setTargets(new Set([workflow.token]));
-    const forms = visibleShapes().filter(form => form.uuid !== target.actor.uuid);
+    const forms = visibleShapes(game.user,[target]);
     if (!forms.length) fail("Nessun actor visibile disponibile come nuova forma.");
     const sourceUuid = await new Promise((resolve, reject) => {
       new ShapechangePicker({forms, target: target.name, resolve}).render({force: true}).catch(reject);
@@ -142,8 +145,6 @@ export async function finishShapechange({workflow}) {
   catch (error) { report(error); }
 }
 
-const formSpells=new Set(["polymorph","truepolymorph","animalshapes","masspolymorph"]);
-const normal=s=>String(s??"").toLowerCase().replace(/[^a-z0-9]/g,"");
 export async function resolveForms(input,choose){
   const w=input.instance;
   const profile=formId(input.rule?.id??input.item?.system?.identifier);
@@ -154,7 +155,7 @@ export async function resolveForms(input,choose){
   const targets=Array.from(new Map(candidates.map(t=>[t.uuid,t])).values());
   const errors=[];
   if(!targets.length)return {errors};
-  const forms=visibleShapes().filter(f=>!targets.every(t=>t.actor.uuid===f.uuid));
+  const forms=visibleShapes(game.user,targets);
   if(!forms.length)throw Error("Non ci sono forme visibili.");
   const selection=await plans.run("scene.form.select",{options:forms.map(f=>f.uuid)},{
     "choice.pick":async()=>{
@@ -197,7 +198,8 @@ export async function validateShapechange(data, userId) {
   const [item, target, casterToken, source] = await Promise.all([
     fromUuid(data.itemUuid), fromUuid(data.targetUuid), fromUuid(data.casterTokenUuid), fromUuid(data.sourceUuid)
   ]);
-  const polymorph=formSpells.has(normal(item?.system?.identifier))&&engineEdition(item)==="2014";
+  const profile=formId(item?.system?.identifier);
+  const polymorph=!!profile&&plans.runSync("scene.form."+profile).polymorph&&engineEdition(item)==="2014";
   if (item?.type !== "spell" || (!polymorph&&item.system.identifier !== "shapechange") || !owns(item.actor, user)) fail("Incantesimo o permessi del lanciatore non validi.");
   if (target?.documentName !== "Token" || casterToken?.documentName !== "Token"
     || !target.actor || !casterToken.actor || casterToken.actor.uuid !== item.actor.uuid
@@ -205,13 +207,13 @@ export async function validateShapechange(data, userId) {
   if(polymorph&&!owns(target.actor,user))fail("Serve il GM per trasformare una pedina non di proprietà.");
   if (!user.isGM && target.hidden) fail("Il destinatario non è visibile.");
   if (game.actors.get(source?.id) !== source || !canChooseShape(source, user)) fail("La forma scelta non è più disponibile o visibile al lanciatore.");
-  if (source.uuid === target.actor.uuid) fail("Scegli una forma diversa da quella attuale.");
+  if (!canChooseShape(source,user,source.uuid===target.actor.uuid)) fail("Scegli una forma diversa da quella attuale.");
   if (!data.operation || typeof data.operation !== "string" || data.operation.length > 64) fail("Richiesta non valida.");
   return {item, target, source, user, polymorph};
 }
 
-function resourceSnapshot(actor) {
-  const retained = values(actor.items).filter(item => ["spell", "feat", "class", "subclass"].includes(item.type));
+function resourceSnapshot(actor,types) {
+  const retained = values(actor.items).filter(item => types.includes(item.type));
   const items = snapshotItemUses(retained);
   return {spells: Object.fromEntries(Object.entries(actor.system.spells ?? {}).map(([key, slot]) => [key, Number(slot.value ?? 0)])), items};
 }
@@ -244,19 +246,23 @@ export async function transformShapechange(data, userId) {
       && stateOf(actor)?.userId === userId);
     if (duplicate) return duplicate.uuid;
     const {item, target, source, polymorph} = await validateShapechange(data, userId);
-    if (target.actor.isPolymorphed || stateOf(target.actor)) fail("La creatura è già trasformata.");
     const concentration = await concentrationFor(item);
-    if (!concentration || concentration.disabled || concentration.duration?.expired) fail("La concentrazione della trasformazione non è attiva. Controlla la gestione della concentrazione del sistema e di Midi-QOL.");
+    const status=decide("shape.start",{transformed:!!target.actor.isPolymorphed,active:!!stateOf(target.actor),
+      concentration:!!concentration&&!concentration.disabled&&!concentration.duration?.expired});
+    if(status==="transformed")fail("La creatura è già trasformata.");
+    if(status==="missing")fail("La concentrazione della trasformazione non è attiva. Controlla la gestione della concentrazione del sistema e di Midi-QOL.");
     const original = target.actor;
     const hp=original.system.attributes.hp;
     const {mass,mental:animal,seconds,hp:formHP}=plans.runSync("scene.form."+formId(item.system.identifier),{
       hp:hp.value,max:hp.max??null,tempMax:hp.tempmax??0,formMax:source.system.attributes.hp.max
     });
-    const state = {polymorph,mass,originalHP:mass?original.system.attributes.hp.value:null,operation: data.operation, userId, targetUuid: target.uuid, itemUuid: item.uuid,
+    const resources=decide("shape.resources",{polymorph,mass,hp:hp.value,seconds,self:original.uuid===item.actor.uuid,
+      now:Number(game.time.worldTime)});
+    const state = {polymorph,mass,originalHP:resources.originalHP,operation: data.operation, userId, targetUuid: target.uuid, itemUuid: item.uuid,
       originalActorUuid: original.uuid, casterActorUuid: item.actor.uuid,
       concentrationUuid: concentration.uuid, concentrationId: concentration.id,
       self: original.uuid === item.actor.uuid, original: snapshotToken(target),
-      resources: polymorph?{items:{},spells:{}}:resourceSnapshot(original), expiresAt: Number(game.time.worldTime) + seconds};
+      resources: resources.retain?resourceSnapshot(original,resources.types):{items:{},spells:{}}, expiresAt: resources.expiresAt};
     let transformed;
     try {
       // A detached, in-memory host forces the native world-Actor path. The native
@@ -274,7 +280,7 @@ export async function transformShapechange(data, userId) {
         created.flags["cripta-wiki-sync"].excludeFromSync = true;
         if (created.flags["khuzoe-tokenizer"]) delete created.flags["khuzoe-tokenizer"].syncEvent;
         Object.assign(created.system.attributes.hp,formHP);
-        if(polymorph&&state.self&&!values(created.effects).some(e=>(e._id??e.id)===concentration.id)){
+        if(resources.copyConcentration&&!values(created.effects).some(e=>(e._id??e.id)===concentration.id)){
           const data=concentration.toObject?.();
           if(data)(created.effects??=[]).push(data);
         }
@@ -329,8 +335,10 @@ export function resourceReturnUpdates(original, transformed, state) {
   for (const [key, start] of Object.entries(state.resources.spells)) {
     const current = transformed.system.spells?.[key]?.value;
     const destination = original.system.spells?.[key];
-    if (Number.isFinite(current) && destination && current !== start) {
-      updates[`system.spells.${key}.value`] = Math.max(0, Math.min(Number(destination.max ?? Infinity), Number(destination.value) + current - start));
+    if (Number.isFinite(current) && destination) {
+      const restored=decide("shape.slot",{start,current,destination:Number(destination.value??0),
+        maximum:destination.max==null?null:Number(destination.max)});
+      if(restored!==null)updates[`system.spells.${key}.value`]=restored;
     }
   }
   const retained = Object.keys(state.resources.items).map(id => transformed.items.get(id)).filter(Boolean);
@@ -338,8 +346,8 @@ export function resourceReturnUpdates(original, transformed, state) {
   if (items.length) updates.items = items;
   const hp=original.system.attributes.hp,current=Number(transformed.system.attributes.hp.value);
   const overflow=Number(state.pendingOverflow?.amount??0);
-  if(state.mass||current<=0&&overflow>0){
-    const changed=plans.runSync("scene.form.return",{mass:!!state.mass,current,overflow:state.mass?0:overflow,
+  {
+    const changed=plans.runSync("scene.form.return",{mass:!!state.mass,current,overflow,
       hp:Number(hp.value),max:Number(hp.effectiveMax??hp.max??0),temp:Math.max(0,Number(hp.temp??0)),
       start:Number(state.originalHP??0)});
     if(changed){
@@ -421,8 +429,9 @@ export async function revertShapechange(actorUuid, userId) {
     }
     const sharing=state.polymorph&&values(game.actors).some(other=>other!==actor&&
        stateOf(other)?.concentrationUuid===state.concentrationUuid&&tokensFor(other).length);
-    if(!sharing)await removeEffect(state.concentrationUuid);
-    if (state.self&&!sharing) {
+    const cleanup=decide("shape.finish",{polymorph:!!state.polymorph,shared:!!sharing,self:!!state.self});
+    if(cleanup.removeConcentration)await removeEffect(state.concentrationUuid);
+    if (cleanup.removeCopy) {
       await removeEffect(`${token.actor.uuid}.ActiveEffect.${state.concentrationId}`);
     }
     await token.unsetFlag(MODULE, TOKEN_FLAG);
@@ -467,8 +476,9 @@ async function checkLifetimes() {
       continue;
     }
     const concentration = await fromUuid(state.concentrationUuid);
-    if (!concentration || concentration.disabled || concentration.duration?.expired || Number(game.time.worldTime) >= state.expiresAt
-      || Number(actor.system.attributes.hp.value) <= 0 || state.mass&&Number(actor.system.attributes.hp.temp)<=0) await endOnGm(actor);
+    if(decide("shape.end",{concentration:!!concentration&&!concentration.disabled&&!concentration.duration?.expired,
+      now:Number(game.time.worldTime),expiresAt:state.expiresAt??null,hp:Number(actor.system.attributes.hp.value),
+      mass:!!state.mass,temporary:Number(actor.system.attributes.hp.temp??0)}))await endOnGm(actor);
   }
 }
 
@@ -477,8 +487,8 @@ function concentrationEnded(effect) {
   for (const actor of values(game.actors)) {
     const state = stateOf(actor);
     if (!state) continue;
-    if (effect.uuid === state.concentrationUuid || (effect.parent?.uuid === actor.uuid
-      && (effect.flags?.[MODULE]?.shapechangeController || (state.self && effect.id === state.concentrationId)))) {
+    if(decide("shape.effect",{source:effect.uuid===state.concentrationUuid,own:effect.parent?.uuid===actor.uuid,
+      controller:!!effect.flags?.[MODULE]?.shapechangeController,self:!!state.self,copy:effect.id===state.concentrationId})){
       void endOnGm(actor);
     }
   }
@@ -517,14 +527,15 @@ Hooks.on("updateActiveEffect", (effect, changes) => {
   if (changes.disabled === true || foundry.utils.getProperty(changes, "duration.expired") === true) concentrationEnded(effect);
 });
 Hooks.on("updateActor", (actor, changes) => {
-  if (stateOf(actor)?.mass&&foundry.utils.hasProperty(changes,"system.attributes.hp.temp")&&Number(actor.system.attributes.hp.temp)<=0)void endOnGm(actor);
-  else if (stateOf(actor) && foundry.utils.hasProperty(changes, "system.attributes.hp.value")
-    && Number(actor.system.attributes.hp.value) <= 0) void endOnGm(actor);
+  const state=stateOf(actor);
+  if(!state)return;
+  const changed=key=>foundry.utils.hasProperty(changes,"system.attributes.hp."+key)?Number(actor.system.attributes.hp[key]??0):null;
+  if(decide("shape.end",{mass:!!state.mass,hp:changed("value"),temporary:changed("temp")}))void endOnGm(actor);
 });
 onCombat("midi-qol.preItemRoll", workflow => {
   if (!stateOf(workflow.actor)) return;
   const concentration = workflow.activity?.duration?.concentration ?? workflow.item?.system?.properties?.has?.("concentration");
-  if (!concentration) return;
+  if (!decide("shape.prevent",{transformed:true,concentration:!!concentration})) return;
   // Starting a new concentration spell would delete the temporary caster midway
   // through its own workflow. Abort before resource consumption instead.
   khuzoeLog.warn("Torna alla forma originale prima di lanciare un nuovo incantesimo a concentrazione.");

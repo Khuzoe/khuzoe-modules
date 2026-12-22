@@ -1,4 +1,5 @@
 @import url("./conditions.css");
+@import url("./party-xp.css");
 #khuzoe-token-stats-bars {position:fixed;inset:0;z-index:var(--z-index-canvas,0);pointer-events:none;}
 #khuzoe-token-stats-party-config .window-content {overflow-y:auto;}
 #khuzoe-token-stats-party-config .kts-roster {display:grid;gap:14px;}
@@ -543,8 +544,13 @@ body:has(#khuzoe-token-stats-settings #scene-controls) #ui-left {--control-colum
 #khuzoe-token-stats-party .kts-movement[data-mode=free] {color:#7edab0;}
 #khuzoe-token-stats-party .kts-movement[data-mode=combat] {color:var(--kts-highlight);}
 #khuzoe-token-stats-party .kts-movement:disabled {opacity:.55;cursor:progress;}
-#khuzoe-token-stats-party .kts-movement:not([hidden])+.kts-fold {grid-template-columns:minmax(0,1fr) 28px;}
-#khuzoe-token-stats-party .kts-movement:not([hidden])+.kts-fold i {display:none;}
+#khuzoe-token-stats-party .kts-award {
+  flex:none;justify-content:center;width:28px;min-height:28px;padding-top:3px;
+  color:var(--kts-gold);font-size:12px;font-weight:700;letter-spacing:.04em;
+}
+#khuzoe-token-stats-party .kts-award:is(:hover,:focus-visible) {color:var(--kts-highlight);text-shadow:var(--khuzoe-hud-glow);}
+#khuzoe-token-stats-party .kts-award+.kts-fold {grid-template-columns:minmax(0,1fr) 28px;}
+#khuzoe-token-stats-party .kts-award+.kts-fold i {display:none;}
 #khuzoe-token-stats-party .kts-fold i {margin:0;justify-self:start;font-size:11px;color:var(--kts-gold);}
 #khuzoe-token-stats-party .kts-indicator {justify-self:end;font-size:16px;font-weight:400;}
 #khuzoe-token-stats-party .kts-members {
@@ -661,8 +667,8 @@ body:has(#khuzoe-token-stats-settings #scene-controls) #ui-left {--control-colum
 #khuzoe-token-stats-party[data-narrow] .kts-vitals {flex-basis:100%;padding:2px 6px 6px;}
 #khuzoe-token-stats-party[data-narrow] .kts-member {background:var(--av-background-color,#0b0a10ad);}
 @media(pointer:coarse) {
-  #khuzoe-token-stats-party :is(.kts-fold,.kts-focus,.kts-movement,.kts-extend) {min-height:44px;}
-  #khuzoe-token-stats-party :is(.kts-movement,.kts-extend) {width:34px;}
+  #khuzoe-token-stats-party :is(.kts-fold,.kts-focus,.kts-movement,.kts-award,.kts-extend) {min-height:44px;}
+  #khuzoe-token-stats-party :is(.kts-movement,.kts-award,.kts-extend) {width:34px;}
   #khuzoe-token-stats-party .kts-vitals input {height:34px;}
   #khuzoe-token-stats-party .kts-max-field::after {opacity:1;}
   #khuzoe-token-stats-ui button {min-height:40px;}

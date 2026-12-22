@@ -1,3 +1,5 @@
+import {featureValue as policy} from "./blocks/feature-events.mjs";
+import {plans as fallbackTraits} from "./blocks/traits.mjs";
 import {plans as resourcePlans} from "./blocks/resources.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -182,18 +184,12 @@ export function getPaladinLevel(actor) {
 }
 
 export function paladinAuraDistance(actor) {
-  return getPaladinLevel(actor) >= 18 ? 30 : 10;
+  return policy("aura.range",{level:getPaladinLevel(actor)});
 }
 
-function layOnHandsMaximum(item) {
-  const levelMaximum = getPaladinLevel(item?.actor) * 5;
-  if (levelMaximum > 0) return levelMaximum;
-  const stored = Number(item?.system?.uses?.max ?? 0);
-  return Number.isFinite(stored) ? Math.max(0, stored) : 0;
-}
-
-function layOnHandsRemaining(item) {
-  return Math.max(0, layOnHandsMaximum(item) - Number(item?.system?.uses?.spent ?? 0));
+function layPool(item,level=getPaladinLevel(item.actor),fallback=0) {
+  const max=Number(item.system?.uses?.max??fallback),spent=Number(item.system?.uses?.spent);
+  return policy("hands",{level,stored:Number.isFinite(max)?max:0,spent:Number.isFinite(spent)?spent:0});
 }
 
 function effectsWithStatus(actor, status) {
@@ -238,7 +234,7 @@ export async function prepareLayOnHands({workflow, document, item}) {
     return true;
   }
   const pending=[];
-  let left=layOnHandsRemaining(feature);
+  let left=layPool(feature).remaining;
   for(const target of targets.values()){
     if(workflow.aborted)return true;
     const choice=await chooseLayTarget(feature,mode,target,left);
@@ -278,7 +274,7 @@ export function takeLayOnHandsChoice(workflow, feature) {
   if (!pending || !feature || workflow.aborted) return;
   delete workflow.khuzoeLayOnHands;
   if(pending.batch)return pending.batch.map(p=>takeLayOnHandsChoice({khuzoeLayOnHands:p},feature)).filter(Boolean);
-  if (layOnHandsRemaining(feature) < pending.amount) {
+  if (layPool(feature).remaining < pending.amount) {
     notify(`${feature.name}: la riserva non contiene più punti sufficienti.`);
     return;
   }
@@ -334,12 +330,10 @@ async function applyLayTarget(workflow,feature,choice){
   await commitResources(receipt);
 }
 
-const UNARMED_IDENTIFIERS = new Set(["unarmed-strike", "unarmed-strike-2014", "colpo-senz-armi"]);
 
 function isMeleeWeaponAttack(workflow) {
   const actionType = workflow?.activity?.getActionType?.(workflow.attackMode) ?? workflow?.activity?.actionType ?? workflow?.item?.system?.actionType;
-  if (actionType !== "mwak") return false;
-  return !UNARMED_IDENTIFIERS.has(identifier(workflow?.item));
+  return policy("smite",{action:actionType??null,identifier:identifier(workflow?.item)??null});
 }
 
 const offeredSmites = new WeakSet();
@@ -529,8 +523,7 @@ export function triggerHolyNimbusTurnStart(combat, current = combat?.current) {
 }
 
 function auraSourceOperational(actor) {
-  if (!actor || Number(actor.system?.attributes?.hp?.value ?? 0) <= 0) return false;
-  return !["dead", "unconscious"].some(status => actor.statuses?.has?.(status));
+  return !!actor && policy("aura.ready",{hp:Number(actor.system?.attributes?.hp?.value)||0,statuses:values(actor.statuses)});
 }
 
 function auraEffectData(item, changes, description, {showIcon = 0} = {}) {
@@ -722,11 +715,8 @@ function actorKey(actor) {
 
 function candidateIsBetter(candidate, current) {
   if (!current) return true;
-  if (candidate.identifier === PALADIN_IDS.auraProtection && candidate.bonus !== current.bonus) {
-    return candidate.bonus > current.bonus;
-  }
-  return String(candidate.item.uuid ?? candidate.item.id)
-    .localeCompare(String(current.item.uuid ?? current.item.id)) < 0;
+  return policy("aura.prefer",{kind:candidate.identifier,bonus:candidate.bonus,previous:current.bonus,
+    first:String(candidate.item.uuid??candidate.item.id).localeCompare(String(current.item.uuid??current.item.id))<0});
 }
 
 function expectedPaladinAuras(scene) {
@@ -740,14 +730,13 @@ function expectedPaladinAuras(scene) {
     for (const item of sourceActor.items?.values?.() ?? values(sourceActor.items)) {
       if (!auraItemIsManaged(item)) continue;
       const auraIdentifier = identifier(item);
-      const stats = () => ({range:auraRange(item), bonus:auraIdentifier === PALADIN_IDS.auraProtection
-        ? Math.max(1, Number(sourceActor.system?.abilities?.cha?.mod ?? 0)) : 0});
-      const {range, bonus} = passive(auraIdentifier, {range:auraRange(item), charisma:sourceActor.system?.abilities?.cha?.mod}, stats);
+      const stats={range:auraRange(item),charisma:Number(sourceActor.system?.abilities?.cha?.mod)||0};
+      const {range,bonus}=passive(auraIdentifier,stats,()=>fallbackTraits.runSync("trait."+auraIdentifier,stats));
 
       for (const targetToken of tokens) {
-        if (!auraTokensAreAllies(sourceToken, targetToken)) continue;
-        const distance = paladinAuraTokenDistance(sourceToken, targetToken);
-        if (distance < 0 || distance > range + 1e-6) continue;
+        const ally=auraTokensAreAllies(sourceToken,targetToken);
+        const distance=ally?paladinAuraTokenDistance(sourceToken,targetToken):null;
+        if (!policy("aura.member",{distance:Number.isFinite(distance)?distance:-1,radius:range,ally})) continue;
 
         const key = actorKey(targetToken.actor);
         if (!key) continue;
@@ -773,17 +762,18 @@ function expectedPaladinAuras(scene) {
 
 function expectedAuraEffect(candidate) {
   const {identifier: auraIdentifier, item, sourceActor, bonus} = candidate;
-  if (auraIdentifier === PALADIN_IDS.auraProtection) {
+  const effect=policy("aura.effect",{kind:auraIdentifier,bonus});
+  if (effect.key==="save") {
     return auraEffectData(
       item,
-      [{key: "system.bonuses.abilities.save", value: String(bonus), priority: 20, type: "add"}],
+      [{key: "system.bonuses.abilities.save", value: String(effect.value), priority: 20, type: "add"}],
       `<p>Bonus di <strong>+${bonus}</strong> ai tiri salvezza grazie all'Aura of Protection di ${escapeHtml(sourceActor.name)}.</p>`,
       {showIcon: globalThis.CONST?.ACTIVE_EFFECT_SHOW_ICON?.ALWAYS ?? 2}
     );
   }
   return auraEffectData(
     item,
-    [{key: "system.traits.ci.value", value: "frightened", priority: 20, type: "add"}],
+    [{key: "system.traits.ci.value", value: effect.value, priority: 20, type: "add"}],
     `<p>Immunità alla condizione frightened grazie all'Aura of Courage di ${escapeHtml(sourceActor.name)}.</p>`
   );
 }
@@ -1004,15 +994,14 @@ export function schedulePaladinAuraAfterTokenMovement(token) {
 async function reconcilePaladinActor(actor) {
   if (!actor || !game.user?.isGM) return;
   const level = getPaladinLevel(actor);
-  const auraDistance = level >= 18 ? 30 : 10;
+  const auraDistance = policy("aura.range",{level});
   const updates = [];
 
   for (const item of values(actor.items)) {
     if (item.flags?.cat?.automation?.source !== MODULE_ID) continue;
     const itemIdentifier = identifier(item);
     if (itemIdentifier === PALADIN_IDS.layOnHands) {
-      const maximum = level > 0 ? level * 5 : Number(item.system?.uses?.max ?? 0);
-      const spent = Math.min(Math.max(0, Number(item.system?.uses?.spent ?? 0)), Math.max(0, maximum));
+      const {maximum,spent}=layPool(item,level);
       if (String(item.system?.uses?.max ?? "") !== String(maximum) || Number(item.system?.uses?.spent ?? 0) !== spent) {
         updates.push({_id: item.id, "system.uses.max": String(maximum), "system.uses.spent": spent});
       }
@@ -1055,12 +1044,9 @@ export function preparePaladinItemUpdate(item, changes) {
   if (item?.img) changes.img = item.img;
 
   if (updatedIdentifier === PALADIN_IDS.layOnHands && changes.system?.uses) {
-    const maximum = getPaladinLevel(item.actor) * 5 || Number(item.system?.uses?.max ?? changes.system.uses.max ?? 0);
-    changes.system.uses.max = String(Math.max(0, maximum));
-    changes.system.uses.spent = Math.min(
-      Number(item.system?.uses?.spent ?? 0),
-      Math.max(0, maximum)
-    );
+    const {maximum,spent}=layPool(item,getPaladinLevel(item.actor),changes.system.uses.max);
+    changes.system.uses.max=String(maximum);
+    changes.system.uses.spent=spent;
   }
 
   if (updatedIdentifier === PALADIN_IDS.holyNimbus && changes.system?.uses) {

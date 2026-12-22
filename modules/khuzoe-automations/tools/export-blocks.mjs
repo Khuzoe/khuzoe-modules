@@ -23,6 +23,8 @@ files.set("README.md",await fs.readFile(path.join(base,"tools/blocks-README.md")
 files.set("manifest.json",JSON.stringify(data)+"\n");
 files.set("contracts.json",JSON.stringify(contracts,null,2)+"\n");
 if(!selected){
+  files.set("verifica-decisioni.mjs",await fs.readFile(path.join(base,"tools/blocks-verify-decisions.mjs")));
+  files.set("talenti-passivi.md",await fs.readFile(path.join(base,"tools/blocks-response-passives.md")));
   files.set("esempio-client.mjs",await fs.readFile(path.join(base,"tools/blocks-client-example.mjs")));
   files.set("inventory.json",JSON.stringify(index,null,2)+"\n");
   const report=coverage();

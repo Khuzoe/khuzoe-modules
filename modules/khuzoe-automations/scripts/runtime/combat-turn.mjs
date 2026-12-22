@@ -1,4 +1,5 @@
 import {reactionKind,reactionReady,offering,offerOnce} from "./variants.mjs";
+import {response as policy} from "../blocks/response-events.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
 import {decide} from "./decision.mjs";
 import {enabledFlag,appliesProtection,attackAbility,checkMinimum,rollBonus,darknessModifiers} from "./combat-flags.mjs";
@@ -34,28 +35,31 @@ export function candidates(a){
    const activities=shield?shieldCasts(source):source.values?.()??values(source);
    for(const activity of activities){
      if((!shield&&!usable(activity))||activity.flags?.cat?.hidden||activity.midiProperties?.automationOnly||activity.canUse===false)continue;
-     if(reactionKind(i,activity)!=="hit")continue;
-     if(shield&&activities.length>1&&!activity.activation?.type?.startsWith("reaction"))continue;
-     if(["attack","save","damage","heal"].includes(activity.type)||activity.damage?.parts?.length)continue;
+     if(!policy("hitActivity",{kind:reactionKind(i,activity),shield,multiple:activities.length>1,
+       explicit:!!activity.activation?.type?.startsWith("reaction"),type:activity.type??null,damage:!!activity.damage?.parts?.length}))continue;
      if((activity.requiresSpellSlot??i.type==="spell")&&activity.consumption?.spellSlot){
-       const slots=Object.entries(a.system.spells??{}).filter(([k,s])=>s.value>0&&Number(s.level??k.slice(5))>=i.system.level);
+       const slots=Object.entries(a.system.spells??{}).filter(([k,s])=>eligibleSlot(i,k,s));
        for(const [key,s] of slots)out.push({activity,slot:key,name:i.name+" · "+(key==="pact"?"Patto ":"")+(s.level??key.slice(5))+"°"});
      }else out.push({activity,name:i.name});
    }
  }
  return out;
 }
+function eligibleSlot(item,key,slot){
+ const available=Number(slot?.value),level=Number(slot?.level??key.slice(5)),base=Number(item.system.level);
+ return [available,level,base].every(Number.isFinite)&&policy("hitSlot",{available,level,base});
+}
 const shieldMarker=e=>e?.flags?.cat?.identifier==="khuzoe-shield-active"&&!e.disabled&&!e.isSuppressed&&!e.duration?.expired;
 const protectedFromMissiles=a=>values(a.effects).some(e=>e.active!==false&&shieldMarker(e));
 function missileShield({activity}){
  // Only offer a Shield that can actually block the darts, never an unrelated
  // on-hit reaction or a plain AC-only variant.
- return activity.item?.type==="spell"&&activity.item.system.identifier==="shield"&&
-   values(activity.applicableEffects).some(shieldMarker);
+ return policy("missile",{spell:activity.item?.type==="spell"?activity.item.system.identifier??null:null,
+   marked:values(activity.applicableEffects).some(shieldMarker)}).eligible;
 }
 export async function react(a,{total,tokenId,trigger,signal,claim}){
- const missile=trigger==="magic-missile";
- if(missile&&protectedFromMissiles(a))return true;
+ const {missile,blocked}=policy("missile",{trigger:trigger??null,protected:protectedFromMissiles(a)});
+ if(blocked)return true;
  const options=missile?candidates(a).filter(missileShield):candidates(a);
  if(!options.length||(!missile&&!Number.isFinite(total)))return false;
  return offerOnce([a],async()=>{
@@ -68,7 +72,7 @@ export async function react(a,{total,tokenId,trigger,signal,claim}){
    const {activity,slot}=choice,token=canvas.tokens.get(tokenId);
    const item=a.items.get(activity.item?.id);
    if(!token||token.actor?.uuid!==a.uuid||!item||activity.canUse===false||!values(item.system?.activities).includes(activity)||
-      item.flags?.[scope]?.manualOnly||reactionKind(item,activity)!=="hit"||slot&&!(a.system.spells[slot]?.value>0))return false;
+      item.flags?.[scope]?.manualOnly||reactionKind(item,activity)!=="hit"||slot&&!eligibleSlot(item,slot,a.system.spells[slot]))return false;
    if(signal?.aborted||claim&&!await claim())return false;
    const result=await activity.use({...(slot?{spell:{slot}}:{}),midiOptions:{targetsToUse:new Set([token]),
       workflowOptions:{isReaction:true,autoRollDamage:"always",autoRollAttack:true}}},{configure:false},{});
@@ -95,8 +99,9 @@ export async function missileResponse(token){
  }
 }
 export async function hitResponses(w){
- if(w.workflowOptions.isReaction||w.isFumble)return;
- if(w.workflowOptions.khuzoeInternalActivity&&!w.workflowOptions.khuzoeProjectile&&!w.workflowOptions.mfNpcBlow)return;
+ const opts=w.workflowOptions;
+ if(!policy("hitWindow",{reaction:!!opts.isReaction,fumble:!!w.isFumble,internal:!!opts.khuzoeInternalActivity,
+   projectile:!!opts.khuzoeProjectile,blow:!!opts.mfNpcBlow}))return;
  const seen=new Set();
  for(const t of [...w.hitTargets]){
    const key=t.actor?.uuid??t.actor;
@@ -120,10 +125,9 @@ export async function hitResponses(w){
 }
 export async function spendAction(w){
  const type=w.activity?.activation?.type??w.item?.system?.activation?.type??"";
- if(w.workflowOptions.khuzoeInternalActivity)return;
- if(type.startsWith("reaction")||w.workflowOptions.isReaction||w.workflowOptions.khuzoeReaction)
-   await mark(w.actor,"reaction");
- else if(game.combat?.started&&["action","bonus"].includes(type))await mark(w.actor,type);
+ const cost=policy("expense",{activation:type,internal:!!w.workflowOptions.khuzoeInternalActivity,
+   reaction:!!(w.workflowOptions.isReaction||w.workflowOptions.khuzoeReaction),combat:!!game.combat?.started});
+ if(cost)await mark(w.actor,cost);
 }
 function hasFlag(f,kind,id){
  if(!f)return false;
@@ -200,30 +204,36 @@ export function bonusFlags(config){
 export function attackModifiers(w){
  const source=w.token,defender=values(w.targets)[0];
  const {advantage:adv,disadvantage:dis}=w.attackRollModifierTracker;
- const a=w.actor.statuses;
- if(a?.has("invisible"))adv.add("Attacker invisible");
- for(const key of ["prone","poisoned","blinded","restrained"])if(a?.has(key))dis.add(key);
+ const attacker=policy("attacker",{statuses:values(w.actor.statuses)});
+ if(attacker.advantage)adv.add("Attacker invisible");
+ for(const key of attacker.disadvantage)if(key)dis.add(key);
  if(!defender?.actor||w.targets.size!==1)return;
  const b=defender.actor.statuses;
- if(b.has("invisible"))dis.add("invisible foe");
- for(const key of ["blinded","restrained","paralyzed","stunned","petrified","unconscious"])if(b.has(key))adv.add(key);
+ const target=policy("defender",{statuses:values(b)});
+ if(target.disadvantage)dis.add("invisible foe");
+ for(const key of target.advantage)if(key)adv.add(key);
  for(const [name,set]of [["advantage",adv],["disadvantage",dis]]){
    if(grantFlag(defender.actor,name,w.actionType))set.add("grants");
  }
  if(appliesProtection(defender.actor,w.actor))dis.add("Protection from Evil and Good");
  if(!source?.center||!defender.center)return;
  const utils=toolkit().utils.tokenUtils;
- const feet=utils.getDistance(doc(source),doc(defender)),near=feet<=5;
+ const feet=utils.getDistance(doc(source),doc(defender));
  darknessModifiers(source,defender,feet,adv,dis);
- if(b.has("prone"))(near?adv:dis).add("prone target");
- if(!near||w.activity.attack?.type?.value!=="melee"||!utils.isEnemy(doc(source),doc(defender)))return;
+ const melee=w.activity.attack?.type?.value==="melee";
+ const reach=policy("reach",{feet:Number.isFinite(feet)?feet:null,prone:!!b?.has("prone"),melee,
+   hostile:melee&&!!utils.isEnemy(doc(source),doc(defender))});
+ if(reach.prone)(reach.prone==="advantage"?adv:dis).add("prone target");
+ if(!reach.flank)return;
  // Opposite sides of the target. No distance here can prevent a roll.
  const x=source.center.x-defender.center.x,y=source.center.y-defender.center.y;
  for(const ally of values(doc(defender).parent?.tokens)){
-   if(!ally.actor||ally.id===source.id||ally.id===defender.id||!ally.object?.center||ally.hidden&&!game.user.isGM||
-     !utils.isAlly(ally,doc(source))||ally.actor.statuses.has("incapacitated")||ally.actor.system.attributes.hp?.value<=0)continue;
+   if(!ally.actor||ally.id===source.id||ally.id===defender.id||!ally.object?.center||ally.hidden&&!game.user.isGM)continue;
    const dx=ally.object.center.x-defender.center.x,dy=ally.object.center.y-defender.center.y;
-   if(x*dx+y*dy>=0||Math.abs(x*dy-y*dx)>0.01*Math.hypot(x,y)*Math.hypot(dx,dy))continue;
-   if(utils.getDistance(ally,doc(defender))<=5){adv.add("flanking");break;}
+   const length=Math.hypot(x,y)*Math.hypot(dx,dy);
+   if(!Number.isFinite(length)||!length)continue;
+   if(policy("flank",{dot:x*dx+y*dy,sine:Math.abs(x*dy-y*dx)/length,ally:!!utils.isAlly(ally,doc(source)),
+       incapacitated:!!ally.actor.statuses?.has("incapacitated"),down:ally.actor.system?.attributes?.hp?.value<=0},
+     {"range.check":({feet})=>utils.getDistance(ally,doc(defender))<=feet})){adv.add("flanking");break;}
  }
 }

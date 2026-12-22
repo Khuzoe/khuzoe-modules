@@ -7,6 +7,13 @@ import {rules as reactions} from "./reactions.mjs";
 import {rules as native} from "./native.mjs";
 import {rules as damage} from "./damage.mjs";
 import {rules as activation} from "./activation.mjs";
+import {rules as availability} from "./availability.mjs";
+import {rules as equipment} from "./equipment.mjs";
+import {rules as companions} from "./companions.mjs";
+import {rules as featureEvents} from "./feature-events.mjs";
+import {rules as effectEvents} from "./effect-events.mjs";
+import {rules as formEvents} from "./form-events.mjs";
+import {rules as responseEvents} from "./response-events.mjs";
 import {rules as standard} from "./standard.mjs";
 import {rules as commands} from "./follow.mjs";
 import {rules as special} from "./follow-special.mjs";
@@ -20,6 +27,7 @@ import {rules as traits} from "./traits.mjs";
 import {rules as ongoing} from "./ongoing.mjs";
 import {rules as gear} from "./gear.mjs";
 import {rules as npc} from "./npc.mjs";
+import {rules as motion} from "./motion.mjs";
 import {rules as party} from "./party.mjs";
 import {rules as summon} from "./summon.mjs";
 import {rules as sheet} from "./sheet.mjs";
@@ -37,7 +45,8 @@ export {createClient} from "./client.mjs";
 export {compose} from "./compose.mjs";
 export {recipeFormula} from "./recipes-language.mjs";
 
-const groups={activation,campaign,manual,reactions,native,damage,standard,spells,scenes,classes,recipes,combat,resources,traits,ongoing,gear,npc,party,summon,catalog,encounters,grants,legacyParty,legacyClasses,legacySpells,progression,rolls,sheet,scaling,commands,special};
+const groups={availability,activation,campaign,manual,reactions,native,damage,standard,spells,scenes,classes,recipes,combat,resources,traits,ongoing,gear,npc,party,summon,catalog,encounters,grants,legacyParty,legacyClasses,legacySpells,progression,rolls,sheet,scaling,commands,special,
+  equipment,companions,effectEvents,formEvents,responseEvents,featureEvents,motion};
 const programs=compile(Object.values(groups).flat());
 export const manifest=programs.manifest;
 export const {run,runSync,forEvent,describe}=programs;
@@ -67,15 +76,19 @@ export function requirements(ids) {
   const selected=select(ids??[...index.keys()]);
   const rows=selected.map(describe);
   const ports=new Map();
-  for(const id of selected)for(const step of index.get(id).steps){
-    if(["guard","set","return"].includes(step.op))continue;
-    if(!ports.has(step.op))ports.set(step.op,new Map());
-    const names=Object.keys(step.args??{}).sort(),key=names.join(",");
-    const p=ports.get(step.op);
+  function record(id,op,args,readsResult){
+    if(!ports.has(op))ports.set(op,new Map());
+    const names=Object.keys(args??{}).sort(),key=names.join(",");
+    const p=ports.get(op);
     if(!p.has(key))p.set(key,{fields:names,examples:[],readsResult:false});
     const shape=p.get(key);
     if(shape.examples.length<3&&!shape.examples.includes(id))shape.examples.push(id);
-    if(step.as)shape.readsResult=true;
+    if(readsResult)shape.readsResult=true;
+  }
+  for(const id of selected)for(const step of index.get(id).steps){
+    if(["guard","set","return"].includes(step.op))continue;
+    record(id,step.op,step.args,step.as||step.rollback||step.commit);
+    if(step.rollback)record(id,step.rollback,step.args,false);
   }
   return {version:VERSION,operators:[...operators],rules:rows,ports:Object.fromEntries(
     [...ports].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>[k,[...v.values()]]))};

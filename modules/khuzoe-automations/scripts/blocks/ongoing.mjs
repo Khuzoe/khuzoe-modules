@@ -1,4 +1,5 @@
 import {compile,ref,calc} from "./core.mjs";
+import {pulseAllowed} from "./availability.mjs";
 
 const input=k=>ref("input."+k);
 const step=(op,args={},as,when)=>({op,args,...(as?{as}:{}),...(when?{when}:{})});
@@ -24,7 +25,7 @@ const zap=(key,targets,as,when)=>step("activity.roll",{key,targets,level:input("
 
 const special=[
   rule("ongoing.heat","spell.pulse",
-    guard(any(input("initial"),not(input("turn")),yes(not(input("otherTurn")),not(eq(input("turn"),input("previous")))))),
+    guard(any(input("initial"),pulseAllowed)),
     step("target.resolve",{group:"contacts",fallback:"selected",initial:input("targets")},"contacts"),
     guard(positive(calc("length",contacts))),
     zap("heatMetalDamage",contacts,"rolled"),

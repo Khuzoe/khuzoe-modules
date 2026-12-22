@@ -1,5 +1,7 @@
 import {khuzoeLog} from "../diagnostics.mjs";
 import {plans as recipePlans} from "../blocks/recipes.mjs";
+import {plans as progression} from "../blocks/progression.mjs";
+import {response} from "../blocks/response-events.mjs";
 import {spellPacks} from "../editions.mjs";
 import {values,scope,norm,prof} from "./class-model.mjs";
 import {talent,configOf,talentSpellId} from "./talent-model.mjs";
@@ -39,8 +41,8 @@ export async function counted(i,key,max,period,perform){
 const ownedMark=(a,row)=>Array.from(activeTalents(a).values(),talent).filter(d=>d&&(row?d.row===row:d.expanded));
 const mental={int:"Intelligenza",wis:"Saggezza",cha:"Carisma"};
 const chooseAbility=async i=>{
- if(i.spec.ability!=="mental")return i.spec.stat;
- const origin=[52,53,54].includes(i.spec.row)?82:i.spec.row===89?97:null;
+ const {choose:promptAbility,origin}=response("spellSetup",{ability:i.spec.ability??null,row:i.spec.row??null});
+ if(!promptAbility)return i.spec.stat;
  if(origin){
    const f=values(i.owner.items).find(t=>talent(t)?.row===origin);
    if(configOf(f).ability)return configOf(f).ability;
@@ -51,6 +53,7 @@ const chooseAbility=async i=>{
 };
 async function catalogue(i,expanded,program){
  const d=i.spec,index=new Map();
+ const {third}=response("spellSetup",{ability:d.ability??null,row:d.row??null});
  const list=expanded?(d.expanded??ownedMark(i.owner).flatMap(m=>m.expanded)):d.spells??[];
  const names=new Set(list.map(norm)),open=!expanded&&d.pick;
  function add(t,uuid){
@@ -58,7 +61,7 @@ async function catalogue(i,expanded,program){
    const id=names.has(norm(t.name))?norm(t.name):talentSpellId(t);
    const level=Number(t.system?.level);
    if(!id||index.has(id))return;
-   const fixed=names.has(id),gate=fixed&&d.third?.some(s=>norm(s)===id)?3:null;
+   const fixed=names.has(id),gate=fixed&&d.third?.some(s=>norm(s)===id)?third:null;
    const candidate=recipePlans.runSync(program,{fixed,open:open||null,base:Number.isFinite(level)?level:null,gate,stats:{L:i.stats.L}});
    if(!candidate)return;
    const later=candidate.future;
@@ -172,12 +175,13 @@ async function useSpell(i,t,act,{configure,consumeSlot,consumeResources,scaling}
 }
 export async function planCast(i,kind,program="recipe.spellEligible",payment=null){
  const f=asItem(i),d=i.spec,c=configOf(f),row=d.row;
- const choices=new Set(c.spells??(d.spells??[]).map(norm));
- if(kind==="markSlot"){
-   choices.clear();
-   for(const name of [...(c.expanded??[]),...ownedMark(i.owner).flatMap(m=>[...(m.spells??[]),...m.expanded])])choices.add(norm(name));
- }
- if(kind==="playCard"&&c.card?.until<=Number(game.time.worldTime))warning("Le otto ore della carta sono trascorse.");
+ const until=Number(c.card?.until);
+ const sources=progression.runSync("progress.spellSources",{kind,chosen:c.spells??null,defaults:(d.spells??[]).map(norm),
+   expanded:(c.expanded??[]).map(norm),until:Number.isFinite(until)?until:null,now:Number(globalThis.game?.time?.worldTime)||0});
+ const choices=new Set(sources.names);
+ if(sources.columns.length)for(const m of ownedMark(i.owner))for(const column of sources.columns)
+   for(const name of m[column]??[])choices.add(norm(name));
+ if(sources.expired)warning("Le otto ore della carta sono trascorse.");
  const options=[];
  const filter={kind,names:[...choices],row,explicit:!!i.explicit,stats:{L:i.stats.L},proficiency:prof(i.owner),owned:[...activeTalents(i.owner).keys()]};
  for(const t of spells(i.owner)){

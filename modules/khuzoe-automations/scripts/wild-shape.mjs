@@ -1,4 +1,5 @@
 import {legacy} from "./blocks/legacy-classes.mjs";
+import {decide,perform} from "./blocks/form-events.mjs";
 import {retainEmbrace,connectEmbrace,snapshotForm,restoreForm} from "./wild-memory.mjs";
 import {mergeGear} from "./runtime/variants.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
@@ -87,7 +88,7 @@ export function getWildShapeLimits(actor) {
   const level = getDruidLevel(actor);
   const combatWildShape = actorHasFeature(actor, "combatWildShape");
   const elementalWildShape = actorHasFeature(actor, "elementalWildShape");
-  const moon = actorHasFeature(actor, "circleForms") || combatWildShape || elementalWildShape;
+  const moon = decide("wild.moon",{circle:actorHasFeature(actor,"circleForms"),combat:combatWildShape,elemental:elementalWildShape});
   return legacy("form.limits",{level,moon:!!moon,combat:!!combatWildShape,elemental:!!elementalWildShape,
     primal:!!actorHasFeature(actor,"primalStrike"),spells:!!actorHasFeature(actor,"beastSpells"),
     archdruid:!!actorHasFeature(actor,"archdruid")});
@@ -230,15 +231,15 @@ function wildShapeCost(form, limits) {
 
 export function isEligibleWildShapeForm(form, limits, {remainingUses = Infinity, knownOnly = false, knownForms = []} = {}) {
   if (!form?.uuid || !limits) return false;
-  if (knownOnly && !new Set(knownForms).has(form.uuid)) return false;
-  return remainingUses >= wildShapeCost(form, limits);
+  return decide("wild.eligible",{knownOnly,known:knownOnly && new Set(knownForms).has(form.uuid),
+    remaining:remainingUses===Infinity?null:Number(remainingUses),cost:wildShapeCost(form,limits)});
 }
 
-function itemUsesRemaining(item) {
+function itemUsesRemaining(item, limits) {
   const max = Number(item?.system?.uses?.max ?? 2);
   const spent = Number(item?.system?.uses?.spent ?? 0);
-  if (!Number.isFinite(max)) return Infinity;
-  return Math.max(0, max - (Number.isFinite(spent) ? spent : 0));
+  return decide("wild.uses",{free:limits.archdruid,maximum:Number.isFinite(max)?max:null,
+    spent:Number.isFinite(spent)?spent:0})??Infinity;
 }
 
 function isWildShapeAbility(item) {
@@ -259,7 +260,7 @@ function findWildShapeItems(actor) {
 async function listEligibleForms(actor, wildShapeItem = findWildShapeItem(actor)) {
   const limits = getWildShapeLimits(actor);
   const config = itemSourceConfig(wildShapeItem, actor);
-  const remainingUses = limits.archdruid ? Infinity : itemUsesRemaining(wildShapeItem);
+  const remainingUses = itemUsesRemaining(wildShapeItem,limits);
   const forms = await collectSourceForms(actor, config);
   return {
     limits,
@@ -301,6 +302,9 @@ async function resolveActorReference(uuid) {
   return actorFromUuidDocument(document);
 }
 
+const wildActivation=actor=>decide("wild.options",{combat:actorHasFeature(actor,"combatWildShape")}).activation;
+const wildMode=actor=>decide("wild.use",{transformed:!!actor?.isPolymorphed,active:!!actor?.flags?.[MODULE_ID]?.[STATE_FLAG]?.active});
+
 export function getWildShapeKeepOptions(presetKeep) {
   const keep = new Set(presetKeep ?? []);
 
@@ -308,8 +312,9 @@ export function getWildShapeKeepOptions(presetKeep) {
   // temporanei dell'attore originale devono restare sul documento originale:
   // se "tempHP" rimane attivo, al revert D&D5e copia invece il valore della
   // bestia (normalmente 0) e cancella quelli posseduti prima della trasformazione.
-  for (const option of ["hp", "tempHP", "languages", "type"]) keep.delete(option);
-  keep.add("spells");
+  const profile=decide("wild.options");
+  for (const option of profile.remove) keep.delete(option);
+  for (const option of profile.retain) keep.add(option);
   return keep;
 }
 
@@ -324,8 +329,9 @@ function transformationSettings(actor) {
 
   // L'automazione applica sempre le regole 2014, anche in mondi che ospitano
   // contemporaneamente documenti con regole moderne.
+  const profile = decide("wild.options");
   const keep = getWildShapeKeepOptions(preset.keep);
-  const spellLists = new Set();
+  const spellLists = new Set(profile.spellLists);
 
   return new TransformationSetting({
     effects,
@@ -333,11 +339,11 @@ function transformationSettings(actor) {
     merge,
     // La CA minima 13 + Saggezza appartiene al Circle of the Moon 2024.
     // Non deve contaminare questa automazione 2014.
-    minimumAC: "",
+    minimumAC: profile.minimumAC,
     other,
     preset: "wildshape",
     spellLists,
-    tempFormula: "",
+    tempFormula: profile.tempFormula,
     transformTokens: true
   });
 }
@@ -395,8 +401,8 @@ function transformedActorFromResult(result, originalActorId) {
   ) ?? null;
 }
 
-function controllerEffectData(item, limits, source) {
-  const hours = Math.max(1, Math.floor(limits.level / 2));
+function controllerEffectData(item, profile, source) {
+  const {hours,seconds,expiry} = profile;
   return {
     name: `Wild Shape — ${source.name}`,
     img: item?.img || source.img || "icons/creatures/mammals/wolf-howl-moon-black.webp",
@@ -404,9 +410,9 @@ function controllerEffectData(item, limits, source) {
     type: "base",
     description: `<p>Forma selvatica attiva. Durata massima: <strong>${hours} ore</strong>. Eliminando questo effetto torni alla forma originale.</p>`,
     duration: {
-      value: hours * 3600,
+      value: seconds,
       units: "seconds",
-      expiry: "turnStart",
+      expiry,
       expired: false
     },
     showIcon: 1,
@@ -418,37 +424,37 @@ function controllerEffectData(item, limits, source) {
   };
 }
 
-function combatHealingItemData(wildShapeItem) {
+function combatHealingItemData(wildShapeItem,profile) {
   return {
     name: "Combat Wild Shape — Guarigione",
     type: "feat",
     img: wildShapeItem?.img || "icons/magic/life/heart-cross-strong-flame-green.webp",
     system: {
       description: {
-        value: "<p>Come azione bonus spendi uno slot incantesimo per recuperare 1d8 punti ferita per livello dello slot.</p>",
+        value: "<p>Come azione bonus spendi uno slot incantesimo per recuperare 1d"+profile.sides+" punti ferita per livello dello slot.</p>",
         chat: ""
       },
       source: {custom: "Khuzoe Automations", book: "", page: "", license: "", rules: RULES},
       uses: {max: "", spent: 0, recovery: []},
       type: {value: "class", subtype: ""},
       properties: [],
-      requirements: "Circle of the Moon 2",
-      prerequisites: {level: 2},
+      requirements: "Circle of the Moon "+profile.level,
+      prerequisites: {level: profile.level},
       identifier: HEALING_IDENTIFIER,
       activities: {
         [HEALING_ACTIVITY_ID]: {
           _id: HEALING_ACTIVITY_ID,
           type: "utility",
-          activation: {type: "bonus", value: 1, condition: "", override: true},
+          activation: {type: profile.activation, value: 1, condition: "", override: true},
           consumption: {targets: [], scaling: {allowed: false, max: ""}, spellSlot: false},
           description: {chatFlavor: "Combat Wild Shape — Guarigione"},
           duration: {value: "", units: "inst", concentration: false, override: true},
           effects: [],
-          range: {value: null, units: "self", special: "", override: true},
+          range: {value: null, units: profile.target, special: "", override: true},
           target: {
             prompt: false,
             template: {count: "", contiguous: false, type: "", size: "", width: "", height: "", units: "ft"},
-            affects: {count: "", type: "self", choice: false, special: ""},
+            affects: {count: "", type: profile.target, choice: false, special: ""},
             override: true
           },
           roll: {formula: "", name: "", prompt: false, visible: false},
@@ -486,20 +492,22 @@ async function prepareTransformedActor(transformedActor, originalItem, source, l
   }, {khuzoeWildShape: true, criptaWikiSyncCommand: true});
 
   const itemUpdates = [];
+  const profile=decide("wild.prepare",{level:limits.level,combat:limits.combatWildShape,primal:limits.primalStrike,
+    healing:values(transformedActor.items).some(item=>documentIdentifier(item)===HEALING_IDENTIFIER)});
   const retainedWildShape = transformedActor.items?.get?.(originalItem?.id) ?? findWildShapeItem(transformedActor);
   if (retainedWildShape) {
     itemUpdates.push({
       _id: retainedWildShape.id,
-      [`system.activities.${WILD_SHAPE_ACTIVITY_ID}.activation.type`]: "bonus",
+      [`system.activities.${WILD_SHAPE_ACTIVITY_ID}.activation.type`]: decide("wild.options").revert,
       [`system.activities.${WILD_SHAPE_ACTIVITY_ID}.name`]: "Ritorna alla forma originale"
     });
   }
 
-  if (limits.primalStrike) {
+  if (profile.enhance) {
     for (const item of values(transformedActor.items)) {
-      if (item.id === retainedWildShape?.id || item.flags?.[MODULE_ID]?.temporaryWildShapeItem) continue;
-      if (!["weapon", "feat"].includes(item.type)) continue;
-      if (!values(item.system?.activities).some(isAttackActivity)) continue;
+      if (!decide("wild.enhance",{primal:profile.enhance,retained:item.id===retainedWildShape?.id,
+        temporary:!!item.flags?.[MODULE_ID]?.temporaryWildShapeItem,type:item.type??null,
+        attack:values(item.system?.activities).some(isAttackActivity)})) continue;
       const properties = new Set(item.system?.properties ?? []);
       properties.add("mgc");
       itemUpdates.push({
@@ -517,14 +525,14 @@ async function prepareTransformedActor(transformedActor, originalItem, source, l
     });
   }
 
-  if (limits.combatWildShape && !values(transformedActor.items).some(item => documentIdentifier(item) === HEALING_IDENTIFIER)) {
-    await transformedActor.createEmbeddedDocuments("Item", [combatHealingItemData(originalItem)], {
+  if (profile.grantHealing) {
+    await transformedActor.createEmbeddedDocuments("Item", [combatHealingItemData(originalItem,profile.healing)], {
       khuzoeWildShape: true,
       criptaWikiSyncCommand: true
     });
   }
 
-  await transformedActor.createEmbeddedDocuments("ActiveEffect", [controllerEffectData(originalItem, limits, source)], {
+  await transformedActor.createEmbeddedDocuments("ActiveEffect", [controllerEffectData(originalItem, profile, source)], {
     khuzoeWildShape: true,
     criptaWikiSyncCommand: true
   });
@@ -552,7 +560,7 @@ async function performWildShapeTransformLocked({actorUuid, sourceUuid, itemUuid,
   const source = await fromUuid(sourceUuid);
   const item = await resolveWildShapeItem(actor, {itemUuid, itemId});
   if (!actor || !source || !item) throw new Error("Attore, forma o capacità Wild Shape non disponibile.");
-  if (actor.isPolymorphed) throw new Error("L'attore è già trasformato.");
+  if (wildMode(actor)!=="transform") throw new Error("L'attore è già trasformato.");
 
   const available = await listEligibleForms(actor, item);
   const selected = available.forms.find(form => form.uuid === sourceUuid);
@@ -586,7 +594,7 @@ async function performWildShapeTransformLocked({actorUuid, sourceUuid, itemUuid,
 
 async function performWildShapeRevert({actorUuid, overflow = 0}) {
   const actor = await resolveActorReference(actorUuid);
-  if (!actor?.isPolymorphed || !actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) return {ok: false};
+  if (wildMode(actor)!=="revert") return {ok: false};
   if (revertGuards.has(actor.uuid)) return {ok: false, pending: true};
 
   revertGuards.add(actor.uuid);
@@ -597,7 +605,7 @@ async function performWildShapeRevert({actorUuid, overflow = 0}) {
     });
     const original = await actor.revertOriginalForm({renderSheet: false});
     const originalActor = actorFromUuidDocument(original);
-    const excess = Math.max(0, Math.floor(Number(overflow) || 0));
+    const excess = decide("damage",{fallback:Number(overflow)||0});
     if (originalActor && excess > 0) {
       const token = toolkit().utils.actorUtils.getFirstToken(originalActor);
       const sourceItem = values(originalActor.items).find(item => item.system?.identifier === "wild-shape");
@@ -616,7 +624,7 @@ async function performWildShapeRevert({actorUuid, overflow = 0}) {
 
 export function wildShapeOverflowUpdate(actor, overflow) {
   const hp = actor?.system?.attributes?.hp ?? {};
-  const amount = Math.max(0, Math.floor(Number(overflow) || 0));
+  const amount = decide("damage",{fallback:Number(overflow)||0});
   const currentTemp = Math.max(0, Number(hp.temp ?? 0));
   const restored=legacy("form.overflow",{damage:amount,temp:currentTemp,hp:Number(hp.value??0)});
   return {"system.attributes.hp.temp":restored.temp,"system.attributes.hp.value":restored.hp};
@@ -735,8 +743,9 @@ async function prepareWildShapeUse({workflow, actor, item}) {
   item ??= workflow?.item;
   if (!actor || !item || !workflow) return true;
 
-  if (actor.isPolymorphed) {
-    if (!actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) {
+  const mode=wildMode(actor);
+  if (mode!=="transform") {
+    if (mode==="blocked") {
       khuzoeLog.warn("L'attore è già trasformato da un altro effetto.");
       return true;
     }
@@ -776,8 +785,9 @@ async function finishWildShapeUse({workflow, actor, item}) {
   if (!actor || !item) return;
 
   try {
-    if (actor.isPolymorphed) {
-      if (!actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) return;
+    const mode=wildMode(actor);
+    if (mode!=="transform") {
+      if (mode!=="revert") return;
       await requestAsGm("revert", {actorUuid: actor.uuid});
       return;
     }
@@ -801,7 +811,7 @@ function spellSlotChoices(actor) {
   return Object.entries(actor?.system?.spells ?? {}).flatMap(([key, slot]) => {
     const level = Number(slot?.level ?? key.match(/\d+/)?.[0] ?? 0);
     const value = Number(slot?.value ?? 0);
-    if (!level || value <= 0) return [];
+    if (!Number.isFinite(level)||!Number.isFinite(value)||!decide("wild.slot",{level,available:value})) return [];
     return [{key, level, value, label: `${key === "pact" ? "Pact Magic" : `Livello ${level}`} (${value})`}];
   }).sort((left, right) => left.level - right.level || left.key.localeCompare(right.key));
 }
@@ -822,7 +832,7 @@ function originalWildShapeActor(actor) {
 async function prepareCombatWildShapeHealing({workflow, actor, item}) {
   actor ??= workflow?.actor;
   item ??= workflow?.item;
-  if (!workflow || !actor?.isPolymorphed || !actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) return true;
+  if (!workflow || wildMode(actor)!=="revert") return true;
   const slotActor = wildShapeSlotActor(actor) ?? actor;
   const choices = spellSlotChoices(slotActor);
   if (!choices.length) {
@@ -852,7 +862,7 @@ async function prepareCombatWildShapeHealing({workflow, actor, item}) {
 async function finishCombatWildShapeHealing({workflow, actor, item}) {
   actor ??= workflow?.actor;
   item ??= workflow?.item;
-  if (!actor?.isPolymorphed || !actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) return;
+  if (wildMode(actor)!=="revert") return;
   const prepared = workflow?.khuzoeWildShapeHealing;
   const slotActor = wildShapeSlotActor(actor);
   if (!slotActor) throw new Error("Riserva di slot non disponibile.");
@@ -862,11 +872,17 @@ async function finishCombatWildShapeHealing({workflow, actor, item}) {
     return;
   }
 
-  let healed = 0;
-  const receipt = await reserveResources(slotActor, {slot: selected.key === "pact" ? "pact" : selected.level});
-  if (!receipt) return;
-  try { healed = await healActor(actor, `${selected.level}d8`, {sourceItem: item}); }
-  catch (error) { await refundResources(receipt); throw error; }
+  let receipt;
+  const result=await perform("wild.heal",{active:wildMode(actor)==="revert",level:selected.level,
+    available:selected.value,pact:selected.key==="pact"},{
+    "resource.reserve":async({slot})=>!!(receipt=await reserveResources(slotActor,{slot})),
+    "healing.grant":async({count,sides})=>{
+      try { return await healActor(actor,`${count}d${sides}`,{sourceItem:item}); }
+      catch(error){ await refundResources(receipt); throw error; }
+    }
+  });
+  if(!result)return;
+  const {healed}=result;
   // Healing has completed. A failed bookkeeping copy must not refund its slot.
   if (slotActor !== actor && actor.system?.spells?.[selected.key]) await actor.update({
     [`system.spells.${selected.key}.value`]: slotActor.system.spells[selected.key].value
@@ -880,15 +896,12 @@ async function finishCombatWildShapeHealing({workflow, actor, item}) {
 export function calculateWildShapeOverflow(actor, damageItem) {
   const hp = Number(actor?.system?.attributes?.hp?.value ?? 0);
   const temp = Number(actor?.system?.attributes?.hp?.temp ?? 0);
-  const detail = Array.isArray(damageItem?.damageDetail) ? damageItem.damageDetail : [];
-  const excluded = new Set(["temphp", "midi-none", "vitality", "maximum"]);
-  const amount = detail.reduce((total, part) => {
-    if (excluded.has(part?.type)) return total;
+  const parts=Array.isArray(damageItem?.damageDetail)?damageItem.damageDetail.map(part=>{
     const value = Number(part?.value ?? 0);
-    return total + (Number.isFinite(value) ? value : 0);
-  }, 0);
+    return {type:part?.type??null,value:Number.isFinite(value)?value:0};
+  }):null;
   const fallback = Number(damageItem?.totalDamage ?? damageItem?.rawTotalDamage ?? 0);
-  const effective = Math.max(0, Math.floor(Array.isArray(damageItem?.damageDetail) ? amount : fallback));
+  const effective = decide("damage",{parts,fallback:Number.isFinite(fallback)?fallback:0});
   return legacy("form.overflow",{hp,temp,damage:effective}).overflow;
 }
 
@@ -897,7 +910,7 @@ async function rememberPendingOverflow(token, data) {
   if (!actor?.isPolymorphed || !actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) return;
   const overflow = calculateWildShapeOverflow(actor, data?.damageItem);
   const predictedHp = Number(data?.damageItem?.newHP ?? actor.system.attributes.hp.value);
-  if (predictedHp > 0 && overflow <= 0) return;
+  if (!decide("wild.pending",{hp:predictedHp,overflow})) return;
   await setDocumentFlagSafely(actor, MODULE_ID, `${STATE_FLAG}.pendingOverflow`, {
     amount: overflow,
     workflowId: data?.workflow?.id ?? "",
@@ -908,8 +921,9 @@ async function rememberPendingOverflow(token, data) {
 async function finishPendingOverflow(actor) {
   if (!actor?.isPolymorphed || !actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) return;
   const pending = actor.flags[MODULE_ID][STATE_FLAG].pendingOverflow;
-  if (Number(actor.system?.attributes?.hp?.value ?? 0) > 0) {
-    if (pending) await actor.unsetFlag(MODULE_ID, `${STATE_FLAG}.pendingOverflow`);
+  const mode=decide("wild.finish",{hp:Number(actor.system?.attributes?.hp?.value??0),pending:!!pending});
+  if (mode!=="revert") {
+    if (mode==="clear") await actor.unsetFlag(MODULE_ID, `${STATE_FLAG}.pendingOverflow`);
     return;
   }
   try {
@@ -1146,13 +1160,13 @@ export function prepareWildShapeItemUpdate(item, changes) {
   }
   const activity = changes.system?.activities?.[WILD_SHAPE_ACTIVITY_ID];
   if (activity?.activation) {
-    activity.activation.type = actorHasFeature(item.actor, "combatWildShape") ? "bonus" : "action";
+    activity.activation.type = wildActivation(item.actor);
   }
 }
 
 async function reconcileWildShapeActivation(actor) {
   if (!actor || !game.user?.isGM) return;
-  const type = actorHasFeature(actor, "combatWildShape") ? "bonus" : "action";
+  const type = wildActivation(actor);
   for (const item of findWildShapeItems(actor)) {
     const activity = item.system?.activities?.get?.(WILD_SHAPE_ACTIVITY_ID)
       ?? item.system?.activities?.[WILD_SHAPE_ACTIVITY_ID];
@@ -1273,7 +1287,7 @@ Hooks.on("updateActor", (actor, changes, options = {}, userId = "") => {
   if (options.khuzoeWildShape || options.khuzoeWildShapeOverflow || options.khuzoeWildShapeHealing) return;
   if (!actor?.isPolymorphed || !actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.active) return;
   const hp = foundry.utils.getProperty(changes, "system.attributes.hp.value");
-  if (hp === undefined || Number(hp) > 0) return;
+  if (hp === undefined || decide("wild.finish",{hp:Number(hp)})!=="revert") return;
   if (userId && userId !== game.user.id) return;
   globalThis.setTimeout(() => void finishPendingOverflow(actor), 0);
 });
@@ -1281,7 +1295,7 @@ Hooks.on("updateActor", (actor, changes, options = {}, userId = "") => {
 Hooks.on("deleteActiveEffect", (effect, _options = {}, userId = "") => {
   if (!effect?.flags?.[MODULE_ID]?.wildShapeController) return;
   const actor = effect.parent;
-  if (!actor?.isPolymorphed || actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.reverting) return;
+  if (!decide("wild.end",{transformed:!!actor?.isPolymorphed,reverting:!!actor?.flags?.[MODULE_ID]?.[STATE_FLAG]?.reverting,removed:true})) return;
   if (userId && userId !== game.user.id) return;
   void requestAsGm("revert", {actorUuid: actor.uuid}).catch(error => {
     console.error(`${MODULE_TITLE} | Ritorno da Wild Shape dopo la scadenza non riuscito.`, error);
@@ -1292,9 +1306,8 @@ Hooks.on("updateActiveEffect", (effect, changes = {}, _options = {}, userId = ""
   if (!effect?.flags?.[MODULE_ID]?.wildShapeController) return;
   const expired = foundry.utils.getProperty(changes, "duration.expired") === true;
   const disabled = changes.disabled === true;
-  if (!expired && !disabled) return;
   const actor = effect.parent;
-  if (!actor?.isPolymorphed || actor.flags?.[MODULE_ID]?.[STATE_FLAG]?.reverting) return;
+  if (!decide("wild.end",{transformed:!!actor?.isPolymorphed,reverting:!!actor?.flags?.[MODULE_ID]?.[STATE_FLAG]?.reverting,expired,disabled})) return;
   if (userId && userId !== game.user.id) return;
   void requestAsGm("revert", {actorUuid: actor.uuid}).catch(error => {
     console.error(`${MODULE_TITLE} | Ritorno da Wild Shape dopo la scadenza non riuscito.`, error);

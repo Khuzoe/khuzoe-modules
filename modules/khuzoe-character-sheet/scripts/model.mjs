@@ -454,7 +454,7 @@ export function buildModel(actor, context, parts, options) {
     dying: hp.value === 0 && max > 0 && (!npc || !!header.showDeathSaves), death, speed,
     speedLabel: speedInfo && measureLabel("movement", speedInfo, config.movementTypes) || tr("Speed"),
     ac: ac.value, init: signed(init.total), prof: prof == null ? "—" : signed(prof), hd, inspiration: !!inspiration, rests,
-    xp: npc || header.showExperience ? details.xp : null,
+    xp: !npc && header.showExperience ? details.xp : null,
     scores, skills, tools: info.tools.map(r => asSkill(r, "tools")), traits,
     senses: info.senses?.map(s => ({...s, label:measureLabel("sense", s, config.senses)})), statuses, conditions, activeEffects,
     get physical() { return physicalStats(actor, options); },

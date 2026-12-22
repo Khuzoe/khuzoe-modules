@@ -553,7 +553,7 @@ export async function detonateHolyWeapon(workflow) {
 
 export async function healVampiricTouch(workflow) {
   const targets = tokens(workflow, "hitTargets");
-  if (targets.length !== 1 || state(workflow).healed) return;
+  if (!events.runSync("spell.proc.vampiric-touch.contact",{hits:targets.length,healed:!!state(workflow).healed})) return;
   return whenDamageApplied(workflow, targets[0], "Vampiric Touch", applied => healVampiricDamage(workflow, targets[0], applied));
 }
 
@@ -571,10 +571,11 @@ async function healVampiricDamage(workflow, target, applied) {
 }
 
 export function chaosDice(workflow) {
+  const {faces,count}=events.runSync("spell.proc.chaos-bolt.dice",{});
   for (const roll of values(workflow?.damageRolls)) {
-    const dice = values(roll.dice?.length ? roll.dice : roll.terms).filter(term => Number(term.faces) === 8);
+    const dice = values(roll.dice?.length ? roll.dice : roll.terms).filter(term => Number(term.faces) === faces);
     const results = dice.flatMap(die => values(die.results).filter(result => result.active !== false && !result.discarded).map(result => Number(result.result)));
-    if (results.length >= 2) return results.slice(0, 2);
+    if (results.length >= count) return results.slice(0, count);
   }
   return [];
 }

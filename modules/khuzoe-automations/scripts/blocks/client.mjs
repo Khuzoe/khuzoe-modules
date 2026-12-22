@@ -58,12 +58,16 @@ export function createClient({manifest,directory},options){
      if(!ids.has(id))throw Error("Programma estraneo al profilo · "+id);
      return engine.run(id,facts,ports,settings);
    }
+   function runSync(id,facts,ports,settings){
+     if(!ids.has(id))throw Error("Programma estraneo al profilo · "+id);
+     return engine.runSync(id,facts,ports,settings);
+   }
    function emit(event,facts,ports,settings){
      const choices=events(event);
      if(choices.length!==1)throw Error("Serve un solo programma per "+event+" · "+choices.join(", "));
      return run(choices[0],facts,ports,settings);
    }
-   return Object.freeze({row,fallback:row.edition!=null&&Number(query.edition)!==row.edition,events,inspect,finish,plan,run,emit});
+   return Object.freeze({row,fallback:row.edition!=null&&Number(query.edition)!==row.edition,events,inspect,finish,plan,run,runSync,emit});
  }
- return Object.freeze({find,select,describe:engine.describe,run:engine.run,evaluate:engine.evaluate});
+ return Object.freeze({find,select,describe:engine.describe,run:engine.run,runSync:engine.runSync,evaluate:engine.evaluate});
 }

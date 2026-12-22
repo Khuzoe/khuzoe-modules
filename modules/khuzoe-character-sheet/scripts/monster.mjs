@@ -1,5 +1,7 @@
 import { measureLabel, sheetLabel } from "./labels.mjs";
 
+const formatXP = new Intl.NumberFormat("it-IT", {useGrouping:"always"}).format;
+
 // The NPC sheet puts the portrait in the header and movement/skills in
 // the sidebar. Read the derived resources to include any lair adjustment.
 export function monsterData(actor, context, sidebar, {config, tr, localize}, speedText) {
@@ -28,7 +30,11 @@ export function monsterData(actor, context, sidebar, {config, tr, localize}, spe
       value, max:r.max, pips:Array.from({length:r.max}, (_,i) => ({n:r.max-i-1, index:i+1, filled:i < value}))});
   }
   const lair = resources?.lair;
-  return { npc:true, creature, cr, profile, legendary, speedInfo:speeds.find(s => s.value != null),
+  // D&D 5e already factors in the lair when preparing the NPC's reward.
+  const xp = details.cr == null ? null : details.xp?.value
+    ?? actor.getCRExp?.(details.cr + (lair?.value && lair.inside ? 1 : 0));
+  return { npc:true, creature, cr, xpAward:Number.isFinite(xp) ? formatXP(xp) : null,
+    profile, legendary, speedInfo:speeds.find(s => s.value != null),
     lair:context.modernRules && lair?.value ? lair : null,
     lairInitiative: !context.modernRules && lair?.initiative };
 }

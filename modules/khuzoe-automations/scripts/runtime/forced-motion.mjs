@@ -5,55 +5,31 @@ import {serialize} from "./combat-core.mjs";
 import {displace} from "../composer/areas.mjs";
 import {tokenDistanceFeet,sceneUnitsPerFoot} from "../geometry.mjs";
 
-// A fixed push/pull is derived from the source item on the GM's client.
-// Never take a ray, a destination or document update options for those actions.
-const rules = new Map([
-  ["shove",                 ["feat",  "push", 5]],
-  ["lama-del-vento",        ["weapon","push", 10]],
-  ["tactical-master",       ["feat",  "push", 10]],
-  ["brutal-strike",         ["feat",  "push", 15]],
-  ["improved-brutal-strike",["feat",  "push", 15]],
-  ["blade-flourish",        ["feat",  "push", 29]], // 5 + up to 2d12 on a critical
-  ["thunderwave",           ["spell", "push", 10]],
-  ["thunderous-smite",      ["spell", "push", 10]],
-  ["lightning-lure",        ["spell", "pull", 10]],
-  ["thorn-whip",            ["spell", "pull", 10]],
-  ["gust",                  ["spell", "push", 5]],
-  ["gust-of-wind",          ["spell", "push", 15]],
-  ["investiture-of-wind",   ["spell", "push", 15]],
-  ["yolandes-regal-presence",["spell","push", 10]]
-]);
+import {motionId,plans as motion} from "../blocks/motion.mjs";
 
-// These moves are measured from a chosen point, area or elevation. They
-// always require explicit GM approval when a player doesn't own the target.
-const placements = new Set(["vortex-warp","telekinesis","levitate","scatter","gravity-fissure","dust-devil",
-  "control-water","grasping-vine","maelstrom","ravenous-void","reverse-gravity","bones-of-the-earth"]);
-const normalize=id=>String(id??"").toLowerCase().replace(/[^a-z0-9]/g,"");
-const identifiers=new Map([...rules.keys(),...placements].map(id=>[normalize(id),id]));
+// Resolve the owned document locally, including imported weapon names. Never
+// accept profile IDs, permissions or limits from the player's request.
 const identifier=item=>{
-  if(item?.type==="weapon"){
-    const key=normalize(item.name);
-    if((key==="psychiccrush"||normalize(item.system?.identifier)==="psychiccrush")&&!item.flags?.[scope]?.manualOnly)return "psychic-crush";
-    if(key==="lamadelvento"&&item.system?.equipped&&item.system?.attuned)return "lama-del-vento";
-    return;
-  }
-  return identifiers.get(normalize(item?.system?.identifier));
+  if(!item?.type)return null;
+  if(item.type!=="weapon")return motionId(item.system?.identifier,item.type);
+  const named=motionId(item.name,item.type);
+  const stored=motionId(item.system?.identifier,item.type);
+  return stored==="motion.psychic-crush"?stored:named;
 };
-
-export function pushDistance(item){
+const inspect=(item,query="profile",facts={})=>{
   const id=identifier(item);
-  if(id==="blade-flourish"||id==="lama-del-vento")return; // Only the specific power can push.
-  const rule=rules.get(id);
-  return rule?.[1]==="push"&&rule[0]===item.type?rule[2]:undefined;
+  if(!id)return null;
+  return motion.runSync(id,{query,type:item.type,manual:!!item.flags?.[scope]?.manualOnly,
+    equipped:!!item.system?.equipped,attuned:!!item.system?.attuned,...facts});
+};
+export function pushDistance(item){
+  return inspect(item)?.automatic??undefined;
 }
-
-function movement(item,feet) {
-  const id=identifier(item),rule=rules.get(id);
-  if(!rule || item.type!==rule[0] || !Number.isFinite(feet) || feet<=0 || feet>rule[2])return;
-  if(id==="blade-flourish"){
-    if(!item.system.activities?.get("KhzBladeMobl0001") || !Number.isInteger(feet) || feet<6)return;
-  }else if(rule[1]==="push" && feet!==rule[2])return;
-  return {action:rule[1],amount:feet};
+function movement(item,feet,source,target){
+  if(!Number.isFinite(feet))return;
+  const distance=inspect(item)?.measure?tokenDistanceFeet(source,target):null;
+  if(distance!==null&&!Number.isFinite(distance))return;
+  return inspect(item,"move",{feet,distance,mobile:!!item.system?.activities?.get?.("KhzBladeMobl0001")});
 }
 
 // The prepared position may still be animating while the next RPC arrives.
@@ -71,9 +47,11 @@ function warn(message){
 
 export async function forceMovement(token,{sourceToken,item,distance=5,offset}) {
   const source=doc(sourceToken),target=doc(token);
-  const rule=movement(item,distance);
   const placement=offset!==undefined;
-  if(!(placement?isForcedPlacement(item):rule)||!onScene(source,target))return warn("Movimento non disponibile. Controlla la capacità, i token e la scena.");
+  if(!onScene(source,target))return warn("Movimento non disponibile. Controlla la capacità, i token e la scena.");
+  const rule=placement?null:movement(item,distance,source,target);
+  if(!(placement?isForcedPlacement(item):rule))return warn("Movimento non disponibile. Controlla la capacità, i token e la scena.");
+  if(rule?.amount===0)return false;
   const start=position(target),origin=position(source);
   const current=()=>onScene(source,target)&&unchanged(target,start)&&unchanged(source,origin);
   try {
@@ -106,20 +84,20 @@ export async function forceMovement(token,{sourceToken,item,distance=5,offset}) 
   }
 }
 
-export const isForcedPlacement=item=>item?.type==="spell"&&placements.has(identifier(item))||identifier(item)==="psychic-crush";
+export const isForcedPlacement=item=>!!inspect(item)?.placement;
 
 function proposal(t,offset,item) {
   if(!Array.isArray(offset)||offset.length!==3||!offset.every(Number.isFinite))return;
   const [dx,dy,dz]=offset,[x,y,z]=position(t);
   const point={x:Math.round(x+dx),y:Math.round(y+dy),elevation:z+dz};
   const {dimensions:d,grid:g}=t.parent;
-  if(identifier(item)==="psychic-crush"){
+  if(inspect(item)?.limit!=null){
     const unit=sceneUnitsPerFoot(t.parent),size=Number(g.size??g.sizeX);
     const from={x:x+t.width*size/2,y:y+t.height*size/2,elevation:z};
     const to={x:point.x+t.width*size/2,y:point.y+t.height*size/2,elevation:point.elevation};
     const length=g.measurePath?.([from,to])?.distance??Math.hypot(dx,dy)/size*g.distance;
-    if(!(Number.isFinite(length)&&length<=10*unit+.001&&Math.abs(dz)<=10*unit+.001)
-      ||t.actor?.system?.traits?.size==="grg"||t.object?.checkCollision?.(to,{origin:from,type:"move",mode:"any"}))return;
+    if(!Number.isFinite(length)||!Number.isFinite(unit)||!inspect(item,"placement",{length,unit,elevation:dz,size:t.actor?.system?.traits?.size??null})
+      ||t.object?.checkCollision?.(to,{origin:from,type:"move",mode:"any"}))return;
   }
   const left=d.sceneX??0,top=d.sceneY??0;
   if(!(point.x>=left&&point.y>=top&&point.x+t.width*(g.sizeX??g.size)<=left+(d.sceneWidth??d.width)&&
@@ -150,7 +128,7 @@ export async function receiveForcedMotion(a,p,sender,ask) {
   const allowed=()=>primary()&&sender.active&&(!sender.viewedScene||sender.viewedScene===scene.id)&&
     onScene(s,t)&&t.actor===a&&a.uuid===p.actorUuid&&!t.hidden&&!s.hidden&&
     s.actor.testUserPermission(sender,"OWNER")&&item?.actor===s.actor&&!item.pack&&
-    s.actor.items.get(p.itemId)===item&&identifier(item)===id&&unchanged(s,p.origin)&&unchanged(t,p.start);
+    s.actor.items.get(p.itemId)===item&&identifier(item)===id&&!!inspect(item)&&unchanged(s,p.origin)&&unchanged(t,p.start);
   if(!id||!allowed())return "gmBlocked";
   if(p.offset!==undefined){
     if(!isForcedPlacement(item)||p.feet!==undefined)return "gmBlocked";
@@ -167,14 +145,10 @@ export async function receiveForcedMotion(a,p,sender,ask) {
       return ok?position(t):false;
     });
   }
-  const rule=movement(item,p.feet);
-  if(id==="lama-del-vento"&&tokenDistanceFeet(s,t)>15.001)return "gmBlocked";
-  if(!rule||id==="blade-flourish"&&!reserveFlourish(s,item))return "gmBlocked";
-  if(rule.action==="pull"){
-    const available=tokenDistanceFeet(s,t)-5;
-    if(!Number.isFinite(available)||available<=0)return false;
-    rule.amount=Math.min(rule.amount,available);
-  }
-  const moved=await displace(s,t,rule,()=>allowed()&&!!movement(item,p.feet));
+  const command=()=>movement(item,p.feet,s,t);
+  const rule=command();
+  if(!rule||rule.once&&!reserveFlourish(s,item))return "gmBlocked";
+  if(rule.amount===0)return false;
+  const moved=await displace(s,t,rule,()=>allowed()&&!!command());
   return moved?position(t):false;
 }

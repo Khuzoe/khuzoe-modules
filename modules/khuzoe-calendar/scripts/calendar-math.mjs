@@ -56,14 +56,48 @@ export function dateKey(date) { return `${date.year}/${date.monthId}/${date.day}
 export function weekday(definition, date) { return mod(Math.floor(clockSeconds(definition, { date }) / units(definition).day) + (definition.firstWeekdayIndex || 0), definition.weekdays.length); }
 export function formatDate(definition, date) { return `${date.day} ${definition.months.find((month) => month.id === date.monthId)?.name || date.monthId} ${date.year}${definition.epochName ? ` ${definition.epochName}` : ""}`; }
 export function formatTime(time, seconds = false) { return `${String(time.hour).padStart(2, "0")}:${String(time.minute).padStart(2, "0")}${seconds ? `:${String(time.second ?? 0).padStart(2, "0")}` : ""}`; }
+// A single saved note represents the whole series. The v2 API preserves typed
+// references on save, so other clients can read the original event unchanged.
+export const REPEATS = { weekly: "Ogni settimana", monthly: "Ogni mese", yearly: "Ogni anno" };
+export function recurrence(event) {
+  const key = event.refs?.find(ref => ref.type === "khuzoe-recurrence")?.id;
+  return Object.hasOwn(REPEATS, key) ? key : "";
+}
+
+function occurs(event, definition, date, start, end) {
+  const { day, year } = units(definition);
+  const from = clockSeconds(definition, event.allDay ? { date: event.start.date } : event.start);
+  const to = event.end ? clockSeconds(definition, event.allDay ? { date: event.end.date } : event.end) : from;
+  const intersects = (a,b) => a < end && (event.allDay ? b + day > start : b === a ? b >= start : b > start);
+  const repeat = recurrence(event);
+  if (!repeat) return intersects(from, to);
+  // Reborn's dates identify a position in the cycle, including past years.
+  if (repeat !== "monthly") {
+    const period = repeat === "weekly" ? definition.weekdays.length * day : year;
+    const offset = Math.floor((end - 1 - from) / period) * period;
+    return intersects(from + offset, to + offset);
+  }
+  const months = definition.months;
+  const index = d => d.year * months.length + months.findIndex(m => m.id === d.monthId);
+  const length = event.end ? index(event.end.date) - index(event.start.date) : 0;
+  const inMonth = (moment, i) => {
+    const m = months[mod(i, months.length)];
+    if (moment.date.day > m.days) return NaN;
+    return clockSeconds(definition, { date: { ...moment.date, year: Math.floor(i / months.length), monthId: m.id }, time: moment.time });
+  };
+  const current = index(date);
+  // Monthly ranges in Reborn are shorter than one month and may cross its end.
+  return [current, current - 1].some(i => {
+    const a = inMonth(event.start, i);
+    return intersects(a, event.end ? inMonth(event.end, i + length) : a);
+  });
+}
 export function eventsForDate(events, definition, date) {
   const start = clockSeconds(definition, { date }), end = start + units(definition).day;
   return events.filter((event) => {
     if (event.status === "archived") return false;
     try {
-      const from = clockSeconds(definition, event.allDay ? { date: event.start.date } : event.start);
-      const to = event.end ? clockSeconds(definition, event.allDay ? { date: event.end.date } : event.end) : from;
-      return from < end && (event.allDay ? to + units(definition).day > start : to === from ? to >= start : to > start);
+      return occurs(event, definition, date, start, end);
     } catch (_) { return false; } // A remote definition can change during a conflict.
   }).sort((a, b) => Number(Boolean(b.allDay)) - Number(Boolean(a.allDay)) || clockSeconds(definition, a.start) - clockSeconds(definition, b.start) || a.title.localeCompare(b.title, "it"));
 }

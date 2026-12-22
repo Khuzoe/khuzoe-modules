@@ -1,3 +1,4 @@
+import {featureValue as policy} from "./blocks/feature-events.mjs";
 import {listen as onCombat,nativeCombat} from "./runtime/combat-provider.mjs";
 import {toolkit, owner as playerOwner} from "./runtime/provider.mjs";
 import {passive} from "./engine/programs.mjs";
@@ -11,6 +12,8 @@ import {VERDICT_ID, VERDICT_VERSION, finishVerdictSmite, useManualVerdictSmite} 
 import {useDivineSmite} from "./paladin.mjs";
 
 import {plans} from "./blocks/legacy-party.mjs";
+const reasoning=policy("reasoning");
+const reasoningDie=reasoning.count+"d"+reasoning.sides+"[Ragionamento Preciso]";
 const MODULE = "khuzoe-automations";
 const STATE = "khuzoeCampaignRoll";
 const GUARD = "khuzoe-guarded-stance";
@@ -77,7 +80,7 @@ export function prepareCampaignItemUpdate(item, changes) {
   changes.flags[MODULE] = {...(item.flags?.[MODULE] ?? {}), ...(changes.flags[MODULE] ?? {}), campaignFeature: automation.key};
   if (automation.key === "verdict" && item.img) changes.img = item.img;
   if (automation.key === "reasoning") {
-    changes.system.uses = {max: "max(1, @abilities.int.mod)", spent: Number(item.system?.uses?.spent ?? 0), recovery: [{period: "lr", type: "recoverAll"}]};
+    changes.system.uses = {max:reasoning.max,spent:Number(item.system?.uses?.spent??0),recovery:structuredClone(reasoning.recovery)};
   }
 }
 
@@ -117,7 +120,7 @@ function ownTurn(actor) {
 function durationToNextTurn(actor) {
   const combat = combatFor(actor), combatant = combat?.getCombatantsByActor(actor)?.[0];
   return {
-    duration: {value: combatant ? 1 : 6, units: combatant ? "turns" : "seconds", expiry: "turnStart", expired: false},
+    duration: {...policy("expiry",{combat:!!combatant}),expired:false},
     ...(combatant ? {start: {combat: combat.id, combatant: combatant.id, round: combat.round, turn: combat.turn, initiative: combatant.initiative}} : {})
   };
 }
@@ -178,9 +181,9 @@ export function guardedTarget({workflow, document: item, sourceToken}) {
 
 export async function recordFirstAttack({workflow, document: item}) {
   const actor = owner(item);
-  if (!workflow?.attackRoll || !actor || !ownTurn(actor)) return;
+  if (!actor) return;
   const stamp = turnKey(actor);
-  if (actor.flags?.[MODULE]?.firstAttackTurn !== stamp) await updateDocumentSafely(actor, {[`flags.${MODULE}.firstAttackTurn`]: stamp});
+  if (policy("first",{attack:!!workflow?.attackRoll,ownTurn:ownTurn(actor),recorded:actor.flags?.[MODULE]?.firstAttackTurn===stamp})) await updateDocumentSafely(actor, {[`flags.${MODULE}.firstAttackTurn`]: stamp});
 }
 
 export function enforceGuardRoll(rolls, config) {
@@ -201,7 +204,7 @@ export async function repeatedPremonition({workflow, document: item, sourceToken
   if (!actor || !workflow?.attackRoll || !target || !values(workflow.hitTargets).some(token => doc(token)?.uuid === doc(target)?.uuid)) return;
   const hostile=Number(doc(workflow.token)?.disposition)*Number(doc(target)?.disposition)<0;
   const wisdom=Number(actor.system?.abilities?.wis?.mod??0);
-  if(!hostile||!(wisdom>0))return;
+  if(!Number.isFinite(wisdom))return;
   const key=executionId(workflow)+":"+(workflow.attackRollCount??1);
   await withDocumentLock(actor,PREMONITION,async()=>{
     const previous=effect(actor,PREMONITION);
@@ -225,7 +228,7 @@ export async function repeatedPremonition({workflow, document: item, sourceToken
 
 export function naturalTwenty(roll) {
   const d20 = roll?.dice?.find(die => die.faces === 20);
-  return Boolean(d20?.results?.some(result => result.result === 20 && result.active !== false && !result.discarded));
+  return policy("natural",{active:values(d20?.results).filter(r=>r.active!==false&&!r.discarded).map(r=>r.result??null)});
 }
 
 async function chooseReasoning(item, state, {save = false} = {}) {
@@ -266,7 +269,7 @@ export function prepareReasoningRoll(config) {
   if (!choice?.receipt || choice.refunded || !roll) return;
   roll.options ??= {};
   if (roll.options.khuzoeReasoningId === choice.id) return;
-  (roll.parts??=[]).push(choice.formula??"1d6[Ragionamento Preciso]");
+  (roll.parts??=[]).push(choice.formula??reasoningDie);
   roll.options.khuzoeReasoningId = choice.id;
 }
 function markReasoningApplied(config, roll) {
@@ -295,7 +298,7 @@ export async function reasoningAttackConfig({document: item, workflow}) {
 export async function reasoningAttackBonus({workflow}) {
   const choice = workflow?.[STATE]?.reasoning;
   if (!choice?.receipt || choice.applied || choice.refunded || !workflow.attackRoll) return;
-  await toolkit().utils.workflowUtils.bonusAttack(workflow,choice.formula??"1d6[Ragionamento Preciso]");
+  await toolkit().utils.workflowUtils.bonusAttack(workflow,choice.formula??reasoningDie);
   choice.applied = true;
 }
 export async function reasoningAttackPost({document: item, workflow}) {
@@ -321,9 +324,9 @@ export async function reasoningRollWrapper(wrapped, config = {}, ...args) {
 import {classEvasion} from "./engine/class-events.mjs";
 export function intelligenceEvasion(workflow, token, abilities) {
   const actor = token?.actor;
-  return values(abilities).includes("int") && Boolean(feature(actor, CAMPAIGN_IDS.lucky))
-    && values(actor?.items).some(item => active(item) && item.type === "feat" && (item.system?.identifier === "evasion" || ["evasion", "elusione", "eludere"].includes(slug(item.name))))
-    && (workflow.saveActivity?.damage?.onSave ?? workflow.activity?.damage?.onSave) === "half";
+  return policy("evasion",{abilities:values(abilities),lucky:!!feature(actor,CAMPAIGN_IDS.lucky),
+    evasion:values(actor?.items).some(item=>active(item)&&item.type==="feat"&&(item.system?.identifier==="evasion"||["evasion","elusione","eludere"].includes(slug(item.name)))),
+    onSave:workflow.saveActivity?.damage?.onSave??workflow.activity?.damage?.onSave??null});
 }
 
 export async function guardianRegeneration({document: item, combatant, token}) {
@@ -331,7 +334,7 @@ export async function guardianRegeneration({document: item, combatant, token}) {
   if (!actor || (combatant?.actor?.uuid && combatant.actor.uuid !== actor.uuid)) return;
   await withDocumentLock(actor, "guardian-regeneration", async () => {
     const hp=actor.system?.attributes?.hp;
-    if(!(Number(hp?.value)>0)||!Number.isFinite(Number(hp.max)))return;
+    if(!Number.isFinite(Number(hp?.value))||!Number.isFinite(Number(hp.max)))return;
     const userId=nativeCombat()&&playerOwner(actor,false);
     await plans.run("campaign.regeneration",{
       hp:Number(hp.value),max:Number(hp.max),tempmax:Number(hp.tempmax??0),online:!!userId
@@ -339,7 +342,7 @@ export async function guardianRegeneration({document: item, combatant, token}) {
       "choice.offer":({amount})=>toolkit().utils.dialogUtils.confirm(item.name,actor.name+" · Recuperare "+amount+" PF?",{userId}),
       "flow.current":()=>{
         const current=actor.system.attributes.hp;
-        return current.value>0&&current.value<Number(current.max)+Number(current.tempmax??0);
+        return policy("healing",{hp:Number(current.value)||0,max:Number(current.max)||0,tempmax:Number(current.tempmax)||0});
       },
       "hp.heal":({amount,fast})=>healActor(actor,amount,{sourceItem:item,token:combatant?.token??token,fast})
     });

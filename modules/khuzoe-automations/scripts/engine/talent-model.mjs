@@ -3,6 +3,7 @@ import {indexEdition} from "../editions.mjs";
 import {scope,key,itemKey,norm,values,mod} from "./class-model.mjs";
 import {talentData} from "./talent-data.mjs";
 import {plans as sheetPlans,talentProfile} from "../blocks/sheet.mjs";
+import {response} from "../blocks/response-events.mjs";
 const byName=new Map(talentData.map(d=>[key(d.edition,d.id),d]));
 for(const d of talentData)indexEdition("feat",d.id,d.edition);
 const byRule=new Map(talentData.map(d=>[d.n,d]));
@@ -50,7 +51,7 @@ export function talentPlan(item,d,base){
  if(profile){
    sheetPlans.runSync(profile,{},{
      "sheet.bonus":({stat,subject,amount})=>{
-       plan.changes.push(subject==null?[stat,amount]:[stat,subject,amount]);
+       plan.changes.push(amount===undefined?[stat]:subject==null?[stat,amount]:[stat,subject,amount]);
      },
      "sheet.abilityChoice":({from,save,limit})=>{plan.select={from:[...from],save,limit};}
    });
@@ -68,21 +69,13 @@ export function talentPlan(item,d,base){
 export const configOf=item=>item?.flags?.[scope]?.talentChoice??{};
 export const chosenScore=item=>values(item?.effects).find(e=>!e.disabled&&e.flags?.[scope]?.sheetChoice)?.flags[scope].sheetChoice;
 export function talentAbility(a,item,d){
- const configured=configOf(item).ability;
- if(configured&&["str","dex","con","int","wis","cha"].includes(configured))return configured;
- if(["str","dex","con","int","wis","cha"].includes(d.ability))return d.ability;
- if(d.ability==="strong")return mod(a,"str")>=mod(a,"con")?"str":"con";
- const inherited=[55,89].includes(d.row)?97:[52,53,54].includes(d.row)?82:null;
- if(inherited){
-   const f=values(a.items).find(t=>talent(t)?.row===inherited);
-   if(configOf(f).ability)return configOf(f).ability;
- }
- const score=chosenScore(item);
- if(d.ability!=="mental"&&score)return score;
- const keys=d.ability==="mental"?["int","wis","cha"]:d.select?.from??["int","wis","cha"];
- const casting=a.system.attributes?.spellcasting;
- return keys.includes(casting)?casting:[...keys].sort((x,y)=>mod(a,y)-mod(a,x))[0];
+ const inherited=response("origin",{row:d.row??null});
+ const source=inherited&&values(a.items).find(t=>talent(t)?.row===inherited);
+ const mods=Object.fromEntries(["str","dex","con","int","wis","cha"].map(k=>[k,mod(a,k)]));
+ return response("ability",{configured:configOf(item).ability??null,ability:d.ability??null,
+   inherited:configOf(source).ability??null,score:chosenScore(item)??null,
+   from:d.select?.from??null,casting:a.system.attributes?.spellcasting??null,mods})??undefined;
 }
 export {markSkills,artisan} from "../blocks/rolls.mjs";
-export const styles={114:"archery",115:"defense",116:"dueling",117:"great",118:"interception",119:"protection",120:"thrown",121:"unarmed",139:"two",148:"blind"};
+export {styles} from "../blocks/response-events.mjs";
 export const talentSpellId=t=>norm(t?.system?.identifier||t?.name);

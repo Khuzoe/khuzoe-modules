@@ -111,12 +111,15 @@ export async function pickPoint(actor, image, label, size = 1) {
   return aim && !aim.cancelled ? {x: aim.x, y: aim.y, elevation: Number(token.elevation ?? 0)} : null;
 }
 
+import {companion} from "./blocks/companions.mjs";
+import {batchProfile} from "./summon-profiles.mjs";
 export async function planSummon(item, def, activeCount, preview) {
   const actor = item.actor, key = def.key;
   if (!isProp(key) && !associations(item).length && !(await configureSummon(item, def))) return;
   const sources = associations(item);
   if (!isProp(key) && !sources.length) throw Error("Associa almeno un Actor alla capacità.");
-  const slots = spellPools(actor, def.level || 1);
+  const cost=companion("payment",{kind:key,level:def.level??0});
+  const slots = spellPools(actor,cost.minimum);
   const payments = slots.map(s => [s.key, `Slot ${s.level}°${s.key === "pact" ? " del Patto" : ""} (${s.available})`]);
   const fields = [];
   if (key === "cannon") {
@@ -124,7 +127,7 @@ export async function planSummon(item, def, activeCount, preview) {
     if (free > 0) payments.unshift(["free", `Uso gratuito (${free})`]);
     fields.push(select("mode", "Cannone", Object.entries(modes)));
   }
-  if (def.level || key === "cannon") {
+  if (cost.slot) {
     if (!payments.length) throw Error("Usi e slot disponibili esauriti.");
     fields.push(select("payment", "Risorsa", payments));
   }
@@ -132,8 +135,8 @@ export async function planSummon(item, def, activeCount, preview) {
     fields.push(select("second", "Seconda torretta", [["", "Nessuna"], ...Object.entries(modes)]),
       select("secondPayment", "Risorsa della seconda torretta", payments));
   }
-  if (key === "hand" && remaining(thunderPool(actor)) < 5) throw Error("Servono 5 Cariche Tonanti.");
-  if (key === "nythera" && !remaining(item)) throw Error("Nythera ha esaurito l’uso per questo riposo lungo.");
+  if (cost.charges && remaining(thunderPool(actor)) < cost.charges) throw Error("Servono "+cost.charges+" Cariche Tonanti.");
+  if (cost.uses && remaining(item)<cost.uses) throw Error("Nythera ha esaurito l’uso per questo riposo lungo.");
   if (key === "nythera" && activeCount) fields.push("<p>La nuova evocazione sostituirà la Nythera già in scena.</p>");
   if (key === "spirit") fields.push(select("mode", "Temperamento", Object.entries(moods)));
   if (key === "fey" || key === "spirit") fields.push(select("source", "Actor", sources.map(a => [a.uuid, a.name])));
@@ -157,7 +160,8 @@ export async function planSummon(item, def, activeCount, preview) {
   }) : [form.get("source") || sources[0]?.uuid || null];
   if (key === "cannon" && form.get("second")) selected.push(null);
   const level = slots.find(s => s.key === payment)?.level ?? def.level;
-  if (!selected.length || (key === "woodland" && selected.length > woodlandMaximum(level, base))) throw Error("La quantità scelta supera il gruppo disponibile per questo slot o è zero.");
+  const batch=batchProfile(actor,key,woodlandMaximum(level,base));
+  if (!selected.length || selected.length > batch.maximum) throw Error("La quantità scelta supera il gruppo disponibile per questo slot o è zero.");
   const sceneId = canvas.scene?.id;
   const placements = [];
   for (const [i, uuid] of selected.entries()) {

@@ -1,11 +1,13 @@
 import {plans as reactionPlans} from "../blocks/reactions.mjs";
 import {plans as combatPlans} from "../blocks/combat.mjs";
-import {mainReaction,reactionReady,offering,offerOnce} from "../runtime/variants.mjs";
+import {mainReaction,offering,offerOnce} from "../runtime/variants.mjs";
+import {response} from "../blocks/response-events.mjs";
 import {isSpellFollowUp} from "../activity-keys.mjs";
 import {khuzoeLog} from "../diagnostics.mjs";
 import {castFracture,fracture} from "../mf-gear-resources.mjs";
 import {combat as combatService,listen as onCombat,nativeCombat} from "../runtime/combat-provider.mjs";
-import {toolkit,owner} from "../runtime/provider.mjs";
+import {toolkit} from "../runtime/provider.mjs";
+import {reactionOwner as owner} from "../runtime/reaction-owner.mjs";
 import {within} from "../mf-gear-passive.mjs";
 import {decide} from "../runtime/decision.mjs";
 import {spellPools} from "../resource-transactions.mjs";
@@ -21,25 +23,51 @@ import {plans as damagePlans,elements as types} from "../blocks/damage.mjs";
 const tokenDoc=t=>t?.document??t;
 const warn=e=>{console.warn("Khuzoe | Reazione",e);khuzoeLog.warn("Khuzoe · Verifica la reazione e lo slot sulla scheda.");};
 let automatic=false,allowed=()=>true;
+function reactionReady(actor){
+ if(!actor)return false;
+ const hp=Number(actor.system?.attributes?.hp?.value??1);
+ return response("ready",{hp:Number.isFinite(hp)?hp:0,statuses:list(actor.statuses),spent:!!combatService()?.hasUsedReaction?.(actor)});
+}
 const localActor=a=>a?.isOwner&&(!game.user.isGM||!a.hasPlayerOwner||game.user.character?.uuid===a.uuid)&&reactionReady(a);
 
-export function reactionOptions(actor,id,token){
- if(!localActor(actor)||paying.has(actor)||offering(actor)||combatService()?.hasUsedReaction?.(actor))return [];
+function payment(source,requested,item,level,{rule,available=0,grant}){
+ if(!source||!Number.isFinite(level)||!Number.isFinite(available))return false;
+ return response("payment",{requested,actual:rule?.id??item?.system?.identifier??null,
+   manual:!!item?.flags?.[scope]?.manualOnly,edition:Number(rule?.edition)||0,requiredEdition:source.edition,
+   minimum:source.minimum,level,available,grant:!!grant,granted:source.grant,grantLevel:grant?.level??null});
+}
+
+// Use the same slot and free-grant policy for the remote preflight. The
+// receiving owner alone validates local bindings, runs the prompt and pays.
+function availableReactions(actor,id,token,remote=false){
+ const source=response("source",{id});
+ if(!source)return [];
  const entries=[];
- const free=id==="counterspell"&&fracture(actor,id);
- if(free)entries.push({actor,token,...free,level:3,free:true,title:actor.name+" · Counterspell · Frattura Arcana (gratis)"});
+ const free=source.grant&&fracture(actor,id);
+ if(free&&payment(source,id,free.item,free.grant.level,free)){
+   entries.push({actor,token,...free,level:free.grant.level,free:true,title:actor.name+" · Counterspell · Frattura Arcana (gratis)"});
+ }
+ const pools=spellPools(actor,source.minimum);
+ if(!pools.length)return entries;
  for(const item of list(actor.itemTypes?.spell??actor.items)){
+   if(item.type!=="spell"||item.system?.identifier!==id)continue;
    const rule=standardRule(item);
-   if(rule?.id!==id||Number(rule.edition)!==2014||item.flags?.[scope]?.manualOnly)continue;
-   const activity=mainReaction(item,id);
-   if(!activity||!allowed(item,activity,rule))continue;
-   for(const p of spellPools(actor,id==="counterspell"?3:1)){
+   if(!rule)continue;
+   const activity=remote?null:mainReaction(item,id);
+   if(!remote&&(!activity||!allowed(item,activity,rule)))continue;
+   for(const p of pools){
+     if(!payment(source,id,item,p.level,{rule,available:p.available}))continue;
      const slot=p.key==="pact"?"pact":"spell"+p.level;
      const title=actor.name+" · "+item.name+" · "+p.level+"°"+(slot==="pact"?" (patto)":"");
      if(!entries.some(e=>e.slot===slot))entries.push({actor,token,item,activity,level:p.level,slot,title,rule});
    }
  }
  return entries;
+}
+
+export function reactionOptions(actor,id,token){
+ if(!localActor(actor)||paying.has(actor)||offering(actor))return [];
+ return availableReactions(actor,id,token);
 }
 
 async function offer(label,entries,workflow){
@@ -49,16 +77,13 @@ async function offer(label,entries,workflow){
 
 export async function payReaction(entry,target,chain=[]){
  const {actor,slot,item,activity,token}=entry;
+ if(!localActor(actor)||paying.has(actor)||token.actor!==actor||!payable(entry))return;
  if(entry.free){
-   if(!localActor(actor)||token.actor!==actor||paying.has(actor)||combatService()?.hasUsedReaction?.(actor))return;
    paying.add(actor);
    try{return await castFracture(actor,"counterspell",[target],chain);}
    finally{paying.delete(actor);}
  }
- if(!localActor(actor)||paying.has(actor)||token.actor!==actor||actor.items.get(item.id)!==item||
-   mainReaction(item,entry.rule?.id)!==activity||!allowed(item,activity,entry.rule)||combatService()?.hasUsedReaction?.(actor))return;
  const before=actor.system.spells[slot]?.value;
- if(!(before>0))return;
  paying.add(actor);
  try{
    const workflow=await toolkit().utils.workflowUtils.completeActivityUse(activity,[target],{
@@ -97,14 +122,15 @@ export async function receiveCounter(a,p,sender,choose=decide,pay=payReaction){
  const pass={pass:true},scene=globalThis.canvas?.scene;
  if(!automatic||!allowed()||p.signal?.aborted||!scene||scene.id!==p.sceneId||!sender?.active||
     !Array.isArray(p.chain)||p.chain.length>12||p.chain.some(v=>typeof v!=="string"||v.length>150)||
-    p.chain.includes(a.uuid)||!Number.isInteger(p.level)||p.level<0||p.level>9)return pass;
+    !Number.isInteger(p.level))return pass;
  const source=scene.tokens.get(p.source),target=scene.tokens.get(p.token);
  const item=source?.actor?.items?.get(p.item);
  const valid=()=>automatic&&allowed()&&!p.signal?.aborted&&sender.active&&localActor(a)&&scene===canvas.scene&&
    scene.tokens.get(p.token)===target&&target?.actor===a&&scene.tokens.get(p.source)===source&&
-   item?.type==="spell"&&source.actor.items.get(p.item)===item&&Number(item.system?.level)<=p.level&&
+   !!item&&source.actor.items.get(p.item)===item&&Number.isFinite(Number(item.system?.level))&&
+   response("cast",{spell:item.type==="spell",base:Number(item.system.level),castLevel:p.level,alreadyReacted:p.chain.includes(a.uuid)})&&
    (sender.isGM||!target.hidden&&source.actor.testUserPermission(sender,"OWNER"))&&
-   (game.user.isGM||!source.hidden)&&canCounter(target,source)&&!combatService()?.hasUsedReaction?.(a);
+   (game.user.isGM||!source.hidden)&&canCounter(target,source);
  if(!valid())return pass;
  const entries=reactionOptions(a,"counterspell",target);
  if(!entries.length)return pass;
@@ -116,12 +142,12 @@ export async function receiveCounter(a,p,sender,choose=decide,pay=payReaction){
  })??pass;
 }
 function payable(e){
- if(e.free){
-   const current=fracture(e.actor,"counterspell");
-   return current?.item===e.item&&current.activity===e.activity;
- }
- return e.actor.items.get(e.item.id)===e.item&&mainReaction(e.item,e.rule.id)===e.activity&&
-   allowed(e.item,e.activity,e.rule)&&e.actor.system.spells[e.slot]?.value>0;
+ // A sheet edit can replace the activity or change a pact slot's level
+ // without changing its key while the decision window is open.
+ if(!e?.item||!reactionReady(e.actor))return false;
+ const id=e.free?e.item.system?.identifier:e.rule?.id;
+ return !!id&&availableReactions(e.actor,id,e.token).some(current=>
+   current.item===e.item&&current.activity===e.activity&&current.slot===e.slot&&current.level===e.level&&!!current.free===!!e.free);
 }
 async function localCounter(w,entries){
  const {windowFor}=await import("../mf-offer.mjs");
@@ -144,13 +170,14 @@ export async function counterSpell(w,choose=offer,pay=payReaction,local=true){
  const seen=new Set([...chain,source.actor.uuid]),entries=[],remote=[];
  const native=choose===offer&&nativeCombat()&&source.parent===globalThis.canvas?.scene;
  for(const t of list(source.parent?.tokens)){
-   if(!t.actor||seen.has(t.actor.uuid)||t.hidden&&!game.user.isGM)continue;
-   if(native&&!canCounter(t,source))continue;
+   if(!t.actor||t.hidden&&!game.user.isGM)continue;
+   const duplicate=seen.has(t.actor.uuid);
+   if(!response("counterWindow",{duplicate,delegated:!native,eligible:native&&!duplicate&&canCounter(t,source),available:true}))continue;
    seen.add(t.actor.uuid);
    const user=native&&owner(t.actor);
+   if(native&&!user)continue;
    if(user&&user!==game.user.id){
-     if(reactionReady(t.actor)&&!combatService()?.hasUsedReaction?.(t.actor)&&
-        list(t.actor.itemTypes?.spell??t.actor.items).some(i=>i.type==="spell"&&i.system?.identifier==="counterspell"&&!i.flags?.[scope]?.manualOnly))
+     if(reactionReady(t.actor)&&availableReactions(t.actor,"counterspell",t,true).length)
         remote.push({t,user});
    }else if(local)entries.push(...reactionOptions(t.actor,"counterspell",t));
  }
@@ -162,7 +189,9 @@ export async function counterSpell(w,choose=offer,pay=payReaction,local=true){
      const decision=native?await localCounter(w,entries):{selected:await choose("Interrompi "+w.item.name+"?",entries,w)};
      if(!decision)return null;
      const selected=decision.selected;
-     if(entries.includes(selected)&&!w.aborted&&!w.done&&(!native||automatic&&allowed()&&canCounter(selected.token,source)&&payable(selected))){
+     if(entries.includes(selected)&&response("counterWindow",{aborted:!!w.aborted,done:!!w.done,delegated:!native,
+       eligible:native&&!w.aborted&&!w.done&&canCounter(selected.token,source),
+       available:native&&!w.aborted&&!w.done&&automatic&&!!allowed()&&payable(selected)})){
        attempted=true;
        if(await pay(selected,source,chain))return selected;
      }
@@ -177,7 +206,7 @@ export async function counterSpell(w,choose=offer,pay=payReaction,local=true){
      if(w.aborted||w.done)return;
      const valid=()=>allowed()&&source.parent===globalThis.canvas?.scene&&source.parent.tokens.get(t.id)===t&&
        source.parent.tokens.get(source.id)===source&&canCounter(t,source)&&owner(t.actor)===user&&
-       reactionReady(t.actor)&&!combatService()?.hasUsedReaction?.(t.actor);
+       reactionReady(t.actor);
      if(!valid())continue;
      const response=await offerCounter(w,user,{actorUuid:t.actor.uuid,token:t.id,sceneId:source.parent.id,source:source.id,item:w.item.id,level,chain},valid);
      if(response?.pass===true)continue;
@@ -226,11 +255,11 @@ export async function receiveAbsorb(a,p,sender,choose=decide,pay=payReaction){
     p.elements.some(t=>!types.includes(t))||new Set(p.elements).size!==p.elements.length)return null;
  const t=scene.tokens.get(p.token),source=scene.tokens.get(p.source);
  const valid=()=>automatic&&allowed()&&sender?.active&&!p.signal?.aborted&&localActor(a)&&scene===canvas.scene&&
-   scene.tokens.get(p.token)===t&&t?.actor===a&&!combatService()?.hasUsedReaction?.(a)&&
+   scene.tokens.get(p.token)===t&&t?.actor===a&&
    (sender.isGM||!t.hidden&&source&&source===scene.tokens.get(p.source)&&!source.hidden&&
      (!sender.viewedScene||sender.viewedScene===scene.id)&&source.actor?.testUserPermission?.(sender,"OWNER"));
  if(!valid())return null;
- const eligible=type=>!a.system?.traits?.dr?.value?.has?.(type)&&!a.system?.traits?.di?.value?.has?.(type);
+ const eligible=type=>response("element",{resistant:!!a.system?.traits?.dr?.value?.has?.(type),immune:!!a.system?.traits?.di?.value?.has?.(type)});
  const entries=absorbEntries(a,t,p.elements.filter(eligible));
  if(!entries.length)return null;
  return offerOnce([a],async()=>{
@@ -247,11 +276,10 @@ export async function receiveAbsorb(a,p,sender,choose=decide,pay=payReaction){
 async function requestAbsorb(w,d,actor,target,damage,user){
  const scene=target.parent,source=tokenDoc(w.token);
  if(!user||user===game.user.id||!scene||scene!==globalThis.canvas?.scene||target.hidden&&!game.user.isGM||
-    !list(actor.itemTypes?.spell??actor.items).some(i=>i.type==="spell"&&i.system?.identifier==="absorb-elements"&&!i.flags?.[scope]?.manualOnly)||
-    !spellPools(actor).length)return;
+    !availableReactions(actor,"absorb-elements",target,true).length)return;
  const valid=()=>{
    if(!allowed()||scene!==globalThis.canvas?.scene||target.actor!==actor||scene.tokens.get(target.id)!==target||
-      !reactionReady(actor)||owner(actor)!==user||combatService()?.hasUsedReaction?.(actor))return false;
+      !reactionReady(actor)||owner(actor)!==user)return false;
    const current=reductions(d,actor);
    return current.size===damage.size&&Array.from(damage).every(([k,n])=>current.get(k)===n);
  };
@@ -275,6 +303,7 @@ export async function absorb(token,{workflow:w,damageItem:d}={},choose=offer,pay
  const native=choose===offer&&nativeCombat();
  if(native){
    const user=owner(actor);
+   if(!user)return;
    if(user&&user!==game.user.id)return requestAbsorb(w,d,actor,target,damage,user);
  }
  if(!local||!localActor(actor))return;

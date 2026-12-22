@@ -6,6 +6,7 @@ import {choose,tell} from "./spell-tools.mjs";
 
 const isLive=(a,f)=>!!f&&a.items?.get?.(f.id)===f&&f.actor===a;
 const paid=new WeakSet();
+const pendingCharges=new WeakMap();
 export const capacity=f=>Number(f?.system?.uses?.max)||0;
 export const spent=f=>Number(f?.system?.uses?.spent??0);
 export const left=f=>Number(f?.system?.uses?.value??(capacity(f)-spent(f)));
@@ -20,7 +21,7 @@ export async function pool(i,kind){
 }
 // Called after the optional choice. Honor the cost of the original activity,
 // even when Foundry was explicitly told to skip consumption for this use.
-export async function pay(i,kind=i.spec.spend,amount=i.spec.amount??1){
+export async function pay(i,kind=i.spec.spend,amount=i.spec.amount??1,provisional=false){
  if(plans.runSync("class.use.guard",{pool:!!kind,native:completeCost(i.instance.activity),paid:paid.has(i.instance),free:!!i.free}))return true;
  const f=await pool(i,kind);
  if(f===undefined)return false;
@@ -41,6 +42,28 @@ export async function pay(i,kind=i.spec.spend,amount=i.spec.amount??1){
    await f.update({"system.uses.spent":next});
    if(spent(f)!==next)throw Error("Addebito da verificare");
    paid.add(i.instance);
+   if(provisional)pendingCharges.set(i,{item:f,amount,next});
+   return true;
+ });
+}
+export function confirmCharge(i){
+ pendingCharges.delete(i);
+}
+// No receipt for a native, waived, skipped or already accounted cost.
+// Never undo a different use or overwrite an intervening document change.
+export async function undoCharge(i){
+ const receipt=pendingCharges.get(i);
+ if(!receipt)return;
+ return withDocumentLock(i.owner,"resources",async()=>{
+   if(pendingCharges.get(i)!==receipt)return;
+   const {item,amount,next}=receipt;
+   if(!isLive(i.owner,item)||spent(item)!==next){
+     throw Error("Riserva cambiata durante l’annullamento. Verifica gli usi sulla scheda.");
+   }
+   await item.update({"system.uses.spent":next-amount});
+   if(spent(item)!==next-amount)throw Error("Rimborso da verificare sulla scheda.");
+   pendingCharges.delete(i);
+   paid.delete(i.instance);
    return true;
  });
 }

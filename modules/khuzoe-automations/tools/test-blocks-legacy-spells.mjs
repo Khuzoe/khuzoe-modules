@@ -5,6 +5,8 @@ const book = compile(JSON.parse(JSON.stringify(rules)));
 const get = (name,input) => book.runSync("legacy."+name,input);
 const run = (name,input,ports) => book.run("legacy."+name,input,ports);
 assert.deepEqual(new Set(Object.values(links).flat()),new Set(rules.map(r=>r.id)));
+assert.deepEqual(get("wall-of-fire.geometry",{}),{thickness:1,depth:10,baseLevel:4,defaultDc:10,
+  lengths:[60,55,50,45,40,35,30,25,20,15,10,5],diameters:[20,15,10,5],heights:[20,15,10,5]});
 assert.deepEqual(get("blight.target",{kind:"plant"}),{immune:false,maximize:true,disadvantage:true,seconds:6});
 assert.equal(get("blight.target",{kind:"undead"}).immune,true);
 assert.deepEqual(get("charm-person",{level:3,base:1,combatant:true,enemy:true}),{maximum:3,advantage:true,seconds:6});

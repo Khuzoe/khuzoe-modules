@@ -4,14 +4,15 @@ import {withDocumentLock} from "./operation-locks.mjs";
 import {offer} from "./mf-offer.mjs";
 import {tokenDistanceFeet} from "./geometry.mjs";
 import {pickSceneTargets} from "./runtime/scene-targets.mjs";
-import {validSwap,swap} from "./mf-swap.mjs";
+import {validSwap,swap,swapCandidate} from "./mf-swap.mjs";
+import {decide} from "./blocks/form-events.mjs";
 import {adjustAppliedDamage,appliedDamageAmount} from "./damage-adjustment.mjs";
 import {rollTargetSavingThrow} from "./target-saves.mjs";
 import {plans} from "./blocks/party.mjs";
 import {extraDice,reservation} from "./mf-lila-ports.mjs";
 const name=i=>String(i?.name??"").trim().toLowerCase();
-const feature=(a,n)=>values(a?.items).find(i=>name(i)===n&&!i.flags?.[scope]?.manualOnly&&!i.isSuppressed&&
- (i.type==="feat"||i.type==="equipment"&&i.system?.attuned&&i.system.equipped));
+const feature=(a,n)=>values(a?.items).find(i=>name(i)===n&&!i.flags?.[scope]?.manualOnly&&
+ decide("gear.active",{type:i.type??null,suppressed:!!i.isSuppressed,attuned:!!i.system?.attuned,equipped:!!i.system?.equipped}));
 const song=a=>values(a.effects).some(e=>e.flags?.cat?.identifier==="bladesong-active"&&!e.disabled&&!e.isSuppressed&&!e.duration?.expired);
 const turn=()=>game.combat?.started?[game.combat.id,game.combat.round,game.combat.turn].join("/"):"";
 const notify=t=>globalThis.ui?.notifications?.warn(t);
@@ -54,12 +55,14 @@ export async function movementChoice(actor){
    {action:"later",label:"Non ora",callback:()=>0},...(turn()?[{action:"pass",label:"Salta per il turno",callback:()=>-1}]:[])]});
 }
 export function armLightning(w,choose=movementChoice){
- if(!w?.wrapDamageRoll||!w.hitTargets?.size||!["mwak","msak"].includes(w.actionType)||w.activity?.type!=="attack"||
-    w.attackMode==="thrown"||w.attackRoll?.options?.attackMode==="thrown"||w.aborted||w.done)return;
+ if(!w?.wrapDamageRoll)return;
  const actor=w.actor,item=feature(actor,"colpo fulmineo");
  if(!item)return;
  const key=turn();
- const unavailable=()=>!!(w.aborted||w.done||key!==turn()||key&&(lastTurn(actor,"mfLightning")===key||skipped.get(actor)===key));
+ const unavailable=()=>!decide("stride.ready",{aborted:!!w.aborted,done:!!w.done,changed:key!==turn(),
+   used:!!key&&lastTurn(actor,"mfLightning")===key,skipped:!!key&&skipped.get(actor)===key,
+   hit:!!w.hitTargets?.size,attack:w.activity?.type==="attack",melee:["mwak","msak"].includes(w.actionType),
+   thrown:w.attackMode==="thrown"||w.attackRoll?.options?.attackMode==="thrown"});
  if(unavailable())return;
  w.wrapDamageRoll("mfLightning",(config,roll)=>withDocumentLock(actor,"mfLightning",async()=>{
   let rolled=false,result;
@@ -123,8 +126,8 @@ async function dawn(item){
  });
  ui.notifications.info("Anello della Costituzione · recuperate "+n+" cariche.");
 }
-const hostile=(w,t)=>w?.actor&&w.actor.uuid!==t.actor.uuid&&doc(w.token)?.disposition!=null&&
- Number(doc(w.token).disposition)*Number(t.disposition)<0;
+const hostile=(w,t)=>!!w?.actor&&decide("bond.hostile",{self:w.actor.uuid===t.actor.uuid,
+ source:Number(doc(w.token)?.disposition)||0,target:Number(t.disposition)||0});
 const ringName="anelli del vincolo vitale";
 export async function vaDamage(w,t,d){
  const a=t.actor,ring=feature(a,ringName);
@@ -188,14 +191,17 @@ const yes=(title,text)=>foundry.applications.api.DialogV2.confirm({window:{title
 async function exchange(item){
  const a=item.actor,s=fromToken(a),scene=s?.parent;
  if(!scene||scene!==canvas.scene)return notify("Serve il tuo token nella scena.");
- if(combat()?.hasUsedBonusAction?.(a)||counter(item)>=Number(a.system.attributes.prof))return notify("Azione bonus o utilizzi esauriti.");
- const ids=await pickSceneTargets({sceneId:scene.id,max:1,title:item.name,text:"Scegli una creatura visibile entro 60 ft.",
-   ids:values(scene.tokens).filter(t=>t!==s&&t.actor&&tokenDistanceFeet(s,t)<=60).map(t=>t.id)},true);
+ const prepare=()=>decide("swap.prepare",{...movementTraits(a),dc:Number(a.system.attributes.spelldc)||0,
+   bonus:!combat()?.hasUsedBonusAction?.(a),spent:counter(item)});
+ const profile=prepare();
+ if(!profile.ready)return notify("Azione bonus o utilizzi esauriti.");
+ const ids=await pickSceneTargets({sceneId:scene.id,max:profile.maximum,title:item.name,text:"Scegli una creatura visibile entro "+profile.feet+" ft.",
+   ids:values(scene.tokens).filter(t=>swapCandidate(s,t,profile)).map(t=>t.id)},true);
  const t=scene.tokens.get(ids?.[0]);if(!t)return;
  const valid=()=>validSwap(s,t,item)&&(game.user.isGM||!t.hidden&&t.object?.isVisible!==false);
  if(!valid())return notify("Spazio o distanza non validi.");
  const payment=reservation(a,{item});
- const dc=Number(a.system.attributes.spelldc)||8+Number(a.system.attributes.prof)+Number(a.system.abilities.int.mod);
+ const {dc}=prepare();
  try{
   await plans.run("party.exchange",{bonus:!combat()?.hasUsedBonusAction?.(a),spent:counter(item),
     proficiency:Number(a.system.attributes.prof),dc,inCombat:!!game.combat?.started},{
@@ -220,7 +226,8 @@ export function swapBenefit(source,mode,side){
 }
 const enabledBenefit=t=>{
  const flag=t?.flags?.[scope]?.[keySwap];
- return flag&&(flag.combat?game.combat?.started&&game.combat.id===flag.combat:Date.now()<flag.expires)?flag:null;
+ return flag&&decide("swap.current",{combat:!!flag.combat,inCombat:!!game.combat?.started,
+   sameCombat:game.combat?.id===flag.combat,now:Date.now(),expires:Number(flag.expires)||0})?flag:null;
 };
 const used=new WeakMap();
 function prepareAttack(w){
@@ -239,7 +246,8 @@ function prepareAttack(w){
  const sequence=lastTurn(w.actor,"mfCuts");
  if(!sequence||!target)return;
  plans.runSync("party.cut",{melee:["mwak","msak"].includes(w.actionType),song:song(w.actor),
-   current:sequence.turn===turn()&&!!(sequence.turn||sequence.expires>=Date.now()),selected:sequence.ids.includes(target.uuid)},{
+   current:decide("cut.current",{sameTurn:sequence.turn===turn(),combat:!!sequence.turn,
+     expires:Number(sequence.expires)||0,now:Date.now()}),selected:sequence.ids.includes(target.uuid)},{
    "token.within":({feet})=>tokenDistanceFeet(source,target)<=feet,
    "notice.show":({text})=>{notify(text);},
    "roll.advantage":advantage,
@@ -361,8 +369,10 @@ export function registerVa(){
    for(const t of values(c.scene?.tokens)){
     const flag=t.flags?.[scope]?.[keySwap];
     if(!flag||flag.combat!==c.id)continue;
-    if(flag.entered&&prev?.token?.uuid===flag.source)await t.unsetFlag(scope,keySwap);
-    else if(c.combatant?.token?.uuid===flag.source&&flag.turn!==turn())await t.setFlag(scope,keySwap,{...flag,entered:true});
+    const mode=decide("swap.turn",{entered:!!flag.entered,previous:prev?.token?.uuid===flag.source,
+      current:c.combatant?.token?.uuid===flag.source,sameTurn:flag.turn===turn()});
+    if(mode==="remove")await t.unsetFlag(scope,keySwap);
+    else if(mode==="enter")await t.setFlag(scope,keySwap,{...flag,entered:true});
    }
  });
 }

@@ -1,4 +1,6 @@
 import {compile,ref,calc} from "./core.mjs";
+import {toggleState} from "./availability.mjs";
+import {handCost} from "./companions.mjs";
 
 // A link identifies only the event or calculation handled below. Document
 // ownership, locks, cost receipts and rollback stay with the invoking host.
@@ -56,6 +58,23 @@ rule("arcane-ward","ward.refresh","spell.cast",
  guard(all(at(1),not(gt(rank,9)),any(input("created"),input("create"))),null),
  end(pick(input("created"),max(0,sub(input("spent"),mul(2,rank))),0)));
 const absorbed=min(input("available"),input("incoming"));
+const wardSuper=all(input("superSaver"),not(input("skipSuper")));
+const defaultSave=calc("coalesce",input("defaultSave"),0.5);
+const wardFactor=pick(input("ignore"),1,
+  pick(all(input("saved"),not(input("skipSaved"))),
+    pick(wardSuper,0,pick(input("superSaver"),defaultSave,calc("coalesce",input("saveMultiplier"),1))),
+    pick(wardSuper,defaultSave,1)));
+// null bypasses the ward, zero is a resolved damage die after a successful save.
+rule("arcane-ward","ward.incoming","damage.beforeWard",
+  guard(all(gt(input("amount"),0),not(input("healing")),
+    not(has("type",["healing","temphp","maximum","vitality","midi-none"]))),null),
+  end(max(0,floor(mul(mul(input("amount"),wardFactor),calc("coalesce",input("multiplier"),1))))));
+const wardLoss=pick(gt(input("amount"),0),floor(input("amount")),calc("ceil",input("amount")));
+const tempSpent=pick(gt(wardLoss,0),min(input("temporary"),wardLoss),0);
+value("arcane-ward","ward.health","damage.afterWard",{
+  hp:max(0,min(sub(input("maximum"),input("lostMaximum")),sub(input("hp"),sub(wardLoss,tempSpent)))),
+  temporary:max(0,max(sub(input("temporary"),tempSpent),input("granted")))
+});
 value("arcane-ward","ward.absorb","damage.beforeResistance",{
  absorbed,available:sub(input("available"),absorbed),remaining:sub(input("incoming"),absorbed)
 });
@@ -84,6 +103,21 @@ value("fire-rune stone-rune","rune.dc","save.prepare",
  pick(gt(input("prepared"),0),input("prepared"),add(8,input("prof"),input("constitution"))));
 value("fire-rune","rune.fire","attack.hit",
  pick(all(input("weapon"),not(input("unarmed")),input("hit"),gt(input("uses"),0)),{formula:"2d6",type:"fire"},null));
+// A confirmed damage bonus commits the use regardless of the following save.
+// The receipt and the selected token remain in the host for the whole call.
+rule("fire-rune","rune.invokeFire","attack.rider",
+ {op:"program.run",args:{program:"legacy.rune.fire",input:{weapon:input("weapon"),unarmed:input("unarmed"),hit:input("hit"),uses:input("uses")}},as:"bonus"},
+ guard(ref("bonus")),
+ {op:"choice.confirm",args:{formula:ref("bonus.formula"),type:ref("bonus.type")},as:"accepted"},guard(ref("accepted")),
+ {op:"target.choose",args:{among:"hits",count:1},as:"selected"},guard(ref("selected")),
+ {op:"resource.reserve",args:{amount:1},as:"paid"},guard(ref("paid")),
+ {op:"damage.addDice",args:{formula:ref("bonus.formula"),type:ref("bonus.type")},as:"applied"},
+ {op:"resource.refund",args:{},when:not(ref("applied"))},guard(ref("applied")),
+ {op:"program.run",args:{program:"response.rune.fire-rune",input:{}},as:"effect"},
+ {op:"save.roll",args:{ability:ref("effect.save.ability")},as:"save"},
+ {op:"trait.immune",args:{condition:ref("effect.immunity")},as:"immune",when:ref("save.failed")},
+ {op:"program.run",args:{program:"response.rune.afflicted",input:{failed:ref("save.failed"),immune:ref("immune")}},as:"restrain"},
+ {op:"effect.apply",args:{policy:ref("effect")},when:ref("restrain")},end(true));
 value("frost-rune","rune.frost","effect.prepare",{abilities:["str","con"],rolls:["check","save"],bonus:2});
 value("hill-rune","rune.hill","effect.prepare",{resist:physical});
 value("cloud-rune runic-shield","redirect","attack.hit",
@@ -123,7 +157,7 @@ rule(summons,"summon.cost","summon.reserve",
  guard(has("kind",["hand","nythera","cannon","woodland","fey","spirit"])),
  {op:"set",as:"pool",args:{value:pool}},
  guard(any(not(eq(ref("pool"),"slot")),calc("includes",input("slots"),input("payment"))),"missing"),
- {op:"resource.reserve",as:"paid",args:{pool:ref("pool"),amount:pick(kind("hand"),5,1)}},
+ {op:"resource.reserve",as:"paid",args:{pool:ref("pool"),amount:pick(kind("hand"),handCost,1)}},
  end(ref("paid")));
 
 // Compare facts at both boundaries. An effect activated while an
@@ -133,9 +167,7 @@ const unconscious=any(present("dead","unconscious"),not(gt(input("hp"),0)));
 const incapacitated=any(unconscious,present("incapacitated","paralyzed","petrified","stunned"));
 const gained=(now,initial)=>all(input(now),not(input(initial)));
 const cleared=(now,initial)=>all(not(input(now)),input(initial));
-value("rage bladesong","toggle","activity.before",
- pick(input("stop"),pick(input("active"),"end","inactive"),
- pick(input("active"),"active",pick(input("available"),"start","empty"))));
+value("rage bladesong","toggle","activity.before",toggleState);
 value("rage","rage.defense","effect.prepare",
  pick(input("bear"),{resist:["acid","bludgeoning","cold","fire","force","lightning","necrotic","piercing","poison","radiant","slashing","thunder"],includeConfigured:true,exclude:["psychic"]},
  {resist:physical,includeConfigured:false,exclude:[]}));

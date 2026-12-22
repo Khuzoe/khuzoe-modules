@@ -14,6 +14,7 @@ function source(uuid) {
   const token=kind==="Scene" && embedded==="Token" && game.scenes.get(id)?.tokens.get(tokenId);
   return {actor:token?.actor,token};
 }
+export {source as partySource};
 
 function publicVitals(uuid,{actor,token}) {
   const hp=eligible(actor) && hitPoints(actor);

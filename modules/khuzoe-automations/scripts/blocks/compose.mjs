@@ -39,12 +39,13 @@ export function compose(source,options){
     return result;
   }
   for(const id of links.keys())inspect(id);
-  async function run(id,input={},ports={},settings={}){
+  function invoke(sync,id,input={},ports={},settings={}){
     const host=Object.create(null);
     const required=inspect(id).ports;
     for(const op of required){
       const fn=Object.getOwnPropertyDescriptor(ports,op)?.value;
       if(typeof fn!=="function")throw TypeError("Adattatore mancante · "+op);
+      if(sync && fn.constructor?.name==="AsyncFunction")throw TypeError("Adattatore asincrono · "+op);
       host[op]=fn;
     }
     function execute(key,facts,context){
@@ -52,16 +53,19 @@ export function compose(source,options){
       for(const op of engine.describe(key).ports){
         if(op==="program.run")local[op]=args=>execute(args.program,args.input??{},context);
         else if(iterators.has(op)||conditional.has(op))local[op]=args=>!nested(op,args)?host[op](args,context):host[op](args,context,
-          async(values={},target=context)=>(await execute(args.program,{...args.input,...values},target))??null);
+          sync?(values={},target=context)=>execute(args.program,{...args.input,...values},target)??null
+              :async(values={},target=context)=>(await execute(args.program,{...args.input,...values},target))??null);
         else local[op]=args=>host[op](args,context);
       }
-      return engine.run(key,facts,local,settings);
+      return (sync?engine.runSync:engine.run)(key,facts,local,settings);
     }
     return execute(id,input,settings.context);
   }
+  const runSync=(...args)=>invoke(true,...args);
+  const run=async(...args)=>invoke(false,...args);
   function evaluate(id,input={}){
-    if(engine.describe(id).ports.length)throw TypeError("Solo calcoli puri · "+id);
-    return engine.runSync(id,input);
+    if(inspect(id).ports.length)throw TypeError("Solo calcoli puri · "+id);
+    return runSync(id,input);
   }
-  return Object.freeze({manifest:engine.manifest,forEvent:engine.forEvent,describe:id=>inspect(id),evaluate,run});
+  return Object.freeze({manifest:engine.manifest,forEvent:engine.forEvent,describe:id=>inspect(id),evaluate,run,runSync});
 }

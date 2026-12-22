@@ -5,7 +5,7 @@ import {choose,discard,advance,state,throwDice,tell} from "./spell-tools.mjs";
 import {tagged} from "./subclass-effects.mjs";
 import {distribute,adjustments} from "./subclass-resolution.mjs";
 import {prepareActivity,slots,saved,remember,inputNumber} from "./subclass-options.mjs";
-import {exchange} from "./class-resources.mjs";
+import {exchange,confirmCharge} from "./class-resources.mjs";
 
 export function preparationPorts(i){
  let effects;
@@ -14,7 +14,12 @@ export function preparationPorts(i){
      Object.assign(i,fields);
      if(prepared)i.prepared={...i.prepared,...prepared};
    },
-   "flow.commit":()=>{i.committed=i.targets.length;},
+   "flow.commit":()=>{
+     if(i.cancelled()||!i.targets.length||i.instance.commitFeature?.()===false)return false;
+     confirmCharge(i);
+     i.committed=i.targets.length;
+     return true;
+   },
    "choice.index":async({label,labels,indices})=>{
      const options=(indices??labels.map((_,n)=>n)).map(index=>({index,label:labels[index]}));
      return (await choose(i,label,options))?.index;

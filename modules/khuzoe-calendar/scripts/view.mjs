@@ -1,4 +1,4 @@
-import { KINDS, VISIBILITIES, esc, dateKey, weekday, formatDate, formatTime, eventsForDate } from "./calendar-math.mjs";
+import { KINDS, VISIBILITIES, esc, dateKey, weekday, formatDate, formatTime, eventsForDate, recurrence, REPEATS } from "./calendar-math.mjs";
 import { compatibilityNotices } from "./native-calendar.mjs";
 
 export const button = (action, label, icon, attrs = "") => `<button type="button" data-action="${action}" ${attrs}>${icon ? `<i class="fa-solid ${icon}" aria-hidden="true"></i>` : ""}<span>${esc(label)}</span></button>`;
@@ -6,7 +6,8 @@ export function renderCalendar(controller, view) {
   const data = controller.data, def = controller.definition, clock = controller.clock;
   const guest = !controller.context.authenticated || controller.accessDenied;
   const login = guest ? button("login", "Accedi alla wiki", "fa-right-to-bracket", 'class="kc-primary"') : button("login", "Cambia account", "fa-user");
-  const toolbar = `<nav class="kc-tools" aria-label="Strumenti calendario">${button("refresh", "Aggiorna", "fa-rotate")}${controller.client?.login ? login : ""}${button("wiki", "Apri wiki", "fa-arrow-up-right-from-square")}</nav>`;
+  const migrate = controller.isGM ? button("migrate", "Importa da Simple Calendar", "fa-file-import") : "";
+  const toolbar = `<nav class="kc-tools" aria-label="Strumenti calendario">${migrate}${button("refresh", "Aggiorna", "fa-rotate")}${controller.client?.login ? login : ""}${button("wiki", "Apri wiki", "fa-arrow-up-right-from-square")}</nav>`;
   const notice = [controller.error, controller.compatibilityWarning].filter(Boolean).map(message => `<p class="kc-notice" role="status">${esc(message)}</p>`).join("");
   if (!def || !clock) return `${toolbar}${notice}<div class="kc-empty"><i class="fa-regular fa-calendar-days"></i><h2>Il tempo della campagna</h2><p>${controller.busy ? "Caricamento del calendario…" : "Calendario non disponibile. Riprova con Aggiorna."}</p></div>`;
   const month = def.months.find(item => item.id === view.monthId) || def.months[0];
@@ -21,7 +22,7 @@ export function renderCalendar(controller, view) {
     days.push(`<button type="button" class="kc-day ${today === key ? "is-today" : ""} ${selectedKey === key ? "is-selected" : ""}" data-action="day" data-day="${day}" aria-pressed="${selectedKey === key}" aria-label="${esc(formatDate(def, date))}, ${entries.length} eventi"><span class="kc-day-number">${day}</span>${entries.slice(0, 2).map(entry => `<span class="kc-day-event" title="${esc(entry.title)}">${esc(entry.title)}</span>`).join("")}${entries.length > 2 ? `<small>+${entries.length - 2} altri</small>` : ""}</button>`);
   }
   const entries = eventsForDate(events, def, selected);
-  const row = (entry) => `<button type="button" class="kc-event ${entry.status === "cancelled" ? "is-cancelled" : ""}" data-action="event" data-id="${esc(entry.id)}"><span class="kc-event-type">${esc(KINDS[entry.kind] || "Evento")} · ${esc(VISIBILITIES[entry.visibility])}</span><strong>${esc(entry.title)}</strong><span>${entry.allDay ? "Tutto il giorno" : esc(formatTime(entry.start.time))}${entry.ownerName ? ` · ${esc(entry.ownerName)}` : ""}</span></button>`;
+  const row = (entry) => `<button type="button" class="kc-event ${entry.status === "cancelled" ? "is-cancelled" : ""}" data-action="event" data-id="${esc(entry.id)}"><span class="kc-event-type">${esc(KINDS[entry.kind] || "Evento")} · ${esc(VISIBILITIES[entry.visibility])}</span><strong>${esc(entry.title)}</strong><span>${entry.allDay ? "Tutto il giorno" : esc(formatTime(entry.start.time))}${entry.ownerName ? ` · ${esc(entry.ownerName)}` : ""}</span>${recurrence(entry) ? `<span>${REPEATS[recurrence(entry)]}</span>` : ""}</button>`;
   const canControl = controller.canControlClock;
   const steps = canControl ? (def.timeSystem.quickSteps || []).map(step => button("advance", `${step.amount > 0 ? "+" : ""}${step.amount} ${ { minute: "min", hour: "h", day: "g" }[step.unit] || step.unit}`, "", `data-unit="${esc(step.unit)}" data-amount="${step.amount}" ${controller.busy || controller.conflict ? "disabled" : ""}`)).join("") : "";
   return `${toolbar}${notice}${compatibilityNotices(def).map(item => `<p class="kc-note">${esc(item.text)}</p>`).join("")}
@@ -49,6 +50,7 @@ export function renderEventEditor(controller, event) {
   return `<div class="kc-form-error" role="alert" hidden></div><label>Titolo<input name="title" value="${esc(event.title)}" maxlength="240" placeholder="Cosa accade?" required autofocus></label>
     ${select("visibility", "Chi può leggerlo", controller.writable ? VISIBILITIES : { owner: "Personale", players: "Giocatori" }, event.visibility)}
     <p class="kc-note">Le note personali sono leggibili anche dai DM.</p>
+    ${recurrence(event) ? `<p class="kc-notice">${REPEATS[recurrence(event)]}. Le modifiche riguardano tutta la serie.</p>` : ""}
     <label class="kc-check"><input type="checkbox" name="allDay" ${event.allDay ? "checked" : ""}> Tutto il giorno</label>
     <fieldset class="kc-moment"><legend>Inizio</legend>${dateFields(def, "start", event.start)}</fieldset>
     <label class="kc-check"><input type="checkbox" name="hasEnd" ${event.end ? "checked" : ""}> Aggiungi una fine</label>

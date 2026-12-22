@@ -46,7 +46,8 @@ function build(tag){
     case "durable":return [op("armor.bonus",{amount:2},i("concentrating"))];
     case "athlete":return [op("initiative.bonus",{amount:calc("ceil",calc("div",i("prof"),2))},calc("not",i("trained")))];
     case "draconic":return [op("hp.increase",{amount:i("level")}),mode("draconic")];
-    case "dance":return [mode("charismatic",all(bare,calc("or",i("allowShield"),calc("not",i("shield")))))];
+    case "dance":return [op("armor.mode",{value:"charismatic",formula:{base:10,modifiers:["dex","cha"]}},
+      all(bare,calc("or",i("allowShield"),calc("not",i("shield")))))];
     case "umbra":return [
       op("sense.change",{key:"darkvision",feet:calc("if",i("darkvision"),30,60),mode:calc("if",i("darkvision"),"add","floor")})];
     default:return [];

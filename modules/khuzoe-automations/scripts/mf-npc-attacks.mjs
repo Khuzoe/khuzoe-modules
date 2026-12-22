@@ -5,27 +5,31 @@ import {tokenDistanceFeet} from "./geometry.mjs";
 import {tokenFootprint} from "./summon-placement.mjs";
 import {pickPoint} from "./summon-dialog.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
+import {decide} from "./blocks/form-events.mjs";
 
 const canonical = s => String(s ?? "").normalize("NFD").toLowerCase().replace(/[^a-z0-9]/g, "");
 export const named = (item, key) => canonical(item?.system?.identifier) === canonical(key) || canonical(item?.name) === canonical(key);
 export const byName = (actor,key) => values(actor?.items).find(i => named(i,key) && !i.flags?.[scope]?.manualOnly);
-export const isElathel = actor => actor?.type === "npc" && byName(actor,"psychic-strike-melee") && byName(actor,"psychic-strike-ranged");
+export const isElathel = actor => decide("npc.psionic",{npc:actor?.type==="npc",
+  melee:!!byName(actor,"psychic-strike-melee"),ranged:!!byName(actor,"psychic-strike-ranged")});
 import {plans} from "./blocks/party.mjs";
 const dice = ({count,sides,bonus="",type,scaling})=>({number:count,denomination:sides,bonus:String(bonus),types:[type],
   custom:{enabled:false,formula:""},scaling:{mode:scaling?"whole":"",number:scaling??null,formula:""}});
 const attackKey="KhzMfCrushRoll01";
+const psychicProfile=(actor,melee)=>plans.runSync("party.psychic",{charisma:Number(actor.system.abilities.cha.mod),
+  proficiency:Number(actor.system.attributes.prof),melee});
 const base = (raw,type,key,range)=>({_id:key,type,name:raw.name,activation:{type:"action",value:1,override:true},
   effects:[],consumption:{targets:[],spellSlot:type==="save"},
   target:{override:true,affects:{type:"creature",count:type==="attack"?"1":""},prompt:false},
   range:{override:true,units:"ft",value:String(range)}});
 export function attackData(item,melee=false) {
-  const raw=item.toObject(), a=item.actor, cha=Number(a.system.abilities.cha.mod), pb=Number(a.system.attributes.prof);
+  const raw=item.toObject();
   const old=Object.values(raw.system.activities??{}).find(x=>x.type==="attack");
   const key=old?._id??attackKey;
   // Only the copy for this cast gets the tree's force damage. Never merge
   // a cloned Strike's psychic base damage, callbacks or effects.
   raw.system.identifier="psychic-crush";
-  const profile=plans.runSync("party.psychic",{charisma:cha,proficiency:pb,melee});
+  const profile=psychicProfile(item.actor,melee);
   raw.system.activities={[key]:{...base(raw,"attack",key,profile.range),
     attack:{flat:true,bonus:String(profile.bonus),type:{value:profile.melee?"melee":"ranged",classification:"spell"}},
     damage:{includeBase:false,parts:[dice(profile.damage)]}}};
@@ -54,16 +58,21 @@ export function psychicDc(item) {
   const n=Number(live.flags?.[scope]?.crushDC ?? values(live.system?.activities).find(a=>a.type==="save" && values(a.save?.ability).includes("str"))?.save?.dc?.value);
   return plans.runSync("party.psychic-dc",{dc:Number.isFinite(n)?n:0,proficiency:Number(item.actor.system.attributes.prof),charisma:Number(item.actor.system.abilities.cha.mod)});
 }
-export const ownCrushTurn = (actor,w) => !game.combat?.started ||
-  (game.combat.combatant?.tokenId ? game.combat.combatant.tokenId === doc(w.token)?.id : game.combat.combatant?.actor?.uuid===actor.uuid);
+export const ownCrushTurn = (actor,w) => {
+  const turn=game.combat?.combatant;
+  return decide("npc.turn",{started:!!game.combat?.started,hasToken:!!turn?.tokenId,
+    token:turn?.tokenId===doc(w.token)?.id,actor:turn?.actor?.uuid===actor.uuid});
+};
 
 export async function chooseBlow(actor,index,count,single=false) {
   const scene=globalThis.canvas?.scene;
   if(!scene)return null;
   const crush=byName(actor,"psychic-crush");
-  const choices=[];
-  if(!single)choices.push(["Mischia",byName(actor,"psychic-strike-melee"),true],["Distanza",byName(actor,"psychic-strike-ranged"),false]);
-  if(crush)choices.push(["Crush · mischia",crush,true],["Crush · distanza",crush,false]);
+  const choices=[],profile=decide("npc.attacks",{single,available:!!crush});
+  if(profile.normal)for(const mode of profile.modes)choices.push(
+    [mode==="melee"?"Mischia":"Distanza",byName(actor,"psychic-strike-"+mode),mode==="melee"]);
+  if(profile.special)for(const mode of profile.modes)choices.push(
+    [mode==="melee"?"Crush · mischia":"Crush · distanza",crush,mode==="melee"]);
   const selected=await foundry.applications.api.DialogV2.wait({
     modal:false,rejectClose:false,window:{title:single?"Psychic Crush":"Multiattack · "+(index+1)+"/"+count},
     position:{width:430,top:72},classes:["khuzoe-choice"],
@@ -73,11 +82,14 @@ export async function chooseBlow(actor,index,count,single=false) {
   });
   if(!Array.isArray(selected)||!selected[1]||scene!==globalThis.canvas?.scene)return null;
   const [,item,melee]=selected;
-  const ids=await pickSceneTargets({sceneId:scene.id,title:item.name,max:1},true);
+  const ids=await pickSceneTargets({sceneId:scene.id,title:item.name,max:profile.maximum},true);
   const target=scene.tokens.get(ids?.[0]);
   if(!target?.actor||scene!==globalThis.canvas?.scene||actor.items.get(item.id)!==item)return null;
   const source=doc(actor.token??actor.getActiveTokens?.(false,true)?.find(t=>doc(t).parent===scene));
-  if(item===crush&&source&&tokenDistanceFeet(source,target)>60.001){khuzoeLog.warn("Psychic Crush · Scegli un bersaglio entro 60 ft.");return null;}
+  if(item===crush&&source){
+    const feet=psychicProfile(actor,melee).range;
+    if(tokenDistanceFeet(source,target)>feet+.001){khuzoeLog.warn("Psychic Crush · Scegli un bersaglio entro "+feet+" ft.");return null;}
+  }
   return {item:item===crush?npcCopy(attackData(item,melee),actor):item,target};
 }
 

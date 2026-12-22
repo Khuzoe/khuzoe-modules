@@ -23,7 +23,30 @@ const alternative=calc("and",i("master"),positive(i("remaining")));
 const flourish=eq(ref("die"),"free");
 const choice=ref("style");
 const branch=key=>eq(i("style"),key);
+const no=a=>calc("not",a);
+const both=valid(i("eligible"),i("turn"));
+const once=key=>no(valid(i("combat"),i(key)));
+const original=eq(i("edition"),2014);
+const stronger=calc("gt",i("temporary"),ref("expected"));
 export const rules=[
+  {id:"combat.temporary-armor",on:"cast.temporary",steps:[
+    set("level",calc("max",1,i("level"))),
+    set("expected",calc("mul",5,ref("level"))),
+    done({level:ref("level"),amount:ref("expected"),trackSource:original,seconds:3600,
+      prompt:valid(original,calc("gte",i("temporary"),ref("expected"))),
+      apply:no(valid(original,calc("or",eq(i("replace"),false),valid(eq(i("replace"),null),stronger))))})
+  ]},
+  {id:"combat.flourish.window",on:"attack.window",steps:[
+    // Movement belongs to the attack, the die belongs to a hit. They do
+    // not consume each other, even on a miss followed by a second attack.
+    done({movement:valid(both,once("moved")),die:valid(both,eq(i("hits"),1),once("spent"))})
+  ]},
+  {id:"combat.flourish.target",on:"target.secondary",steps:[
+    done(valid(no(i("source")),no(i("primary"))))
+  ]},
+  {id:"combat.flourish.effect",on:"effect.configure",steps:[
+    done({expiry:pick(i("defensive"),"sourceStart","sourceEnd"),type:calc("coalesce",i("damageType"),"slashing")})
+  ]},
   {id:"combat.retaliation",on:"attack.received",steps:[
     guard(i("hit")),
     set("depleted",calc("or",calc("lte",i("temporary"),0),calc("not",i("sameSource")))),
@@ -45,6 +68,7 @@ export const rules=[
     set("reduction",calc("ceil",calc("div",amount,2))),
     action("damage.prevent",{amount:ref("reduction")}),done(true)
   ]},
+  {id:"combat.stoneReduction",on:"damage.calculate",steps:[done(reduced(i("rolled")))]},
   {id:"combat.stones-endurance",on:"damage.before",steps:[
     guard(valid(positive(amount),positive(i("remaining")))),
     ...offer,...reserve(true),
@@ -78,7 +102,7 @@ export const rules=[
     action("turn.mark"),
     action("defence.raise",{amount},null,branch("defensive")),
     action("movement.push",{feet:calc("add",5,amount),optional:true},null,branch("mobile")),
-    action("damage.secondary",{amount,type:i("type")},null,branch("slashing"))
+    action("damage.secondary",{amount,type:i("type")},null,valid(branch("slashing"),positive(amount)))
   ]}
 ];
 export const plans=compile(rules);

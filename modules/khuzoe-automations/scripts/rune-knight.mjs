@@ -1,4 +1,5 @@
 import {legacy,plans as legacyPlans} from "./blocks/legacy-classes.mjs";
+import {response,plans as responsePlans} from "./blocks/response-events.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {combat as combatService,listen as onCombat} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -18,10 +19,7 @@ const PACK = "Compendium.khuzoe-automations.KhuzoeClassFeatures2014.Item";
 const GIANTS_MIGHT_CONFIG_FLAG = "giantsMightConfig";
 const REACTION_PROMPTS_SETTING = "runeKnightTurnAndAttackPrompts";
 
-const GIANTS_MIGHT_DEFAULTS = Object.freeze({
-  baseSize: "lg",
-  juggernautSize: "huge"
-});
+const GIANTS_MIGHT_DEFAULTS = response("rune.sizes");
 
 const SIZE_INDEX = Object.freeze({tiny: 0, sm: 1, med: 2, lg: 3, huge: 4, grg: 5});
 const SIZE_CHOICES = Object.freeze([
@@ -247,8 +245,8 @@ function ownerUserId(document) {
 }
 
 function canReact(actor) {
-  if (!actor || toolkit().utils.actorUtils.hasUsedReaction(actor)) return false;
-  return !["dead", "incapacitated", "paralyzed", "stunned", "unconscious"].some(status => actor.statuses?.has(status));
+  return !!actor && response("ready", {rune: true, statuses: values(actor.statuses),
+    spent: !!toolkit().utils.actorUtils.hasUsedReaction(actor)});
 }
 
 function canSee(source, target) {
@@ -276,11 +274,12 @@ function actorTokensInScene(actor, scene) {
   });
 }
 
-function ownerTokenForTarget(actor, target, distance, {requiresSight = true} = {}) {
+function ownerTokenForTarget(actor, target, policy) {
+  if (!policy) return null;
   target = tokenDocument(target);
   const candidates = actorTokensInScene(actor, target?.parent)
-    .filter(token => within(token, target, distance))
-    .filter(token => !requiresSight || canSee(token, target));
+    .filter(token => within(token, target, policy.feet))
+    .filter(token => !policy.sight || canSee(token, target));
   candidates.sort((left, right) => (
     toolkit().utils.tokenUtils.getDistance(left, target, {wallsBlock: true})
     - toolkit().utils.tokenUtils.getDistance(right, target, {wallsBlock: true})
@@ -430,7 +429,7 @@ function effectData(item, effectIdentifier, {name = item.name, duration = {}, ch
   };
 }
 
-function timedDuration(seconds, expiry = "turnStart") {
+function timedDuration({seconds, expiry}) {
   return {
     value: seconds,
     units: "seconds",
@@ -471,9 +470,9 @@ function validateRuneUse({workflow, document, item}) {
   return true;
 }
 
-function skillAdvantage(validSkills) {
+function skillAdvantage(id) {
   return ({skillId, options}) => {
-    if (options && validSkills.includes(skillId)) options.advantage = true;
+    if (options && response("rune.skill",{id,skill:skillId??null})) options.advantage = true;
   };
 }
 
@@ -494,7 +493,7 @@ async function activateFrostRune({workflow, document}) {
   if (!useReceipt) return notifyNoUses(document);
   try {
     await createUniqueEffect(document, IDS.frostActive, {
-      duration: timedDuration(600),
+      duration: timedDuration(response("rune."+IDS.frost)),
       changes: frostActiveBonusChanges(),
       description: "<p>+2 alle prove di caratteristica e ai tiri salvezza di Forza e Costituzione.</p>"
     });
@@ -510,7 +509,7 @@ async function activateHillRune({workflow, document}) {
   if (!useReceipt) return notifyNoUses(document);
   try {
     await createUniqueEffect(document, IDS.hillActive, {
-      duration: timedDuration(60),
+      duration: timedDuration(response("rune."+IDS.hill)),
       changes: legacy("rune.hill").resist.map(type => ({
         key: "system.traits.dr.value",
         value: type,
@@ -531,7 +530,7 @@ async function activateStormRune({workflow, document}) {
   if (!useReceipt) return notifyNoUses(document);
   try {
     await createUniqueEffect(document, IDS.stormActive, {
-      duration: timedDuration(60),
+      duration: timedDuration(response("rune."+IDS.storm)),
       description: "<p>Una volta per turno, come reazione, puoi imporre vantaggio o svantaggio a un tiro entro 60 ft.</p>",
       macros: {
         roll: [{source: MODULE_ID, rules: RULES, identifier: IDS.stormActive}],
@@ -552,12 +551,13 @@ function poisonSaveActivity(config) {
   const uuid = foundry.utils.getProperty(config ?? {}, "cat.activityUuid");
   const activity = uuid ? fromUuidSync(uuid, {strict: false}) : null;
   if (!activity) return false;
-  return values(activity.effects).some(link => {
+  const statuses = values(activity.effects).flatMap(link => {
     const effect = link?.effect
       ?? activity.item?.effects?.get?.(link?._id ?? link?.id ?? link)
       ?? link;
-    return effect?.statuses?.has?.("poisoned") || values(effect?.statuses).includes("poisoned");
+    return values(effect?.statuses);
   });
+  return response("rune.save",{statuses});
 }
 
 function hillPoisonAdvantage({config, options}) {
@@ -582,12 +582,19 @@ function overTimeChange(value) {
   return {key: "flags.midi-qol.OverTime", value, priority: 20, type: "custom"};
 }
 
+function ongoingChanges({damage,save,speed}, dc, label) {
+  const changes = [];
+  if (speed != null) changes.push({key: "system.attributes.movement.all", value: String(speed), priority: 20, type: "custom"});
+  if (damage) changes.push(overTimeChange(`turn=${damage.turn},allowIncapacitated=true,rollType=damage,damageRoll=${damage.formula},damageType=${damage.type},rollMode=public,label=${label}`));
+  if (save) changes.push(overTimeChange(`turn=${save.turn},allowIncapacitated=true,rollType=save,saveAbility=${save.ability},saveDC=${dc},saveDamage=nodamage,saveCount=${save.successes}-,rollMode=public,label=${label}`));
+  return changes;
+}
+
 function scopedTargetEffectIdentifier(base, item) {
   return `${base}-${item?.actor?.uuid ?? item?.actor?.id ?? item?.id ?? "source"}`;
 }
 
-async function applyFireShackles(item, target) {
-  const dc = runeSaveDC(item, ACTIVITY.fireSave);
+async function rollFireSave(item, target) {
   const saveWorkflow = await rollTechnicalActivity(
     item,
     ACTIVITY.fireSave,
@@ -595,22 +602,18 @@ async function applyFireShackles(item, target) {
     [target]
   );
   if (!saveWorkflow || saveWorkflow.aborted) return;
-  const failed = targetDocuments(saveWorkflow, "failedSaves").some(token => token.id === target.id);
-  if (!failed) return;
-  if (toolkit().utils.actorUtils.checkTrait(target.actor, "ci", "restrained")) return;
-
+  return {failed:targetDocuments(saveWorkflow, "failedSaves").some(token => token.id === target.id)};
+}
+async function applyFireShackles(item,target,policy,dc) {
   const effectIdentifier = scopedTargetEffectIdentifier("fire-rune-shackles", item);
   // Pulisce anche l'identificatore non-scoped delle versioni precedenti.
   await removeEffect(target.actor, "fire-rune-shackles");
   await removeEffect(target.actor, effectIdentifier);
   await toolkit().utils.effectUtils.createEffects(target.actor, [effectData(item, effectIdentifier, {
     name: `${item.name}: Ceppi infuocati (${item.actor?.name ?? item.actor?.id ?? "Rune Knight"})`,
-    duration: timedDuration(60),
-    statuses: ["restrained"],
-    changes: [
-      overTimeChange("turn=start,allowIncapacitated=true,rollType=damage,damageRoll=2d6,damageType=fire,rollMode=public,label=Fire Rune"),
-      overTimeChange(`turn=end,allowIncapacitated=true,rollType=save,saveAbility=str,saveDC=${dc},saveDamage=nodamage,saveCount=1-,rollMode=public,label=Fire Rune`)
-    ],
+    duration: timedDuration(policy),
+    statuses: [...policy.statuses],
+    changes: ongoingChanges(policy,dc,"Fire Rune"),
     stackable: "multi",
     description: `<p>Restrained. Subisce 2d6 danni da fuoco all'inizio del turno e ripete un TS Forza CD ${dc} alla fine del turno, terminando l'effetto con un successo.</p>`
   })], {rules: RULES});
@@ -635,31 +638,41 @@ async function chooseHitTarget(title, item, workflow) {
 }
 
 async function invokeFireRune({workflow, document}) {
-  if (!workflow || !document) return;
-  const bonus=legacy("rune.fire",{weapon:!!toolkit().utils.workflowUtils.isAttackType(workflow,"weaponAttack"),
-    unarmed:!!isUnarmedAttack(workflow),hit:!!targetDocuments(workflow,"hitTargets").length,uses:runeUsesRemaining(document)});
-  if(!bonus)return;
-
-  const confirmed = await toolkit().utils.dialogUtils.confirm(
-    document.name,
-    "<p>Invocare la runa per aggiungere <strong>2d6 danni da fuoco</strong> e tentare di immobilizzare il bersaglio?</p>",
-    {userId: ownerUserId(document)}
-  );
-  if (!confirmed) return;
-  const target = await chooseHitTarget(document.name, document, workflow);
-  if (!target) return;
-
-  const useReceipt = await consumeRuneUse(document);
-  if (!useReceipt) return notifyNoUses(document);
-  try { await toolkit().utils.workflowUtils.bonusDamage(workflow, bonus.formula, {damageType:bonus.type}); }
-  catch (error) { await refundResources(useReceipt); throw error; }
-  await applyFireShackles(document, target);
+  if (!workflow || workflow.aborted || !document) return;
+  let target,receipt,failure,dc;
+  await legacyPlans.run("legacy.rune.invokeFire",{
+    weapon:!!toolkit().utils.workflowUtils.isAttackType(workflow,"weaponAttack"),
+    unarmed:!!isUnarmedAttack(workflow),hit:!!targetDocuments(workflow,"hitTargets").length,uses:runeUsesRemaining(document)
+  },{
+    "program.run":({program,input})=>(program.startsWith("response.")?responsePlans:legacyPlans).runSync(program,input),
+    "choice.confirm":async({formula})=>!!await toolkit().utils.dialogUtils.confirm(document.name,
+      "<p>Invocare la runa per aggiungere <strong>"+formula+" danni da fuoco</strong> e tentare di immobilizzare il bersaglio?</p>",
+      {userId:ownerUserId(document)}),
+    "target.choose":async()=>!workflow.aborted&&!!(target=await chooseHitTarget(document.name,document,workflow)),
+    "resource.reserve":async()=>{
+      if(workflow.aborted)return false;
+      receipt=await consumeRuneUse(document);
+      if(!receipt)notifyNoUses(document);
+      return !!receipt;
+    },
+    "damage.addDice":async({formula,type})=>{
+      if(workflow.aborted)return false;
+      try{await toolkit().utils.workflowUtils.bonusDamage(workflow,formula,{damageType:type});return true;}
+      catch(error){failure=error;return false;}
+    },
+    "resource.refund":()=>refundResources(receipt),
+    "save.roll":()=>{dc=runeSaveDC(document,ACTIVITY.fireSave);return rollFireSave(document,target);},
+    "trait.immune":({condition})=>!!toolkit().utils.actorUtils.checkTrait(target.actor,"ci",condition),
+    "effect.apply":({policy})=>applyFireShackles(document,target,policy,dc)
+  });
+  if(failure)throw failure;
 }
 
 async function applyStoneRuneEffect(item, workflow) {
   const target = targetDocuments(workflow, "failedSaves")[0];
   if (!target) return;
-  if (toolkit().utils.actorUtils.checkTrait(target.actor, "ci", "charmed")) return;
+  const policy = response("rune."+IDS.stone);
+  if (!response("rune.afflicted",{failed:!!target,immune:!!toolkit().utils.actorUtils.checkTrait(target.actor,"ci",policy.immunity)})) return;
   const dc = runeSaveDC(item, ACTIVITY.stone);
   const effectIdentifier = scopedTargetEffectIdentifier(IDS.stoneActive, item);
   // Pulisce anche l'identificatore non-scoped delle versioni precedenti.
@@ -667,60 +680,72 @@ async function applyStoneRuneEffect(item, workflow) {
   await removeEffect(target.actor, effectIdentifier);
   await toolkit().utils.effectUtils.createEffects(target.actor, [effectData(item, effectIdentifier, {
     name: `${item.name}: Sguardo onirico (${item.actor?.name ?? item.actor?.id ?? "Rune Knight"})`,
-    duration: timedDuration(60),
-    statuses: ["charmed", "incapacitated"],
-    changes: [
-      {key: "system.attributes.movement.all", value: "0", priority: 20, type: "custom"},
-      overTimeChange(`turn=end,allowIncapacitated=true,rollType=save,saveAbility=wis,saveDC=${dc},saveDamage=nodamage,saveCount=1-,rollMode=public,label=Stone Rune`)
-    ],
+    duration: timedDuration(policy),
+    statuses: [...policy.statuses],
+    changes: ongoingChanges(policy,dc,"Stone Rune"),
     stackable: "multi",
     description: `<p>Charmed e incapacitated; velocità 0. Ripete un TS Saggezza CD ${dc} alla fine del turno.</p>`
   })], {rules: RULES});
+}
+
+// The selected document and receipt never cross the block boundary. A
+// single reservation covers both balances or neither, even on the GM socket.
+async function invokeReaction(key, document, choose, activity, apply) {
+  let receipt, failure;
+  const applied = await responsePlans.run("response.rune.invoke."+key,{},{
+    "choice.confirm":async()=>!!await choose(),
+    "resource.reserve":async({reaction,amount})=>{
+      if(!canReact(document.actor))return false;
+      receipt=await reserveResources(document.actor,{item:document,reaction,amount});
+      if(!receipt)notifyNoUses(document);
+      return !!receipt;
+    },
+    "resource.refund":()=>refundResources(receipt),
+    "activity.invoke":async({required})=>{
+      try { return await activity(); }
+      catch(error){
+        if(required)failure=error;
+        else console.warn("Khuzoe Automations | Scheda tecnica non creata.",error);
+        return false;
+      }
+    },
+    "attack.redirect":apply,
+    "attack.reroll":apply
+  });
+  if(failure)throw failure;
+  return applied;
 }
 
 async function triggerStoneRune({token, document, combat, round, turn}) {
   if (!reactionPromptsEnabled()) return;
   const target = tokenDocument(token);
   if (!target?.actor || !document?.actor) return;
-  if (!["character", "npc"].includes(target.actor.type ?? "npc")) return;
-  if (target.actor.statuses?.has("dead")) return;
-  const ownerActor = document?.actor;
-  const ownerToken = ownerTokenForTarget(ownerActor, target, 30);
-  if (!ownerToken || target.actor.id === ownerActor.id) return;
-  if(!legacy("rune.stone",{enemy:!!toolkit().utils.tokenUtils.isEnemy(ownerToken,target),
+  const ownerActor = document.actor;
+  const policy = response("rune.window."+IDS.stone,{
+    type:target.actor.type??"npc",dead:!!target.actor.statuses?.has("dead"),self:target.actor.id===ownerActor.id
+  });
+  const ownerToken = ownerTokenForTarget(ownerActor, target, policy);
+  if(!ownerToken || !legacy("rune.stone",{enemy:!!toolkit().utils.tokenUtils.isEnemy(ownerToken,target),
     ready:!!canReact(ownerActor),uses:runeUsesRemaining(document),
-    immune:!!toolkit().utils.actorUtils.checkTrait(target.actor,"ci","charmed")}))return;
-  if (!markStoneTurn({combat, round, turn, token: target, document})) return;
-
-  const confirmed = await toolkit().utils.dialogUtils.confirm(
+    immune:!!toolkit().utils.actorUtils.checkTrait(target.actor,"ci",response("rune."+IDS.stone).immunity)}))return;
+  const mark={combat, round, turn, token: target, document};
+  if (!markStoneTurn(mark)) return;
+  const choose=()=>toolkit().utils.dialogUtils.confirm(
     document.name,
-    `<p><strong>${escapeHtml(target.name)}</strong> ha terminato il turno entro 30 ft. Invocare Stone Rune?</p>`,
+    `<p><strong>${escapeHtml(target.name)}</strong> ha terminato il turno entro ${policy.feet} ft. Invocare Stone Rune?</p>`,
     {userId: ownerUserId(ownerActor)}
   );
-  if (!confirmed) return;
-  const reactionReceipt = await useReaction(ownerActor);
-  if (!reactionReceipt) return;
-  const useReceipt = await consumeRuneUse(document);
-  if (!useReceipt) {
-    await refundResources(reactionReceipt);
-    return notifyNoUses(document);
-  }
-
   try {
-    const saveWorkflow = await rollTechnicalActivity(
-      document,
-      ACTIVITY.stone,
-      RUNTIME_ACTIVITY.stone,
-      [target]
-    );
-    if (!saveWorkflow || saveWorkflow.aborted) throw new Error("Il tiro salvezza di Stone Rune non è stato completato.");
-    await applyStoneRuneEffect(document, saveWorkflow);
+    await invokeReaction(IDS.stone,document,choose,async()=>{
+      const saveWorkflow = await rollTechnicalActivity(document,ACTIVITY.stone,RUNTIME_ACTIVITY.stone,[target]);
+      if (!saveWorkflow || saveWorkflow.aborted) throw new Error("Il tiro salvezza di Stone Rune non è stato completato.");
+      await applyStoneRuneEffect(document, saveWorkflow);
+      return true;
+    });
   } catch (error) {
-    await refundUse(document, typeof useReceipt === "undefined" ? undefined : useReceipt);
-    await refundResources(reactionReceipt);
-    console.error("Khuzoe Automations | Stone Rune non riuscita; uso e reazione ripristinati.", error);
-    if (game.user.isGM || ownerActor.isOwner) khuzoeLog.error("Stone Rune non riuscita: uso e reazione sono stati ripristinati.");
-    markStoneTurn({combat, round, turn, token: target, document}, true);
+    console.error("Khuzoe Automations | Stone Rune non riuscita.", error);
+    if (game.user.isGM || ownerActor.isOwner) khuzoeLog.error("Stone Rune non riuscita. Verifica risorse e reazione.");
+    markStoneTurn(mark,true);
     return false;
   }
 }
@@ -800,7 +825,7 @@ async function activateGiantsMight({workflow, document}) {
     .map(tokenDoc => ({id: tokenDoc.id, uuid: tokenDoc.uuid, width: tokenDoc.width, height: tokenDoc.height}));
   try {
     const effect = await createUniqueEffect(document, IDS.giantActive, {
-      duration: timedDuration(60),
+      duration: timedDuration(response("rune."+IDS.giant)),
       changes,
       description: `<p>Vantaggio alle prove e ai TS di Forza; un attacco con arma o colpo senz'armi per turno infligge ${giantDamageDie(actor)} danni extra.</p>`,
       moduleFlags: {tokenSizes, originalSize: actor.system?.traits?.size},
@@ -957,122 +982,100 @@ export function prepareRuneKnightItemUpdate(item, changes) {
   }
 }
 
+function attackWindow(key,workflow) {
+  const targets=targetDocuments(workflow,"hitTargets");
+  const policy=response("rune.window."+key,{attack:!!workflow?.attackRoll,hits:targets.length});
+  return policy?{policy,original:targets[0]}:{};
+}
+
 async function redirectCloudRune({workflow, document}) {
   if (!reactionPromptsEnabled()) return;
-  if (!workflow?.attackRoll || targetDocuments(workflow, "hitTargets").length !== 1) return;
+  const {policy,original} = attackWindow(IDS.cloud,workflow);
+  if (!original) return;
   const ownerActor = document.actor;
-  const original = targetDocuments(workflow, "hitTargets")[0];
   const attacker = tokenDocument(workflow.token);
-  const ownerToken = ownerTokenForTarget(ownerActor, original, 30);
-  if (!ownerToken || !original || !attacker) return;
-  // Regola di campagna: Cloud Rune viene proposta soltanto quando la creatura
-  // colpita ha disposizione Foundry Friendly. Il bersaglio della deviazione
-  // resta invece libero, come nella capacità originale.
+  const ownerToken = ownerTokenForTarget(ownerActor, original, policy);
+  if (!ownerToken || !attacker) return;
   if(!legacy("redirect",{cloud:true,ready:!!canReact(ownerActor),uses:runeUsesRemaining(document),
     friendly:isFriendlyToken(original)}))return;
 
-  const candidates = sceneCreatureChoices(ownerToken).filter(candidate => ![attacker.id, original.id].includes(candidate.id));
-  if (!candidates.length) return;
-  if (!markObjectFeature(workflow, document, "cloud-rune")) return;
-
-  const selection = await toolkit().utils.dialogUtils.selectTargetDialog(
-    document.name,
-    `<p><strong>${escapeHtml(original.name)}</strong> è stato colpito. Scegli una creatura diversa a cui trasferire l'attacco, oppure annulla.</p>`,
-    candidates,
-    {type: "one", coverToken: ownerToken, userId: ownerUserId(ownerActor), skipDeadAndUnconscious: false}
-  );
-  const redirected = selection?.result;
-  if (!redirected) return;
-
-  const reactionReceipt = await useReaction(ownerActor);
-  if (!reactionReceipt) return;
-  const useReceipt = await consumeRuneUse(document);
-  if (!useReceipt) {
-    await refundResources(reactionReceipt);
-    return notifyNoUses(document);
-  }
-
-  try {
-    await rollTechnicalActivity(document, ACTIVITY.cloud, RUNTIME_ACTIVITY.cloud, [redirected]);
-  } catch (error) {
-    // La scheda tecnica è solo informativa: la deviazione dell'attacco deve
-    // proseguire anche se la creazione del messaggio chat fallisce.
-    console.warn("Khuzoe Automations | Scheda tecnica di Cloud Rune non creata.", error);
-  }
-
-  const oldNoReaction = workflow.workflowOptions?.noProvokeReaction;
-  workflow.workflowOptions ??= {};
-  workflow.workflowOptions.noProvokeReaction = true;
-  try {
-    await toolkit().utils.workflowUtils.updateTargets(workflow, [redirected]);
-    workflow.recordTargetACModifiers?.();
-    await workflow.checkHits?.({noProvokeReaction: true});
-  } finally {
-    workflow.workflowOptions.noProvokeReaction = oldNoReaction;
-  }
+  const candidates = sceneCreatureChoices(ownerToken).filter(candidate => response("rune.redirect",{
+    attacker:candidate.id===attacker.id,original:candidate.id===original.id
+  }));
+  if (!candidates.length || !markObjectFeature(workflow, document, "cloud-rune")) return;
+  let redirected;
+  const choose=async()=>{
+    const selection = await toolkit().utils.dialogUtils.selectTargetDialog(
+      document.name,
+      `<p><strong>${escapeHtml(original.name)}</strong> è stato colpito. Scegli una creatura diversa a cui trasferire l'attacco, oppure annulla.</p>`,
+      candidates,
+      {type: "one", coverToken: ownerToken, userId: ownerUserId(ownerActor), skipDeadAndUnconscious: false}
+    );
+    redirected = candidates.find(t=>t.id===tokenDocument(selection?.result)?.id);
+    return !!redirected;
+  };
+  await invokeReaction(IDS.cloud,document,choose,
+    async()=>!!await rollTechnicalActivity(document, ACTIVITY.cloud, RUNTIME_ACTIVITY.cloud, [redirected]),
+    ({reactions})=>recheckHit(workflow,reactions,()=>toolkit().utils.workflowUtils.updateTargets(workflow,[redirected])));
 }
 
-async function rerollAttack(workflow) {
-  const original = workflow.attackRoll;
-  let rerolled;
-  if (original?.toJSON && original.constructor?.fromData) {
-    const data = original.toJSON();
-    const die = data.terms?.find(term => term.faces === 20);
-    if (!die) return false;
-    const oldResult = (die.results ?? []).filter(result => result.active !== false && !result.discarded)
-      .reduce((sum, result) => sum + Number(result.result), 0);
-    const fresh = await new Roll("1d20").evaluate();
-    die.number = 1; die.modifiers = []; die.results = [{result: Number(fresh.total), active: true}];
-    data.total = Number(original.total) - oldResult + Number(fresh.total);
-    rerolled = original.constructor.fromData(data);
-  } else rerolled = await original?.reroll?.();
-  if (!rerolled) return false;
+async function recheckHit(workflow,reactions,update) {
   const oldNoReaction = workflow.workflowOptions?.noProvokeReaction;
   workflow.workflowOptions ??= {};
-  workflow.workflowOptions.noProvokeReaction = true;
+  workflow.workflowOptions.noProvokeReaction = !reactions;
   try {
-    await workflow.setAttackRoll(rerolled);
+    await update();
     workflow.recordTargetACModifiers?.();
-    await workflow.checkHits?.({noProvokeReaction: true});
+    await workflow.checkHits?.({noProvokeReaction: !reactions});
   } finally {
     workflow.workflowOptions.noProvokeReaction = oldNoReaction;
   }
   return true;
 }
 
+async function rerollAttack(workflow,reactions) {
+  const original = workflow.attackRoll;
+  let rerolled;
+  if (original?.toJSON && original.constructor?.fromData) {
+    const data = original.toJSON();
+    const policy = response("rune.reroll");
+    const die = data.terms?.find(term => term.faces === policy.faces);
+    if (!die) return false;
+    const oldResult = (die.results ?? []).filter(result => result.active !== false && !result.discarded)
+      .reduce((sum, result) => sum + Number(result.result), 0);
+    const fresh = await new Roll(policy.formula).evaluate();
+    die.number = policy.count; die.modifiers = []; die.results = [{result: Number(fresh.total), active: true}];
+    data.total = response("rune.replace",{total:Number(original.total),previous:oldResult,fresh:Number(fresh.total)});
+    rerolled = original.constructor.fromData(data);
+  } else rerolled = await original?.reroll?.();
+  if (!rerolled) return false;
+  return recheckHit(workflow,reactions,()=>workflow.setAttackRoll(rerolled));
+}
+
 async function useRunicShield({workflow, document}) {
   if (!reactionPromptsEnabled()) return;
-  if (!workflow?.attackRoll || targetDocuments(workflow, "hitTargets").length !== 1) return;
+  const {policy,original:protectedTarget} = attackWindow(IDS.shield,workflow);
+  if (!protectedTarget) return;
   const ownerActor = document.actor;
-  const protectedTarget = targetDocuments(workflow, "hitTargets")[0];
-  const ownerToken = ownerTokenForTarget(ownerActor, protectedTarget, 60);
+  const ownerToken = ownerTokenForTarget(ownerActor, protectedTarget, policy);
   if(!ownerToken||!legacy("redirect",{cloud:false,ready:!!canReact(ownerActor),uses:usesRemaining(document),
     enemy:!!toolkit().utils.tokenUtils.isEnemy(ownerToken,protectedTarget),self:protectedTarget.actor.id===ownerActor.id}))return;
   if (!markObjectFeature(workflow, document, "runic-shield")) return;
 
-  const confirmed = await toolkit().utils.dialogUtils.confirm(
+  const choose=()=>toolkit().utils.dialogUtils.confirm(
     document.name,
     `<p><strong>${escapeHtml(protectedTarget.name)}</strong> è stato colpito. Costringere l'attaccante a ripetere il d20?</p>`,
     {userId: ownerUserId(ownerActor)}
   );
-  if (!confirmed) return;
-  const reactionReceipt = await useReaction(ownerActor);
-  if (!reactionReceipt) return;
-  const useReceipt = await consumeUse(document);
-  if (!useReceipt) {
-    await refundResources(reactionReceipt);
-    return notifyNoUses(document);
-  }
-  try {
-    await rollTechnicalActivity(document, ACTIVITY.shield, RUNTIME_ACTIVITY.shield, [protectedTarget]);
-  } catch (error) {
-    console.warn("Khuzoe Automations | Scheda tecnica di Runic Shield non creata.", error);
-  }
-  if (!await rerollAttack(workflow)) {
-    await refundUse(document, typeof useReceipt === "undefined" ? undefined : useReceipt);
-    await refundResources(reactionReceipt);
-    if (game.user.isGM || ownerActor.isOwner) khuzoeLog.error("Runic Shield non ha potuto ripetere il tiro: uso e reazione sono stati ripristinati.");
-  }
+  let failed=false;
+  await invokeReaction(IDS.shield,document,choose,
+    async()=>!!await rollTechnicalActivity(document, ACTIVITY.shield, RUNTIME_ACTIVITY.shield, [protectedTarget]),
+    async({reactions})=>{
+      failed=!await rerollAttack(workflow,reactions);
+      return !failed;
+    });
+  if (failed && (game.user.isGM || ownerActor.isOwner))
+    khuzoeLog.error("Runic Shield non ha potuto ripetere il tiro. Verifica risorse e reazione.");
 }
 
 function stormOwnerContext(document, rollingToken) {
@@ -1080,7 +1083,7 @@ function stormOwnerContext(document, rollingToken) {
   const ownerActor = effect?.parent;
   const rolledToken = tokenDocument(rollingToken);
   if (!ownerActor || !rolledToken) return null;
-  const ownerToken = ownerTokenForTarget(ownerActor, rolledToken, 60);
+  const ownerToken = ownerTokenForTarget(ownerActor, rolledToken, response("rune.window."+IDS.storm));
   if (!ownerToken || !rolledToken || !canReact(ownerActor)) return null;
   return {effect, ownerActor, ownerToken, rolledToken};
 }
@@ -1172,7 +1175,7 @@ export function registerRuneKnight(api) {
     api.registerFnMacro({
       source: MODULE_ID, rules: RULES, identifier: IDS.cloud,
       roll: [{pass: "sceneAttackRollComplete", macro: redirectCloudRune, priority: 150, canOverlap: true}],
-      skill: [{pass: "actorSituational", macro: skillAdvantage(["dec", "slt"]), priority: 50}]
+      skill: [{pass: "actorSituational", macro: skillAdvantage(IDS.cloud), priority: 50}]
     }),
     api.registerFnMacro({
       source: MODULE_ID, rules: RULES, identifier: IDS.fire,
@@ -1185,7 +1188,7 @@ export function registerRuneKnight(api) {
         {pass: "itemPreItemRoll", macro: validateRuneUse, priority: 10},
         {pass: "itemRollFinished", macro: activateFrostRune, priority: 50}
       ],
-      skill: [{pass: "actorSituational", macro: skillAdvantage(["ani", "itm"]), priority: 50}]
+      skill: [{pass: "actorSituational", macro: skillAdvantage(IDS.frost), priority: 50}]
     }),
     api.registerFnMacro({
       source: MODULE_ID, rules: RULES, identifier: IDS.hill,
@@ -1198,7 +1201,7 @@ export function registerRuneKnight(api) {
     api.registerFnMacro({
       source: MODULE_ID, rules: RULES, identifier: IDS.stone,
       combat: [{pass: "sceneTurnEnd", macro: triggerStoneRune, priority: 50, canOverlap: true}],
-      skill: [{pass: "actorSituational", macro: skillAdvantage(["ins"]), priority: 50}]
+      skill: [{pass: "actorSituational", macro: skillAdvantage(IDS.stone), priority: 50}]
     }),
     api.registerFnMacro({
       source: MODULE_ID, rules: RULES, identifier: IDS.storm,
@@ -1206,7 +1209,7 @@ export function registerRuneKnight(api) {
         {pass: "itemPreItemRoll", macro: validateRuneUse, priority: 10},
         {pass: "itemRollFinished", macro: activateStormRune, priority: 50}
       ],
-      skill: [{pass: "actorSituational", macro: skillAdvantage(["arc"]), priority: 50}]
+      skill: [{pass: "actorSituational", macro: skillAdvantage(IDS.storm), priority: 50}]
     }),
     api.registerFnMacro({
       source: MODULE_ID, rules: RULES, identifier: IDS.stormActive,

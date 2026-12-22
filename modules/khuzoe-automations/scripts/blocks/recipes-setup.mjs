@@ -150,15 +150,18 @@ function setupSteps(d,path,ctx,id,parameters){
  if(commands.some(targetNeeded))steps.push(op("choice.confirm",{label:"Nessun bersaglio esplicito",text:r("input.selfLabel")},"self",not(r("input.explicit"))),guard(c("or",r("input.explicit"),r("self"))));
  steps.push(...active("confirmed"));
  if(stock){
-   steps.push(op("set",{value:stock},"cost"),op("resource.pay",{pool:r("cost.pool"),amount:r("cost.amount")},"paid",r("cost.amount")),guard(c("or",not(r("cost.amount")),r("paid"))));
+   steps.push(op("set",{value:stock},"cost"),
+     {...op("resource.pay",{pool:r("cost.pool"),amount:r("cost.amount")},"paid",r("cost.amount")),rollback:"resource.refund"},
+     guard(c("or",not(r("cost.amount")),r("paid"))));
  }
  if(slot)steps.push(op("slot.exchange",{delta:-1},"exchanged",not(r("input.prepaid"))),notice("Lo slot è cambiato. Controlla la scheda.",and(not(r("input.prepaid")),not(r("exchanged")))),guard(c("or",r("input.prepaid"),r("exchanged"))));
  if(rune){
    steps.push(op("choice.read",{key:"runes"},"used"),op("set",{value:has(r("used"),rune)},"known"),
     notice("Runa già segnata in questo riposo · "+rune,r("known")),op("choice.append",{key:"runes",value:rune},null,not(r("known"))));
  }
- steps.push(...active("committed"),op("flow.commit"));
  if(d.hint)steps.push(notice(d.hint));
+ steps.push(...active("committed"),{...op("flow.commit",{},"acceptedCommit"),...(stock?{commit:true}:{})},
+   guard(c("ne",r("acceptedCommit"),false)));
  steps.push(invoke(id,parameters(commands,choices),"resolved"),done(r("resolved")));
  return steps;
 }

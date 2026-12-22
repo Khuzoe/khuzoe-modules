@@ -446,7 +446,7 @@ Hooks.once("init", () => {
   sheets.set("character", class KhuzoeCharacterSheet extends sheetFor(CharacterActorSheet, false) {});
   for (const [type, Sheet] of sheets) {
     foundry.applications.apps.DocumentSheetConfig.registerSheet(Actor, ID, Sheet, {
-      types: [type], label: type === "npc" ? "Khuzoe NPC Sheet" : "Khuzoe Character Sheet", makeDefault: false
+      types: [type], label: type === "npc" ? "Khuzoe NPC Sheet" : "Khuzoe Character Sheet", makeDefault: true
     });
   }
 
@@ -462,35 +462,43 @@ Hooks.once("init", () => {
 
   // The sheet menu and Action Bar share the same window, including while
   // Foundry is still rendering it and it hasn't entered actor.apps yet.
-  const opening = new WeakMap();
+  const openingKhuzoe = new WeakMap(), openingNative = new WeakMap();
   const canOpen = actor => sheets.has(actor?.type) && !actor.limited
     && (actor.isOwner || actor.testUserPermission(game.user, "OBSERVER"));
-  async function open(actor) {
+  async function show(actor, native) {
     if (!canOpen(actor)) return;
+    const opening = native ? openingNative : openingKhuzoe;
     if (opening.has(actor)) return opening.get(actor);
-    const Sheet = sheets.get(actor.type);
-    const existing = Object.values(actor.apps).find(app => app instanceof Sheet);
+    const Sheet = native ? (actor.type === "npc" ? NPCActorSheet : CharacterActorSheet) : sheets.get(actor.type);
+    // Both Khuzoe sheets extend the native one, so instanceof is ambiguous.
+    const existing = Object.values(actor.apps).find(app => app.constructor === Sheet);
     if (existing?.rendered) {
       existing.bringToFront();
       if (existing.minimized) await existing.maximize();
       return existing;
     }
-    // Reuse Foundry's default instance only when that is already Khuzoe.
+    // Reuse the configured instance without changing the actor's sheet flag.
     const app = existing ?? (actor._getSheetClass?.() === Sheet ? actor.sheet : new Sheet({document:actor}));
     const rendering = app.render({ force:true });
     opening.set(actor, rendering);
     try { return await rendering; }
     finally { opening.delete(actor); }
   }
-  game.khuzoeCharacterSheet = Object.freeze({ canOpen, open });
+  game.khuzoeCharacterSheet = Object.freeze({ canOpen, open:actor=>show(actor, false) });
 
   Hooks.on("getHeaderControlsActorSheetV2", (sheet, controls) => {
     const actor = sheet.actor;
-    const Sheet = sheets.get(actor?.type);
-    if (!Sheet || sheet instanceof Sheet || actor.limited) return;
+    if (!canOpen(actor)) return;
+    const native = sheet instanceof sheets.get(actor.type);
     controls.unshift({
-      action: ID, label: "KCS.OpenSheet", icon: "fa-solid fa-user-shield",
-      onClick: () => { if (sheet.isVisible) return open(actor); }
+      action: ID, label: native ? "KCS.OpenNative" : "KCS.OpenSheet",
+      icon: native ? "fa-solid fa-book-open" : "fa-solid fa-user-shield",
+      onClick: async () => {
+        if (!sheet.isVisible) return;
+        const target = await show(actor, native);
+        if (target?.rendered && sheet.rendered && target !== sheet) await sheet.close();
+        return target;
+      }
     });
   });
 });

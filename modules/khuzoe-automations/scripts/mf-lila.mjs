@@ -12,13 +12,16 @@ import {registerPrimula,primulaMenu} from "./mf-lila-primula.mjs";
 export {lilaDamage} from "./mf-lila-damage.mjs";
 
 import {plans} from "./blocks/party.mjs";
+import {decide as policy} from "./blocks/form-events.mjs";
 const link="lilasfeylink",allure="lilasprovokingallure",duty="lilasdutyofloyalty",tidy="lilastidyingword";
 const warn=text=>{globalThis.ui?.notifications?.warn?.("Khuzoe · "+text);return false;};
 const info=text=>globalThis.ui?.notifications?.info?.(text);
 const changed=new WeakMap(),auraTurns=new WeakMap();
 const effects=(a,kind,caster)=>values(a?.effects).filter(e=>active(e)&&own(e).mfLila?.kind===kind&&(!caster||own(e).mfLila.caster===caster));
 const concentrating=(a,item)=>toolkit().utils.effectUtils.getConcentrationEffect(a,item);
-const isElf=t=>key(t.actor.name).startsWith("elathel");
+const isElf=t=>policy("lila.elf",{name:key(t.actor.name)});
+const copyable=(e,item,existing=false)=>policy("lila.effect",{active:!!active(e),
+  concentration:!!e.statuses?.has("concentrating"),origin:e.origin===item.uuid||!!e.origin?.startsWith(item.uuid+"."),existing});
 const eligible=(s,t,kind,level=1)=>{
   if(!s||!t?.actor||t.hidden||s.parent!==t.parent)return false;
   return plans.runSync("party.spell-target",{kind,level,hidden:!!t.hidden,sameScene:s.parent===t.parent,
@@ -56,8 +59,7 @@ async function duplicate(w){
   const a=w.actor,prior=changed.get(w);
   if(!prior||w.aborted||!own(a).mfDuplicate)return;
   changed.delete(w);
-  const list=values(a.effects).filter(e=>!prior.has(e.id)&&active(e)&&!e.statuses?.has("concentrating")&&
-    (e.origin===w.item.uuid||e.origin?.startsWith(w.item.uuid+".")));
+  const list=values(a.effects).filter(e=>!prior.has(e.id)&&copyable(e,w.item));
   if(!list.length)return;
   const candidates=uniqueTokens(values(scene()?.tokens).filter(t=>t.actor&&t.actor!==a&&!t.hidden&&isElf(t)));
   const target=candidates.length===1?candidates[0]:(await choose("Duplicità","Scegli El’Athel.",t=>candidates.includes(t)))?.[0];
@@ -69,14 +71,13 @@ async function duplicate(w){
 async function copyEffect(a,item,t,ids,sender,ask){
   if(!t?.actor||!Array.isArray(ids)||!plans.runSync("party.copy",{spell:item?.type==="spell",elf:isElf(t),other:t.actor!==a,
     enabled:!!feat(a,"Duplicità"),armed:!!own(a).mfDuplicate,count:ids.length}))return "gmBlocked";
-  const list=values(a.effects).filter(e=>ids.includes(e.id)&&active(e)&&!e.statuses?.has("concentrating")&&
-    (e.origin===item.uuid||e.origin?.startsWith(item.uuid+".")));
+  const list=values(a.effects).filter(e=>ids.includes(e.id)&&copyable(e,item));
   if(!list.length)return false;
   if(!sender.isGM&&!t.actor.testUserPermission(sender,"OWNER")&&!await ask?.("Duplicità · "+item.name,"Copiare gli effetti personali di "+a.name+" su "+t.name+"?"))return false;
   const parent=concentrating(a,item);
-  if(item.system.properties?.has("concentration")&&!parent)return false;
+  if(!policy("lila.copy",{required:!!item.system.properties?.has("concentration"),concentrating:!!parent}))return false;
   for(const e of list){
-    if(values(t.actor.effects).some(x=>active(x)&&x.origin===e.origin&&x.name===e.name))continue;
+    if(!copyable(e,item,values(t.actor.effects).some(x=>active(x)&&x.origin===e.origin&&x.name===e.name)))continue;
     const raw=e.toObject();
     delete raw._id;delete raw._stats;raw.transfer=false;
     if(raw.flags?.dnd5e)delete raw.flags.dnd5e.dependentOn;
@@ -93,12 +94,13 @@ async function copyEffect(a,item,t,ids,sender,ask){
 }
 async function marker(a,item,t,kind,level,extra={},spec={}){
   const target=t.actor;
-  const isAura=kind===allure;
-  const source=(kind===link||isAura)?concentrating(a,item):null;
-  if((kind===link||isAura)&&!source)return false;
-  const lifetime={remove:true,stack:spec.stack??"origin"};
+  const profile=policy("lila.marker",{kind,stack:spec.stack??null,byDay:Object.hasOwn(spec,"days"),
+    days:spec.days??null,seconds:spec.seconds??null});
+  const source=profile.concentration?concentrating(a,item):null;
+  if(profile.concentration&&!source)return false;
+  const lifetime={remove:true,stack:profile.stack};
   if(spec.until)lifetime.until=[spec.until];
-  const seconds=Object.hasOwn(spec,"days")?spec.days*86400:spec.seconds??60;
+  const {seconds}=profile;
   const [e]=await target.createEmbeddedDocuments("ActiveEffect",[{
     type:"base",name:item.name+(extra.label?" · "+extra.label:""),img:item.img,origin:item.uuid,transfer:false,
     ...(seconds?{duration:{units:"seconds",value:seconds}}:{}),

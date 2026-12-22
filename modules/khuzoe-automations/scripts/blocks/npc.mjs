@@ -1,4 +1,5 @@
 import {compile, ref, calc} from "./core.mjs";
+import {crushReach} from "./motion.mjs";
 
 // Only JSON values cross the boundary. The host supplies a single actor,
 // target and damage record per run. It owns live documents and reservations.
@@ -138,7 +139,7 @@ export const rules = [
     guard(and(ref("reached"),calc("includes",["tiny","sm","med","lg","huge"],input("size")))),
     save("str",input("dc")),failed(),
     {op:"condition.apply",when:not(input("immune")),args:{status:"restrained",seconds:6,expiry:"sourceStart"}},
-    {op:"movement.offer",args:{feet:10}}
+    {op:"movement.offer",args:{feet:crushReach}}
   ]},
   {id:"npc.purify",on:"attack.hit",steps:[
     counter("naniss-purifying"),end(ref("reached"))

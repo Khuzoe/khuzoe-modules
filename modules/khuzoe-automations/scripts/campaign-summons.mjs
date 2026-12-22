@@ -1,4 +1,5 @@
 import {legacy} from "./blocks/legacy-classes.mjs";
+import {companion} from "./blocks/companions.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {listen as onCombat} from "./runtime/combat-provider.mjs";
 import {intrinsic} from "./engine/programs.mjs";
@@ -18,7 +19,7 @@ const running = new Set();
 async function placeFromSheet(item, def, requestId) {
   const preview = new SummonPlacementPreview(canvas.scene, item.uuid, requestId);
   try {
-    const activeCount = def.key === "nythera" ? summonsOf(item.actor, def.key).length : 0;
+    const activeCount = companion("batch",{kind:def.key}).replacePrevious ? summonsOf(item.actor,def.key).length : 0;
     const plan = await planSummon(item, def, activeCount, preview);
     if (!plan) return;
     const created = await sendSummon(item, "cast", {plan, requestId});
@@ -37,7 +38,7 @@ async function use(item, def, action) {
     const created = await placeFromSheet(item, def, requestId);
     if (created?.length) {
       khuzoeLog.info(`${item.name} · ${created.length === 1 ? "token piazzato" : created.length + " token piazzati"}.`);
-      if (def.key === "hand") await manageSummons(item, def, {readyHand: created[0], castRequest: requestId});
+      if (companion("batch",{kind:def.key}).immediateAttack) await manageSummons(item, def, {readyHand: created[0], castRequest: requestId});
     }
   } finally { running.delete(key); }
 }
@@ -82,13 +83,17 @@ async function manageHP(actor, change) {
 }
 async function finishSummonDamage(w) {
   if (!w || w.aborted) return;
-  if (!["mending","riparare"].includes(w.item?.system?.identifier) || w.activity?.type === "heal") return;
   for (const target of values(w.targets)) {
-    const actor = target.actor;
-    if (summonState(actor)?.key !== "cannon" || actor.system.attributes.hp.value >= effectiveMaximum(actor.system.attributes.hp)) continue;
-    const roll = await new Roll("2d6").evaluate();
+    const actor=target.actor, state=summonState(actor);
+    if(!state || !actor.system?.attributes?.hp) continue;
+    const health=actor.system.attributes.hp;
+    const formula=companion("repair",{kind:state.key??null,spell:w.item?.system?.identifier??null,
+      healing:w.activity?.type==="heal",hp:health.value,maximum:effectiveMaximum(health)});
+    if(!formula)continue;
+    const roll = await new Roll(formula).evaluate();
     await roll.toMessage({flavor: "Mending · Torretta", speaker: ChatMessage.getSpeaker({actor})});
-    await updateDocumentSafely(actor, {"system.attributes.hp.value": Math.min(effectiveMaximum(actor.system.attributes.hp), actor.system.attributes.hp.value + roll.total)});
+    const hp=actor.system.attributes.hp;
+    await updateDocumentSafely(actor,{"system.attributes.hp.value":companion("restore",{maximum:effectiveMaximum(hp),hp:hp.value,amount:roll.total})});
   }
 }
 async function finishCombatUpdate(combat) {
@@ -142,7 +147,7 @@ export function registerSummonHooks() {
   onCombat("midi-qol.RollComplete", w => { void finishSummonDamage(w).catch(warn); });
   Hooks.on("dnd5e.preApplyDamage", (actor, amount, changes) => {
     const state = summonState(actor);
-    if (state?.key === "cannon" && state.repairable && amount > 0 && actor.system.attributes.hp.value <= 0) {
+    if (state && companion("destroy",{kind:state.key??null,repairable:!!state.repairable,amount:Number(amount)||0,hp:actor.system.attributes.hp.value})) {
       changes[`flags.${MODULE}.campaignSummon.destroyed`] = true;
     }
   });

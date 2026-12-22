@@ -1,7 +1,9 @@
 import {values,scope,escape} from "./runtime/provider.mjs";
 import {nativeCombat} from "./runtime/combat-provider.mjs";
 const normalized=i=>String(i?.name??"").normalize("NFD").toLowerCase().replace(/[^a-z0-9]/g,"");
-import {plans} from "./blocks/campaign.mjs";
+import {plans,itemLinks} from "./blocks/campaign.mjs";
+import {campaignLinks} from "./blocks/form-events.mjs";
+import {npcUseProfile} from "./mf-npc.mjs";
 const active=i=>i?.actor?.isOwner&&i.isOwner!==false&&!i.pack&&!i.flags?.[scope]?.manualOnly;
 function command(i){
  if(!active(i))return {};
@@ -12,6 +14,16 @@ function command(i){
 const available=i=>command(i).available;
 let handlers=[];
 export function installDispatch(...fn){handlers=fn;}
+// Check the same routed command as the sheet. Contextual events by
+// themselves are not proof that this NPC owns the corresponding action.
+export function campaignCommand(item) {
+ if(!nativeCombat()||!handlers.length||!active(item)||item.disabled||item.isSuppressed)return;
+ const name=normalized(item),id=normalized({name:item.system?.identifier});
+ const key=[name,id].find(k=>Object.hasOwn(itemLinks,k));
+ if(!key)return;
+ if(campaignLinks[key]?.includes("form.event.npc.use"))return npcUseProfile(item)?key:undefined;
+ if(available(item))return key;
+}
 export async function mfUse(activity,usage={},dialog={},message={}){
  const item=activity?.item;
  if(!handlers.length||!active(item)||usage.khuzoeManual||usage.khuzoeInternalActivity||

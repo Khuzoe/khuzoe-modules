@@ -1,6 +1,7 @@
 // No document writes or roll providers in this module.
 import {classDefinitions} from "./class-library.mjs";
 import {plans,poolIds,profileKey} from "../blocks/classes.mjs";
+import {plans as availability,fallbackClasses} from "../blocks/availability.mjs";
 export const calculate=(name,input)=>plans.runSync("class."+name,input);
 import {engineEdition,indexEdition} from "../editions.mjs";
 export const scope="khuzoe-automations";
@@ -99,12 +100,10 @@ export function actionPlan(item,original){
  const a=item.actor;
  if(!a?.system||item.type!=="feat")return original;
  if(!s){
-   if(norm(item.system.identifier)==="recklessattack"&&item.system.source?.rules==="2014")
-     return {...original,kind:"sheet",changes:[],button:"special",personal:true};
-   if(norm(item.system.identifier)==="secondwind"&&level(a,"warrior-sidekick")&&!level(a,"fighter")&&original)
-     return {...original,uses:[level(a,"warrior-sidekick")>=20?"2":"1",[["sr","recoverAll",""]],true]};
-   if(norm(item.system.identifier)==="patientdefense"&&original)return {...original,button:"bonus",personal:true};
-   return original;
+   const id=norm(item.system.identifier),classes={};
+   if(Object.hasOwn(fallbackClasses,id))for(const cls of fallbackClasses[id])classes[cls]=level(a,cls);
+   const patch=availability.runSync("policy.fallback-sheet",{id,classes,edition:item.system.source?.rules??null,original:!!original});
+   return patch?{...original,...structuredClone(patch)}:original;
  }
  const changes=[];
  if(s.changes?.length)plans.runSync("class.passive."+s.edition+"."+s.id,{},{

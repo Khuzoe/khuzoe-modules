@@ -1,5 +1,17 @@
 ## Modifiche locali
 
+### 0.11.51 — 22 dicembre 2026
+
+- La sincronizzazione della scheda di un PNG indica alla wiki la versione dei programmi supportati da Khuzoe Automations e le capacità che hanno già un profilo. Le schede esistenti ricevono questi dati alla successiva sincronizzazione dei contenuti.
+- Il collegamento approvato dalla wiki riguarda solo la capacità originale. Wiki Sync lo fa validare da Khuzoe Automations, evita di sostituire programmi o regole esistenti e verifica il salvataggio prima di confermarlo. La ripetizione dello stesso comando lascia il programma invariato.
+- L’editor completo della scheda protegge il programma e l’attività associata dalle modifiche incompatibili.
+
+### 0.11.50 — 21 dicembre 2026
+
+- Con la sincronizzazione bidirezionale, l’occhio del GM nella Khuzoe Action Bar 0.4.3 rende il dossier del PNG pubblico o solo DM. La scelta sulla wiki aggiorna anche il token predefinito e i token dello stesso PNG in tutte le scene, compresi quelli non collegati.
+- All’avvio un dossier già impostato su **solo DM** ha la precedenza sui nomi rimasti visibili. Le modalità del nome già riservate, i permessi delle statistiche e dei capitoli e lo stato nascosto dei token restano invariati quando si limita il nome.
+- Un secondo clic durante il salvataggio tiene conto della revisione appena confermata. In caso di conflitto, Wiki Sync avvisa il GM e rilegge la scelta della wiki se la modalità consente la ricezione.
+
 - Il controllo delle animazioni all’avvio usa l’impronta delle immagini confermata dalla wiki. Le varianti già allineate non causano un secondo invio della scheda e l’ingresso di un giocatore non riavvia i controlli già completati. Le conferme senza modifiche compaiono solo nei messaggi di debug. I salvataggi, gli avvisi e gli errori restano visibili.
 
 - Khuzoe Wiki Sync continua a sincronizzare i dati dei focus del catalogo e l’attività e il costo dell’uso leggendario dei PNG. I comandi sulla scheda, il lancio, i bonus e i tiri dalla chat sono gestiti da Khuzoe Automations. Le configurazioni esistenti restano valide.

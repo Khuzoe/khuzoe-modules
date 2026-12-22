@@ -1,9 +1,11 @@
 import {values,norm,scope} from "./class-model.mjs";
-import {talent,configOf,styles,selectedElements} from "./talent-model.mjs";
+import {talent,configOf,selectedElements} from "./talent-model.mjs";
+import {response} from "../blocks/response-events.mjs";
 import {grantPassives} from "./grants.mjs";
 import {plans} from "../blocks/progression.mjs";
 
 let check=()=>false;
+const copies=response("copies");
 export const setTalentPolicy=fn=>{check=fn;};
 export const enabled=()=>check();
 export function activeTalents(a){
@@ -12,23 +14,19 @@ export function activeTalents(a){
  for(const f of values(a.itemTypes?.feat??a.items)){
     const d=talent(f);
     if(!d||f.isSuppressed||f.disabled||f.flags?.[scope]?.manualOnly||!check(f,d))continue;
-    if((d.row===140||d.row===25)&&m.has(d.row)){
+    if(copies.multiple.includes(d.row)&&m.has(d.row)){
       (m.copies??=[]).push([d.row,f]);
     }else m.set(d.row,f);
  }
  return m;
 }
 export function affinities(feats){
- const all=selectedElements(feats.get(25));
+ const all=selectedElements(feats.get(copies.affinity));
  if(!feats.copies)return all;
- return [...new Set([...all,...feats.copies.flatMap(([n,f])=>n===25?selectedElements(f):[])])];
+ return [...new Set([...all,...feats.copies.flatMap(([n,f])=>n===copies.affinity?selectedElements(f):[])])];
 }
 export function fightingStyles(a,feats){
- const set=new Set();
- for(const [row,f] of feats){
-    const value=styles[row]??(row===73?configOf(f).style:null);
-    if(value)set.add(value);
- }
+ const set=new Set(response("styles",{talents:[...feats.keys()],selected:configOf(feats.get(copies.style)).style??null}).filter(Boolean));
  if(!set.size)return set;
  for(const f of values(a.itemTypes?.feat??a.items)){
     const flags=f.flags?.[scope];
@@ -44,9 +42,10 @@ export function fightingStyles(a,feats){
 export const equipped=(a,type)=>values(a.itemTypes?.[type]??a.items).filter(t=>t.type===type&&t.system.equipped);
 export const bloodied=a=>{
  const hp=a?.system?.attributes?.hp,maximum=hp?.effectiveMax??hp?.max;
- return maximum>0&&hp.value<=maximum/2;
+ return Number.isFinite(Number(maximum))&&Number.isFinite(Number(hp?.value))&&
+   response("bloodied",{hp:Number(hp.value),maximum:Number(maximum)});
 };
-export const doubleBlade=t=>[t?.system?.type?.baseItem,t?.system?.identifier,t?.name].some(k=>["doublebladedscimitar","scimitardoublebladed"].includes(norm(k)));
+export const doubleBlade=t=>response("doubleBlade",{names:[t?.system?.type?.baseItem,t?.system?.identifier,t?.name].map(norm)});
 const floor=(o,k,n)=>{if(o&&!(Number(o[k])>=n))o[k]=n;};
 // Only mutate derived data at the initial effects phase. Removing the feat
 // or changing a choice reverses the grant on the next preparation.
@@ -80,7 +79,11 @@ export function prepareTalents(a){
    bare,
    get bloodied(){return bloodied(a);},
    get doubleBlade(){return equipped(a,"weapon").some(doubleBlade);},
-   get weapons(){return equipped(a,"weapon").filter(t=>/M$/.test(t.system.type?.value)&&!t.system.properties?.has?.("two")).length;},
-   get dexCap(){return equipped(a,"equipment").find(t=>t.system.type?.value==="medium")?.system.armor?.dex??null;}
+   get weapons(){return response("paired",{weapons:equipped(a,"weapon").map(t=>({
+     melee:/M$/.test(t.system.type?.value),two:!!t.system.properties?.has?.("two")
+   }))});},
+   get dexCap(){return response("armorCap",{equipment:equipped(a,"equipment").map(t=>({
+     type:t.system.type?.value??null,dex:t.system.armor?.dex??null
+   }))}).dex;}
  });
 }

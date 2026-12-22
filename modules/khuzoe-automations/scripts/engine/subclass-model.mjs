@@ -2,7 +2,7 @@
 import {scope,norm,values,level,actorLevel,mod,prof,bardDie,martialDie,key,itemKey} from "./class-model.mjs";
 import {subclassData,sharedSubclasses} from "./subclass-data.mjs";
 import {indexEdition} from "../editions.mjs";
-import {plans as scaling} from "../blocks/scaling.mjs";
+import {plans as scaling,classChecks} from "../blocks/scaling.mjs";
 import {recipeFormula} from "../blocks/recipes-language.mjs";
 export {branches,possibleTypes,types} from "../blocks/recipes-language.mjs";
 const index=new Map(),catalogue=new Map();
@@ -43,7 +43,8 @@ export function subclass(item){
  if(explicit)return list.find(d=>d.n===explicit);
  if(item.flags?.[scope]?.classOrigin)return;
  if(list.length===1){
-   if(list[0].n===9&&level(item.actor,"rogue")&&!level(item.actor,"ranger"))return;
+   const row=list[0].n,checks=classChecks.get(row);
+   if(checks&&!scaling.runSync("scaling.matches",{row,classes:checks.filter(cls=>level(item.actor,cls))}))return;
    return list[0];
  }
  const a=item.actor;
@@ -62,25 +63,26 @@ export function subclass(item){
  if(list.every(d=>d.cls===list[0].cls&&same(d,list[0])))return list[0];
 }
 export const rank=(a,d)=>level(a,d.cls)||actorLevel(a);
-export const ability=d=>d.stat??({fighter:[563,565].includes(d.n)?"str":"int",barbarian:"con",rogue:d.n===1242?"int":"dex",wizard:"int",artificer:"int",monk:"wis",ranger:"wis",cleric:"wis",druid:"wis"})[d.cls]??"cha";
-const resources={B:"@prof","2B":"2*@prof",I:"max(1,@abilities.int.mod)",superiority:"4+min(2,floor((@classes.fighter.levels+1)/8))",ward:"max(1,2*@classes.wizard.levels+@abilities.int.mod)"};
+const profile=d=>scaling.runSync("scaling.profile",{row:d.n??null,stat:d.stat??null,class:d.cls??null});
+export const ability=d=>profile(d).ability;
 export function subclassSheet(item,d){
  const plan={kind:"sheet",changes:[],sub:d};
  if(d.stock){
    const [max,recovery]=Array.isArray(d.stock)?d.stock:d.stock.split(".");
-   const stock=scaling.runSync("scaling.stock",{maximum:resources[max]??max,recovery});
+   const stock=scaling.runSync("scaling.stock",{maximum:max,recovery});
    plan.uses=[stock.maximum,[[stock.period,stock.mode,""]],stock.spent];
  }
  if(d.recipe){
-   plan.button=d.n===109?"bonus":d.n===221?"action":"special";plan.personal=false;
+   plan.button=profile(d).activation;plan.personal=false;
  }
  return plan;
 }
 export function numbers(actor,d){
  const L=d.row?actorLevel(actor):rank(actor,d),B=prof(actor),[S,D,C,I,W,H]=["str","dex","con","int","wis","cha"].map(k=>mod(actor,k));
  const K=martialDie(L,d.edition===2024),J=bardDie(L);
- const Q=6+2*[5,11,17].filter(n=>L>=n).length;
- return {L,B,S,D,C,I,W,H,K,J,Q,maxH:Math.max(1,H),maxW:Math.max(1,W),maxI:Math.max(1,I),maxhp:Number(actor.system.attributes?.hp?.effectiveMax??actor.system.attributes?.hp?.max??0)};
+ const Q=martialDie(L,true);
+ const floors=scaling.runSync("scaling.minimums",{cha:H,wis:W,int:I});
+ return {L,B,S,D,C,I,W,H,K,J,Q,...floors,maxhp:Number(actor.system.attributes?.hp?.effectiveMax??actor.system.attributes?.hp?.max??0)};
 }
 export function expression(i,raw){
  return recipeFormula(raw,{stats:i.stats,number:i.number,symbiotic:i.symbiotic,count:i.targets.length});

@@ -95,15 +95,18 @@ export function applyBonuses(config){
  if(n&&Number.isSafeInteger(n))part.parts.push(String(n));
 }
 export function sculpt(w){
- const modern=w?.item?.type==="spell"&&!w.item.flags?.[scope]?.manualOnly&&subclassFeatures(w.actor).has(914);
- if((!modern&&!onSpell(w?.item))||w.aborted||!plans.runSync("trait.sculpt-spells",{
-   modern:!!modern,features:modern?[]:[...featureSet(w.actor)],school:w.item.system.school??null,template:!!w.activity?.target?.template?.type,
+ if(w?.item?.type!=="spell"||w.item.flags?.[scope]?.manualOnly||w.aborted||!w.preSelectedTargets?.size)return;
+ if(!plans.runSync("trait.sculpt-spells",{
+   subclassFeatures:[...subclassFeatures(w.actor).keys()],features:onSpell(w.item)?[...featureSet(w.actor)]:[],school:w.item.system.school??null,template:!!w.activity?.target?.template?.type,
    native:!!w.actor?.flags?.["midi-qol"]?.sculptSpells,selected:!!w.preSelectedTargets?.size}))return;
  const selected=new Set(list(w.preSelectedTargets).map(tokenId).filter(Boolean));
- const exempt=list(w.targets).filter(t=>t.actor!==w.actor&&selected.has(tokenId(t)));
+ const exempt=list(w.targets).filter(t=>plans.runSync("trait.sculpt-target",{
+   source:t.actor===w.actor,selected:selected.has(tokenId(t)),affected:true
+ }));
  if(!exempt.length)return;
+ const ids=new Set(exempt.map(tokenId));
  w.saves=new Set([...list(w.saves),...exempt]);
- w.failedSaves=new Set(list(w.failedSaves).filter(t=>!selected.has(tokenId(t))||t.actor===w.actor));
+ w.failedSaves=new Set(list(w.failedSaves).filter(t=>!ids.has(tokenId(t))));
  w.superSavers=new Set([...list(w.superSavers),...exempt]);
 }
 export async function confirmedTraits(token,{workflow:w,damageItem:d}={}){

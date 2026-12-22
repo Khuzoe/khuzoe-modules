@@ -32,6 +32,7 @@ import {resolveSpell,registerSpellEvents,spellEvent} from "./spell-runtime.mjs";
 import {library} from "./spell-library.mjs";
 const scope="khuzoe-automations";
 let master=()=>false, active=false, excluded=new Set();
+export const extensionsActive=()=>master()&&active;
 export function registerExtensions(enabled) {
   master=enabled;
   setAidEligibility((item,a)=>{

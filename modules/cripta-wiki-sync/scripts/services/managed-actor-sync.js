@@ -4,7 +4,7 @@ import { applyNpcNativeSheet } from "./npc-native-sheet.mjs";
 import { applyNpcNativeEditor } from "./npc-native-editor.mjs";
 import { validateNativeAbilityItem } from "./npc-native-ability.mjs";
 import { createVerifiedNpcAbility } from "./npc-native-ability-create.mjs";
-import { nativeLegendaryUse, nativeValuePreserved } from "./npc-native-model.mjs";
+import { nativeEqual, nativeLegendaryUse, nativeValuePreserved } from "./npc-native-model.mjs";
 import { DISCORD_WORKER_URL, MODULE_ID, SETTINGS } from "../constants.js";
 import { canPullFromWorker, canPushToWorker } from "./sync-policy.js";
 import { policyFetch } from "./worker-gateway.js";
@@ -40,6 +40,9 @@ const MANAGED_MEDIA_APPLICATION_VERSION = 4;
 const MANAGED_ACTOR_LINK_CANONICAL_SCHEMA_VERSION = 2;
 const MANAGED_ACTOR_LINK_BACKUP_SCHEMA_VERSION = 6;
 const applyingManagedActivityCommands = new WeakSet();
+const PROGRAM_PATH = "flags.khuzoe-automations.program";
+const PROFILE_SETUP_PATH = "flags.khuzoe-automations.profileSetup";
+const linkingPrograms = new WeakSet();
 const SYNC_BATCH_WINDOW_MS = 60_000;
 const RETRY_DELAY_MS = 60_000;
 const MAX_ICON_UPLOADS = 250;
@@ -774,8 +777,7 @@ function withMediaRevision(path, revision) {
 
 async function updateLinkedPlacedTokens(actor, tokenPath = "") {
     const prototype = actor?.prototypeToken || {};
-    // Preserve the placed-token HOVER that triggered publication while the
-    // initial media pull (or a retry) runs before that publication completes.
+    // Keep a pending reveal or hide action intact while syncing media.
     const preserveNameDisplay = npcDossierVisibilitySync?.hasPending(actor);
     const prototypeTexture = prototype.texture || {};
     const resolvedTokenPath = String(tokenPath || prototypeTexture.src || prototype.img || "");
@@ -3365,6 +3367,84 @@ function npcAnimationContext(actor) {
         allowUpload:canPushToWorker(), endpoint:DISCORD_WORKER_URL + "/api/managed-actors/" + world + "/" + id + "/activity-animations?campaign=" + encodeURIComponent(campaign)};
 }
 
+function managedProgramApi() {
+    const module = game.modules?.get?.("khuzoe-automations");
+    const api = module?.api?.program;
+    if (!module?.active || game.modules.get("midi-qol")?.active || api?.version !== 1
+        || typeof api.sdk !== "string" || !api.sdk || typeof api.validate !== "function") return null;
+    return api;
+}
+
+// A program is one approved document. Never merge individual rule fields, use
+// a replacement item with the same transfer ID, or report a stale replay as a write.
+async function linkManagedItemProgram(actor, command) {
+    const patch = command.patches[0];
+    const setup = patch?.path === PROFILE_SETUP_PATH;
+    if (command.kind !== "item.update" || command.nativeEditorVersion || command.nativeSheetVersion
+        || command.patches.length !== 1 || (!setup && patch?.path !== PROGRAM_PATH) || patch.baseValue !== null
+        || !patch.value || (patch.op && patch.op !== "set")) {
+        return {status:"failed", error:"Il collegamento richiede un solo programma approvato su una capacità senza programma."};
+    }
+    if (actor.type !== "npc" || actor.isToken || command.foundryActorId !== actor.id
+        || (command.actorId && command.actorId !== sanitizeId(actor.id))
+        || (command.worldId && command.worldId !== sanitizeId(game.world?.id))
+        || (command.campaignId && command.campaignId !== getCampaignId())) {
+        return {status:"conflict", error:"La destinazione non corrisponde alla scheda originale del PNG."};
+    }
+    const {itemId,transferId} = command.target ?? {};
+    const item = itemId && actor.items.get(itemId);
+    if (!item || (transferId && transferId !== (getItemTransferId(item) || item.id))) {
+        return {status:"conflict", error:"La capacità originale non esiste più o è stata sostituita."};
+    }
+    const engine = managedProgramApi();
+    if (!engine || patch.value.version !== engine.version || patch.value.sdk !== engine.sdk) {
+        return {status:"failed", error:"Attiva Khuzoe Automations con la versione del catalogo della proposta e disattiva Midi-QOL."};
+    }
+    const flags = item.flags?.["khuzoe-automations"];
+    if ((!setup && flags?.profileSetup) || flags?.composition?.rules?.length || Object.keys(flags?.npcRules?.activities ?? {}).length) {
+        return {status:"conflict", error:"La capacità ha già altre regole Khuzoe. Controllala prima di collegarla."};
+    }
+    if (flags?.program != null && !nativeEqual(flags.program,patch.value)) {
+        return {status:"conflict", error:"La capacità ha già un altro programma. Il collegamento esistente è rimasto invariato."};
+    }
+    if (linkingPrograms.has(item)) return {status:"conflict", error:"È già in corso un collegamento per questa capacità."};
+    linkingPrograms.add(item);
+    try {
+        if (setup) {
+            if (flags?.program || engine.revision !== 2 || !engine.prepareProfile || !game.user?.isGM)
+                return {status:"conflict",error:"Il profilo non è applicabile a questa scheda."};
+            if (flags?.profileSetup != null) {
+                if (!nativeEqual(flags.profileSetup,patch.value) || !engine.profileInstalled?.(item))
+                    return {status:"conflict",error:"Profilo già presente o modificato. Verifica la preparazione in Foundry."};
+                return {status:"applied",actor};
+            }
+            // Only locally generated updates may reach a document. The remote
+            // value is a comparison receipt and never an arbitrary item patch.
+            const plan=engine.prepareProfile(item,patch.value.choice);
+            if (!plan?.patch || plan.state!=="setup" || !nativeEqual(plan.offer,patch.value))
+                return {status:"conflict",error:"La preparazione è cambiata. Verifica nuovamente la scheda."};
+            const update={...plan.patch,_id:item.id,[PROFILE_SETUP_PATH]:plan.offer};
+            await actor.updateEmbeddedDocuments("Item",[update],{criptaWikiSyncCommand:true});
+            const receipt=actor.items.get(item.id)?.flags?.["khuzoe-automations"]?.profileSetup;
+            if (!nativeEqual(receipt,plan.offer)||!engine.profileInstalled?.(actor.items.get(item.id))) throw Error("Preparazione della scheda non confermata. Verifica le attività e gli effetti.");
+            return {status:"applied",actor};
+        }
+        const program = foundry.utils.deepClone(patch.value);
+        engine.validate(program, readManagedCommandPath(item, "system.activities"), {item});
+        if (flags?.program == null) {
+            await actor.updateEmbeddedDocuments("Item", [{_id:item.id, flags:{"khuzoe-automations":{program}}}], {criptaWikiSyncCommand:true});
+        }
+        const persisted = actor.items.get(item.id);
+        const saved = (persisted?._source?.flags ?? persisted?.flags)?.["khuzoe-automations"]?.program;
+        if (!nativeEqual(saved,patch.value)) throw new Error("Foundry non ha conservato il programma approvato.");
+        return {status:"applied",actor};
+    } catch (error) {
+        return {status:"failed", error:error.message || "Impossibile collegare il programma alla capacità."};
+    } finally {
+        linkingPrograms.delete(item);
+    }
+}
+
 async function applyManagedActorCommand(command) {
     const kind = String(command?.kind || "");
     const allowed = new Set(["relationship.update", "actor.update", "item.update", "item.create", "item.delete", "effect.update", "effect.create", "effect.delete", "actor-link.inspect", "actor-link.apply", "actor-link.rollback"]);
@@ -3373,6 +3453,13 @@ async function applyManagedActorCommand(command) {
         || Array.from(game.actors || []).find((entry) => sanitizeId(entry.id) === sanitizeId(command.actorId));
     if (!actor) return { status: "conflict", error: "Actor non trovato in questo mondo" };
     if (isTemporaryWikiActor(actor)) return { status: "conflict", error: "Le forme temporanee non sono sincronizzate con la wiki" };
+    if (Array.isArray(command.patches) && command.patches.some(patch => patch?.path === PROGRAM_PATH
+        || patch?.path === PROFILE_SETUP_PATH || patch?.path?.startsWith?.(PROFILE_SETUP_PATH + ".")
+        || patch?.path === "flags.khuzoe-automations.-=profileSetup"
+        || patch?.path?.startsWith?.(PROGRAM_PATH + ".") || patch?.path === "flags.khuzoe-automations.-=program"
+        || patch?.path === "flags.khuzoe-automations" || patch?.path === "flags")) {
+        return linkManagedItemProgram(actor, command);
+    }
     if (command.nativeSheetVersion) return applyNpcNativeSheet(actor, command, {read: readManagedCommandPath, applyItem: applyManagedActorCommand});
     if (command.nativeEditorVersion) return applyNpcNativeEditor(actor, command, {read: readManagedCommandPath, applyItem: applyManagedActorCommand});
     if (kind === "relationship.update") {
@@ -3395,13 +3482,37 @@ async function applyManagedActorCommand(command) {
     if (kind === "item.update") {
         const item = findManagedCommandItem(actor, command.target || {});
         if (!item) return { status: "conflict", error: "Elemento non trovato nell'Actor" };
+        const composerPatch=command.patches?.find(p=>p.path==="flags.khuzoe-automations.composition");
+        if (composerPatch && command.target?.itemId && command.target.itemId!==item.id)
+            return {status:"conflict",error:"La capacità originale è cambiata. Verifica la scheda."};
+        if(command.npcLink===1 && composerPatch?.value?.rules?.length&&!composerPatch.baseValue?.rules?.length) {
+            const flags=item.flags?.["khuzoe-automations"];
+            if(actor.type!=="npc"||actor.isToken||!game.user?.isGM||actor.id!==command.foundryActorId||
+              (command.target.transferId&&command.target.transferId!==(getItemTransferId(item)||item.id))||
+              flags?.profileSetup||Object.keys(flags?.npcRules?.activities??{}).length||
+              managedProgramApi()?.inspectProfile?.(item))
+                return {status:"conflict",error:"La capacità ha un profilo o una gestione esistente. Verifica le regole in Foundry."};
+            if (composerPatch.value.rules.some(r=>r.action==="legendary") &&
+                !(Number(actor.system?.resources?.legres?.max)>0||Number(item.system?.uses?.max)>0))
+                return {status:"conflict",error:"La resistenza leggendaria richiede una riserva valida sulla scheda."};
+        }
         const activitiesPatch = command.patches?.find(patch => patch.path === "system.activities");
+        const program = item.flags?.["khuzoe-automations"]?.program;
+        if (program != null && command.patches?.some(patch =>
+            patch.path === "flags.khuzoe-automations.composition" || patch.path === "flags.khuzoe-automations.npcRules")) {
+            return {status:"conflict",error:"Alla capacità è già collegato un programma Khuzoe."};
+        }
         if (actor.type === "npc" && activitiesPatch) {
             await installNpcAnimations(activitiesPatch.baseValue, activitiesPatch.value, npcAnimationContext(actor));
         }
         return applyManagedDocumentPatches(item, command.patches, async (update) => {
             let requestedActivities = foundry.utils.getProperty(update, "system.activities");
             let requestedEffects = update.effects;
+            if (program?.activity && requestedActivities !== undefined) {
+                const original = readManagedCommandPath(item, "system.activities")[program.activity];
+                if (!original || original.type !== requestedActivities?.[program.activity]?.type)
+                    throw new Error("La modifica rimuoverebbe o cambierebbe il tipo dell’attività collegata al programma Khuzoe.");
+            }
             const composition = foundry.utils.getProperty(update, "flags.khuzoe-automations.composition");
             if (composition !== undefined) {
                 const engine = game.modules?.get("khuzoe-automations")?.api?.composition;
@@ -3869,6 +3980,7 @@ async function applyManagedActivitiesUpdate(item, currentActivities, requestedAc
 }
 
 function readManagedCommandPath(documentValue, path) {
+    if (path === PROGRAM_PATH) return foundry.utils.deepClone(documentValue.flags?.["khuzoe-automations"]?.program ?? null);
     if (path === "flags.khuzoe-automations.composition") return foundry.utils.deepClone(documentValue.flags?.["khuzoe-automations"]?.composition ?? {version:1,rules:[]});
     if (path === "flags.khuzoe-automations.midiRollConfig") return foundry.utils.deepClone(documentValue.flags?.["khuzoe-automations"]?.midiRollConfig ?? {version: 1, activities: {}});
     if (path === "effects" && documentValue?.documentName === "Item") return getManagedItemEffects(documentValue);
@@ -5093,7 +5205,15 @@ function buildManagedActorDocument(actor, media, link = {}, iconStates = {}) {
     const tokenState = getManagedActorTokenState(actor);
     const attributes = system.attributes || {};
     const hp = attributes.hp || {};
-    const items = Array.from(actor.items?.contents || actor.items || []).map((item) => buildManagedActorEntry(item, iconStates));
+    const program = actor.type === "npc" && managedProgramApi();
+    const profileCache = new WeakMap();
+    const items = Array.from(actor.items?.contents || actor.items || []).map((item) => {
+        const entry = buildManagedActorEntry(item, iconStates);
+        const info=program?.inspectProfile?.(item,profileCache);
+        if (info) entry.definition.khuzoeProfile=info;
+        if (info?.state==="managed" || (!program?.inspectProfile && program?.isManaged?.(item) === true)) entry.definition.programManaged = true;
+        return entry;
+    });
     const ownerAccountIds = Array.from(new Set([
         ...(Array.isArray(link.ownerAccountIds) ? link.ownerAccountIds : []),
         link.ownerAccountId
@@ -5179,7 +5299,11 @@ function buildManagedEditorMetadata(actor) {
         fields[path] = {base, effective, editable: !overridden,
             ...(overridden ? {reason: "Valore controllato da un effetto attivo: modifica l'effetto in Foundry."} : {})};
     }
-    return {version: 1, automation: automationCapabilities(game.modules), itemEffects: true, generatedAbilities: 1, npcRules: game.modules?.get("khuzoe-automations")?.api?.npcRules?.version ?? 0, midiRollConfig: game.modules?.get("khuzoe-automations")?.api?.midiRollConfig?.version ?? 0, fields};
+    const automation = automationCapabilities(game.modules);
+    const program = actor.type === "npc" && managedProgramApi();
+    if (program) Object.assign(automation, {program:program.version, sdk:program.sdk});
+    if (program?.revision === 2) automation.programRevision=2;
+    return {version: 1, automation, itemEffects: true, generatedAbilities: 1, npcRules: game.modules?.get("khuzoe-automations")?.api?.npcRules?.version ?? 0, midiRollConfig: game.modules?.get("khuzoe-automations")?.api?.midiRollConfig?.version ?? 0, fields};
 }
 
 function normalizeManagedRollFormula(value, rollData = {}) {
@@ -5438,6 +5562,8 @@ function buildManagedActorEntry(item, iconStates = {}) {
         dae: foundry.utils.deepClone(flags.dae ?? {}),
         "khuzoe-automations": {
             ...(flags["khuzoe-automations"]?.composition ? {composition: foundry.utils.deepClone(flags["khuzoe-automations"].composition)} : {}),
+            ...(flags["khuzoe-automations"]?.program != null ? {program: foundry.utils.deepClone(flags["khuzoe-automations"].program)} : {}),
+            ...(flags["khuzoe-automations"]?.profileSetup != null ? {profileSetup: foundry.utils.deepClone(flags["khuzoe-automations"].profileSetup)} : {}),
             npcRules: foundry.utils.deepClone(flags["khuzoe-automations"]?.npcRules ?? {version: 1, activities: {}}), midiRollConfig: foundry.utils.deepClone(flags["khuzoe-automations"]?.midiRollConfig ?? {version: 1, activities: {}})}
     };
     return entry;

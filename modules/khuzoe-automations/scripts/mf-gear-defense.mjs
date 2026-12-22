@@ -8,6 +8,7 @@ import {named,worn,spent,canonical} from "./mf-gear-resources.mjs";
 import {within} from "./mf-gear-passive.mjs";
 import {adjustAppliedDamage,appliedDamageAmount} from "./damage-adjustment.mjs";
 import {plans} from "./blocks/gear.mjs";
+import {decide} from "./blocks/form-events.mjs";
 
 const seen=new WeakSet(),last=new WeakSet();
 const alive=a=>reactionReady(a)&&!combat()?.hasUsedReaction?.(a);
@@ -23,20 +24,21 @@ export async function flashOfGenius(ctx,group,roll){
  if(!plans.runSync("gear.flashTrigger",{kind:group,total:roll.total,dc:Number.isFinite(dc)?dc:0}))return;
  for(const t of values(target.parent?.tokens)){
    const a=t.actor;
-   if(!a||t.hidden&&!game.user.isGM||t.disposition!==target.disposition||!alive(a))continue;
+   if(!a||t.hidden&&!game.user.isGM)continue;
    const it=named(a,"Flash of Genius");
    const mod=Number(a.system?.abilities?.int?.mod);
-   if(!it||!Number.isFinite(mod)||!visible(t,target))continue;
+   const eligible=()=>decide("gear.flash",{ally:t.disposition===target.disposition,ready:!!alive(a),visible:!!visible(t,target)});
+   if(!it||!Number.isFinite(mod)||!eligible())continue;
    const uses=Number(it.system?.uses?.value??(Number(it.system?.uses?.max)-Number(it.system?.uses?.spent??0)));
    if(!Number.isFinite(uses))continue;
    let pay,updated;
    try{
      const ok=await plans.run("gear.flash",{kind:group,modifier:mod,uses},{
        "token.within":({feet})=>within(t,target,feet),
-       "reaction.offer":({label,bonus})=>reaction(ctx.workflow,a,label+" · "+target.name,
+       "reaction.offer":({label,bonus})=>reaction(ctx.workflow,a,label+" · "+a.name,
          "Reazione · +"+bonus+" al tiro di "+target.name).then(Boolean),
        "resource.reserve":async({item,reaction})=>{
-         if(ctx.workflow?.aborted||!alive(a)||!visible(t,target)||named(a,"Flash of Genius")!==it||
+         if(ctx.workflow?.aborted||!eligible()||named(a,"Flash of Genius")!==it||
             Number(a.system?.abilities?.int?.mod)!==mod||target.parent!==globalThis.canvas?.scene)return false;
          pay=await reserveResources(a,{item:item?it:null,reaction,workflow:ctx.workflow});
          return !!pay;
@@ -56,15 +58,19 @@ export async function flashOfGenius(ctx,group,roll){
 }
 async function astral(w,t,d){
  const source=doc(w.token), a=t.actor;
- if(!source||source.disposition*t.disposition>=0||!d.damageDetail?.some(p=>p.type==="radiant"&&p.value>0))return;
- const mixed=d.damageDetail.some(p=>p.type!=="radiant"&&p.value>0);
- const area=w.template||w.templateUuid||w.activity?.target?.template?.type||w.targets?.size>1;
+ if(!source||!d.damageDetail?.length)return;
+ const inspect=()=>decide("gear.astral",{source:Number(source.disposition)||0,target:Number(t.disposition)||0,
+   area:!!(w.template||w.templateUuid||w.activity?.target?.template?.type),targets:w.targets?.size??0,
+   parts:d.damageDetail.map(p=>({type:p.type??null,value:Number.isFinite(Number(p.value))?Number(p.value):0}))});
+ const {mixed,area,radiant,hostile}=inspect();
+ if(!hostile||!radiant)return;
  for(const guard of values(t.parent?.tokens)){
-   if(!guard.actor||guard===t||guard.disposition!==t.disposition||guard.hidden&&!game.user.isGM)continue;
+   if(!guard.actor||guard.hidden&&!game.user.isGM)continue;
    const item=named(guard.actor,"Astral Aegis");
-   if(!worn(item)||!alive(guard.actor)||!validSwap(guard,t,item))continue;
-   const radiant=()=>d.damageDetail.filter(p=>p.type==="radiant").reduce((n,p)=>n+Math.max(0,Number(p.value)),0);
-   const facts={hostile:source.disposition*t.disposition<0,area:!!area,amount:appliedDamageAmount(d),radiant:radiant()};
+   const eligible=()=>decide("gear.defender",{self:guard===t,ally:guard.disposition===t.disposition,
+     ready:!!alive(guard.actor),worn:!!worn(item)});
+   if(!item||!eligible()||!validSwap(guard,t,item))continue;
+   const facts={hostile,area,amount:appliedDamageAmount(d),radiant};
    let payment,undo,committed=false;
    try{
      const result=await plans.run("gear.astral",facts,{
@@ -72,8 +78,8 @@ async function astral(w,t,d){
        "target.consent":async({label})=>!w.aborted&&!!await reaction(w,a,label+" · "+guard.name,"Accetto lo scambio di posizione"),
        "area.contains":async()=>w.aborted?null:(await offer(w,guard.actor,{heading:"Area di effetto dopo lo scambio",
          entries:[{title:"L'alleato resta nell'area",keep:true},{title:"L'alleato esce dall'area",keep:false}],accept:"Scambia"}))?.keep??null,
-       "state.current":()=>alive(guard.actor)&&!w.aborted&&worn(item)&&validSwap(guard,t,item)&&
-         facts.amount===appliedDamageAmount(d)&&facts.radiant===radiant(),
+       "state.current":()=>eligible()&&!w.aborted&&validSwap(guard,t,item)&&
+         facts.amount===appliedDamageAmount(d)&&facts.radiant===inspect().radiant,
        "reaction.reserve":async()=>!!(payment=await reserveResources(guard.actor,{reaction:true,workflow:w})),
        "token.swap":async()=>{
          if(w.aborted)return false;
@@ -174,7 +180,7 @@ export async function gearLast(w,token,d){
  if(mode==="fate")return fateSwap(w,t);
  if(mode!=="wings")return;
  if(!await reaction(w,a,"Spallacci Angelici · 0 PF","Ali del Martire · 30 PF, volo e vantaggio agli attacchi"))return;
- if(w.aborted||d.newHP!==0)return;
+ if(!decide("gear.wings",{aborted:!!w.aborted,hp:Number.isFinite(d.newHP)?d.newHP:null}))return;
  const payload={actorUuid:a.uuid,action:"wings",token:t.id,sceneId:t.parent?.id,oldHP:d.oldHP,source:doc(w.token)?.id};
  const ok=primary()?await (await import("./mf-gear.mjs")).receiveGear(a,payload,game.user):await combat().socket().executeAsGM("mfGear",payload);
  if(ok!==true)return;

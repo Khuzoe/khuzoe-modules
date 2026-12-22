@@ -2,6 +2,7 @@ import {values,scope,doc,actorToken} from "./runtime/provider.mjs";
 import {tokenDistanceFeet} from "./geometry.mjs";
 import {available,canonical,named,worn} from "./mf-gear-resources.mjs";
 import {plans} from "./blocks/gear.mjs";
+import {decide} from "./blocks/form-events.mjs";
 // Project each active item once, retaining named()'s first-match semantics.
 export function gearFacts(actor){
  const items=[],equipped=[],seen=new Set();
@@ -25,13 +26,16 @@ export function gearSave(w,a){
 // Check only on an attack or saving throw. Never poll, repaint auras or write a
 // bonus onto actors when a player moves a cannon or temporarily leaves a scene.
 export function halfCover(t){
+ return coverFor(t,"ac",null);
+}
+function coverFor(t,kind,ability){
  const target=doc(t),a=target?.actor,scene=target?.parent;
- if(!a||!scene?.tokens||target.disposition==null||a.statuses?.has?.("coverHalf")||a.statuses?.has?.("coverThreeQuarters")||
-    a.statuses?.has?.("coverTotal")||Number(a.system?.attributes?.ac?.cover)>0)return 0;
+ if(!a||!scene?.tokens||target.disposition==null||!decide("gear.cover",{kind,ability,
+    covered:Number(a.system?.attributes?.ac?.cover)>0,statuses:values(a.statuses)}))return 0;
  for(const token of values(scene.tokens)){
-   if(token===target||token.disposition!==target.disposition)continue;
    const s=token.actor?.flags?.[scope]?.campaignSummon;
-   if(!s?.owner||s.key!=="cannon"||s.disabledAtZero||!(token.actor?.system?.attributes?.hp?.value>0))continue;
+   if(!s?.owner||!decide("gear.cannon",{self:token===target,ally:token.disposition===target.disposition,
+      summon:s.key??null,disabled:!!s.disabledAtZero,hp:Number(token.actor?.system?.attributes?.hp?.value)||0}))continue;
    const owner=globalThis.fromUuidSync?.(s.owner,{strict:false});
    const ability=named(owner,"Fortified Position")??named(owner,"Posizione Fortificata");
    if(!ability)continue;
@@ -53,7 +57,7 @@ export function modifyGearRoll(kind,c){
  const o=r.options??={};
  if(kind==="save"){
     if(gearSave(w??c,a))o.advantage=true;
-    const cover=(c.ability??c.abilityId)==="dex"&&halfCover(c.token??actorToken(a));
+    const cover=coverFor(c.token??actorToken(a),"save",c.ability??c.abilityId??null);
     if(cover)(r.parts??=[]).push(String(cover));
     return;
  }

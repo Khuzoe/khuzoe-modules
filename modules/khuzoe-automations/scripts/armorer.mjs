@@ -1,3 +1,5 @@
+import {featureValue as policy} from "./blocks/feature-events.mjs";
+import {plans as fallbackTraits} from "./blocks/traits.mjs";
 import {legacy,plans as legacyPlans} from "./blocks/legacy-classes.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -8,6 +10,7 @@ import {withDocumentLock} from "./operation-locks.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {removeOwnedTemporaryHP} from "./temporary-hp.mjs";
 
+const modelOptions=policy("armor.options");
 const MODULE = "khuzoe-automations";
 const MODEL_EFFECT = "khuzoe-armorer-model";
 const MARK = "khuzoe-thunder-gauntlets-mark";
@@ -63,7 +66,7 @@ export function prepareArmorerUpdate(item, changes) {
   if (item.img) changes.img = item.img;
   changes.flags[MODULE] = {...changes.flags[MODULE], ...(item.flags?.[MODULE] ?? {})};
   if ((changes.system.identifier ?? item.system.identifier) === ARMORER_IDS.field) {
-    changes.system.uses = {max: "@prof", spent: Number(item.system?.uses?.spent ?? 0), recovery: [{period: "lr", type: "recoverAll"}]};
+    changes.system.uses = {...structuredClone(policy("field")),spent:Number(item.system?.uses?.spent??0)};
   }
   if (item.type === "weapon") {
     const source = item.toObject?.().system ?? item.system;
@@ -99,8 +102,9 @@ function combatFor(actor) {
 }
 export function launcherTurn(actor) {
   const combat = combatFor(actor);
-  if (!combat) return `world:${Math.floor(Number(game.time?.worldTime ?? 0) / 6)}`;
-  if (combat.combatant?.actor?.uuid !== actor.uuid) return null;
+  const window=policy("launcher.turn",{combat:!!combat,ownTurn:combat?.combatant?.actor?.uuid===actor.uuid,seconds:Number(game.time?.worldTime)||0});
+  if (!combat) return "world:"+window;
+  if (!window) return null;
   return `${combat.id}:${combat.round}:${combat.turn}`;
 }
 const canonicalField = actor => values(actor?.items).filter(item => item.type === "feat" && item.system?.identifier === ARMORER_IDS.field && automated(item));
@@ -110,19 +114,19 @@ const fieldSpent = actor => Math.max(0, ...canonicalField(actor).map(item => Num
 export function prepareArmorerActivity(activity) {
   const item = activity?.item;
   if (!automated(item) || item.type !== "feat" || item.system?.identifier !== ARMORER_IDS.launcher || activity.type !== "attack") return;
-  activity.range.long = 300;
+  activity.range.long = policy("launcher").long;
 }
 function armorChoices(actor) {
   return values(actor?.items).filter(item => item.type === "equipment"
-    && ["light", "medium", "heavy"].includes(item.system?.type?.value ?? item.system?.armor?.type));
+    && modelOptions.types.includes(item.system?.type?.value ?? item.system?.armor?.type));
 }
 async function chooseModel(actor) {
   return toolkit().utils.dialogUtils.buttonDialog("Armor Model", "<p>Scegli il modello dell'armatura. Devi avere a disposizione gli strumenti da fabbro.</p>",
-    [["Guardian", "guardian"], ["Infiltrator", "infiltrator"], ["Annulla", false]], {userId: userId(actor)});
+    [...modelOptions.models.map(key=>[key==="guardian"?"Guardian":"Infiltrator",key]),["Annulla",false]], {userId: userId(actor)});
 }
 async function chooseAbility(actor) {
   return toolkit().utils.dialogUtils.buttonDialog("Armi dell'armatura", "<p>Quale caratteristica vuoi usare per colpire e per i danni delle armi dell'armatura?</p>",
-    [["Intelligenza", "int"], ["Forza / Destrezza", "ordinary"], ["Annulla", false]], {userId: userId(actor)});
+    [...modelOptions.abilities.map(key=>[key==="int"?"Intelligenza":"Forza / Destrezza",key]),["Annulla",false]], {userId: userId(actor)});
 }
 function defensiveField(actor,spent=fieldSpent(actor)){
   return legacy("field",{level:artificerLevel(actor),temp:Number(actor.system?.attributes?.hp?.temp??0),
@@ -160,7 +164,7 @@ export async function prepareArmorerUse({workflow, document} = {}) {
       if (!yes) return true;
     }
     if (workflow.activity?.type === "attack") {
-      if (values(workflow.targets).length > 1) { inform(`${item.name}: scegli un solo bersaglio per questo attacco.`); return true; }
+      if (!policy("armor.attack",{count:values(workflow.targets).length})) { inform(`${item.name}: scegli un solo bersaglio per questo attacco.`); return true; }
       const activity = workflow.activity.toObject?.() ?? structuredClone(workflow.activity);
       activity.attack.ability=legacy("armor.ability",{ordinary:state(actor).ability==="ordinary",gauntlets:id===ARMORER_IDS.gauntlets});
       toolkit().utils.workflowUtils.setActivity(workflow, activity);
@@ -191,10 +195,10 @@ export async function executeArmorerCommand({actorUuid, action, ...data}) {
     const previous = state(actor);
     if (action === "bind" || action === "model") {
       if (!feature(actor, action === "bind" ? ARMORER_IDS.armor : ARMORER_IDS.model)) return false;
-      if (!["guardian", "infiltrator"].includes(data.model) || !["int", "ordinary"].includes(data.ability)) return false;
+      if (typeof data.model!=="string"||typeof data.ability!=="string"||!policy("armor.valid",{model:data.model,ability:data.ability,
+        bind:action==="bind",previous:previous.model??null,previousAbility:previous.ability??null})) return false;
       const armor = action === "bind" ? armorChoices(actor).find(item => item.uuid === data.armorUuid) : boundArmor(actor);
       if (action === "bind" && data.armorUuid && !armor) return false;
-      if (action === "bind" && previous.model && (data.model !== previous.model || data.ability !== previous.ability)) return false;
       await actor.update({[`flags.${MODULE}.armorer`]: {...previous, armorUuid: action === "bind" ? armor?.uuid ?? null : previous.armorUuid ?? null,
         model: data.model, ability: data.ability}});
       await reconcileArmorer(actor);
@@ -224,7 +228,7 @@ export async function executeArmorerCommand({actorUuid, action, ...data}) {
         }
         const applied = await actor.update({"system.attributes.hp.temp": field.temp, [`flags.${MODULE}.temporaryHPSource`]: items[0].uuid,
           [`flags.${MODULE}.armorer.fieldUses`]: [...(previous.fieldUses ?? []), data.id].slice(-64)});
-        if (!applied || actor.system.attributes.hp.temp !== artificerLevel(actor) || !state(actor).fieldUses?.includes(data.id)) throw new Error("Defensive Field: applicazione dei PF temporanei annullata.");
+        if (!applied || actor.system.attributes.hp.temp !== field.temp || !state(actor).fieldUses?.includes(data.id)) throw new Error("Defensive Field: applicazione dei PF temporanei annullata.");
       } catch (error) {
         await rollback();
         throw error;
@@ -233,7 +237,7 @@ export async function executeArmorerCommand({actorUuid, action, ...data}) {
     }
     if (action === "launcherReserve") {
       const turn = launcherTurn(actor);
-      if (!turn || previous.launcher?.turn === turn || data.turn !== turn) return false;
+      if (typeof data.turn!=="string"||!policy("launcher.reserve",{turn,previous:previous.launcher?.turn??null,requested:data.turn})) return false;
       await actor.update({[`flags.${MODULE}.armorer.launcher`]: {turn, id: data.id}});
       return true;
     }
@@ -284,7 +288,7 @@ export async function launcherBonus({workflow} = {}) {
 }
 export function gauntletExpiry(actor) {
   const combat = combatFor(actor), combatant = values(combat?.combatants).find(c => c.actor?.uuid === actor.uuid);
-  return {duration: {value: combatant ? 1 : 6, units: combatant ? "turns" : "seconds", expiry: "turnStart", expired: false},
+  return {duration: {...policy("expiry",{combat:!!combatant}),expired:false},
     ...(combatant ? {start: {combat: combat.id, combatant: combatant.id, round: combat.round, turn: combat.turn, initiative: combatant.initiative}} : {})};
 }
 export function gauntletMark(actor, item) {
@@ -316,9 +320,9 @@ export function gauntletDisadvantage({workflow, document} = {}) {
 }
 export function dampeningStealth({document, actor, options, skillId, config} = {}) {
   actor ??= document?.actor;
-  if (!options || (skillId ?? config?.skill) !== "ste") return;
+  if (!options || !policy("stealth",{skill:skillId??config?.skill??null})) return;
   const model = activeArmorModel(actor);
-  if (passive(ARMORER_IDS.dampening, {model}, () => model === "infiltrator")) options.advantage = true;
+  if (passive(ARMORER_IDS.dampening, {model}, ()=>fallbackTraits.runSync("trait."+ARMORER_IDS.dampening,{model}))) options.advantage = true;
 }
 async function clearDefensiveHP(actor) {
   const source = actor.flags?.[MODULE]?.temporaryHPSource;
@@ -339,10 +343,11 @@ export async function reconcileArmorer(actor) {
       }
       return;
     }
+    const planned=fallbackTraits.runSync("trait."+ARMORER_IDS.steps,{model,otherSteps:false});
     const otherSteps = values(actor.items).some(item => item.system?.identifier === ARMORER_IDS.steps && !automated(item)
       && values(item.effects).some(effect => !effect.disabled && !effect.isSuppressed && effect.transfer
-        && (effect.system?.changes ?? []).some(change => change.key === "system.attributes.movement.walk" && Number(change.value) === 5)));
-    const bonus = passive(ARMORER_IDS.steps, {model, otherSteps}, () => model === "infiltrator" && !otherSteps ? 5 : 0);
+        && (effect.system?.changes ?? []).some(change => change.key === "system.attributes.movement.walk" && Number(change.value) === planned)));
+    const bonus = passive(ARMORER_IDS.steps, {model, otherSteps}, ()=>fallbackTraits.runSync("trait."+ARMORER_IDS.steps,{model,otherSteps}));
     const changes = bonus ? [{key: "system.attributes.movement.walk", type: "add", value: String(bonus), priority: 20}] : [];
     const origin = feature(actor, ARMORER_IDS.model) ?? feature(actor, ARMORER_IDS.armor);
     const name = `Arcane Armor — ${model === "guardian" ? "Guardian" : "Infiltrator"}`;

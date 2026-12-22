@@ -1,5 +1,5 @@
 import {decide} from "./runtime/decision.mjs";
-import {owner} from "./runtime/provider.mjs";
+import {reactionOwner} from "./runtime/reaction-owner.mjs";
 
 // The roller owns the decision window. A remote answer can spend a resource
 // only after the roller atomically accepts it; late responses are discarded.
@@ -40,7 +40,7 @@ function progress(heading,skip){
  }
  const b=document.createElement("button");b.type="button";b.className="khuzoe-continue";
  b.style.cssText="pointer-events:auto;background:#18141bee;color:#ffdfa3;border:1px solid #ae9056;padding:6px 12px;height:auto;white-space:normal;line-height:1.35;border-radius:6px;cursor:pointer";
- b.textContent="Prosegui ›  "+heading;b.addEventListener("click",skip);rail.append(b);
+ b.textContent=heading?"Prosegui ›  "+heading:"Prosegui ›";b.addEventListener("click",skip);rail.append(b);
  return ()=>{b.remove();if(!rail.childElementCount)rail.remove();};
 }
 export function receiveControl(action,p,sender){
@@ -51,6 +51,7 @@ export function receiveControl(action,p,sender){
 }
 export async function receiveOffer(action,p,a,sender,react){
  if(!a?.isOwner||typeof p.id!=="string"||p.id.length>60||!send)return null;
+ if(action==="mfOffer"&&reactionOwner(a)!==game.user.id)return null;
  const k=key(p.id,sender.id);
  if(incoming.has(k)||incoming.size>=12||closed.get(k)>Date.now())return null;
  const controller=new AbortController(),signal=controller.signal;
@@ -65,11 +66,12 @@ export async function receiveOffer(action,p,a,sender,react){
   if(!Array.isArray(p.options)||!p.options.length||p.options.length>120||p.options.some(t=>typeof t!=="string"||t.length>240))return null;
   const entries=p.options.map((title,index)=>({title,index}));
   const chosen=await decide({heading:String(p.heading).slice(0,200),text:"Richiesta di "+sender.name,accept:"Conferma",entries,signal});
-  return signal.aborted?null:chosen?.index??null;
+  return signal.aborted||reactionOwner(a)!==game.user.id?null:chosen?.index??null;
  }finally{incoming.delete(k);remember(k);}
 }
 export async function windowFor(w,user,heading,ask,canClaim){
  if(w?.aborted||w?.done||ref(w)&&passed.has(w))return null;
+ const remote=user!==game.user.id;
  const id=globalThis.foundry?.utils?.randomID?.(20)??globalThis.crypto.randomUUID();
  const k=key(id,user),controller=new AbortController();
  let finish,done=false,claimed=false,remove;
@@ -80,10 +82,10 @@ export async function windowFor(w,user,heading,ask,canClaim){
  },skip(){
    if(done||claimed)return;
    done=true;controller.abort();finish(null);
-   if(user!==game.user.id&&send)void send(user,"mfClose",{id},3500).catch(()=>{});
+   if(remote&&send)void send(user,"mfClose",{id},3500).catch(()=>{});
  }};
  open.set(k,entry);
- const timer=setTimeout(()=>{if(!done&&!claimed)remove=progress(heading,entry.skip);},270);
+ const timer=setTimeout(()=>{if(!done&&!claimed)remove=progress(remote?null:heading,entry.skip);},270);
  try{
    const value=await Promise.race([ask({id,signal:controller.signal,claim:entry.claim}),stop]);
    return done||w?.aborted||w?.done?null:value;
@@ -101,9 +103,9 @@ export const offerCounter=(w,user,p,valid)=>offerSpell(w,user,p,"mfCounter","Cou
 export const offerAbsorb=(w,user,p,valid)=>offerSpell(w,user,p,"mfAbsorb","Absorb Elements",valid);
 export async function offer(workflow,actor,{heading,entries,accept}){
  if(!entries?.length)return null;
- const id=actor&&owner(actor)||game.user.id;
- if(actor&&!actor.isOwner&&id===game.user.id&&actor.isOwner===false)return null;
- return windowFor(workflow,id,heading,async ({signal,id:ticket})=>{
+ const id=reactionOwner(actor);
+ if(!id||id===game.user.id&&actor.isOwner===false)return null;
+ const choice=await windowFor(workflow,id,heading,async ({signal,id:ticket})=>{
    if(id===game.user.id)return decide({heading,entries,accept,signal});
    if(!send)return null;
    try{
@@ -111,4 +113,5 @@ export async function offer(workflow,actor,{heading,entries,accept}){
     return Number.isInteger(index)?entries[index]??null:null;
    }catch(e){console.warn("Khuzoe | Reazione non disponibile",e);return null;}
  });
+ return choice&&reactionOwner(actor)===id?choice:null;
 }

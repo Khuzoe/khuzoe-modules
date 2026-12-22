@@ -116,6 +116,7 @@ async function applySheet(actor,command,services){
     else {const list=target.type==='Item'?'items':'effects',index=final[list].findIndex(value=>value._id===target.id);final[list][index]=next;}
    }else if(operation.operation==='create'){
     if(target.type==='Actor'||document||operation.document?._id!==target.id||Object.hasOwn(operation.document,'ownership')||Object.hasOwn(operation.document,'_stats'))throw new Error('Identità del nuovo elemento non valida.');
+    if(operation.document?.flags?.["khuzoe-automations"]?.program!==undefined)throw new Error('Collega il programma dalla revisione delle automazioni.');
     if(target.type==="Item"&&operation.document?.flags?.["khuzoe-automations"]?.composition!==undefined)checkNpcPlan(operation.document,permissions,true);
     const data=target.type==='Item'?prepareItem(operation.document,true):clone(operation.document);
     if(target.type==='ActiveEffect')normalizeNpcEffectChanges(data);

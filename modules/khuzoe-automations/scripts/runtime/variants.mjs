@@ -69,19 +69,15 @@ export function aidVariant(item,a){
 }
 // Automatic prompts use the same incapacitation checks as defensive feats.
 // Manual uses remain under the control of the table.
-const incapacitating=new Set(["dead","incapacitated","paralyzed","petrified","stunned","unconscious"]);
+import {response} from "../blocks/response-events.mjs";
 export function reactionReady(actor){
- return !!actor&&Number(actor.system?.attributes?.hp?.value??1)>0&&
-   !entries(actor.statuses).some(status=>incapacitating.has(status));
+ const hp=Number(actor?.system?.attributes?.hp?.value??1);
+ return !!actor&&Number.isFinite(hp)&&response("ready",{hp,statuses:entries(actor.statuses)});
 }
 export function reactionKind(item,a){
  const act=a?.activation?.type??item?.system?.activation?.type??"";
  const id=item?.type==="spell"?item.system?.identifier:"";
- if(id==="shield"&&["","action","reaction","reactionmanual","reactionhit","reactionattacked"].includes(act))return "hit";
- if(id==="counterspell"&&["","action","reaction","reactionmanual","reactionspell"].includes(act))return "counter";
- if(id==="absorb-elements"&&["","action","reaction","reactionmanual","reactiondamage"].includes(act))return "absorb";
- if(["reactionhit","reactionattacked"].includes(act))return "hit";
- return act.startsWith("reaction")?"manual":"";
+ return response("reactionKind",{id:id??"",activation:act});
 }
 // The 2014 utility shipped on some sheets exposes the ability check as a
 // manual chat button. Khuzoe resolves the level check in counterCheck.

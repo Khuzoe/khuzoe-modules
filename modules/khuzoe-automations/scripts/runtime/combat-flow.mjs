@@ -33,7 +33,7 @@ const open=new Map(),preparing=new Map();
 // Keep optional roll handlers off the data D&D5e copies to a dialog. Each
 // attempt (including a retry after Cancel) gets its own config and callback.
 import {continueRoll,readyForDamage,advanceCast} from "../mf-offer.mjs";
-const damageSteps=new WeakMap();
+const damageSteps=new WeakMap(),committedFeatures=new WeakSet();
 const counters={started:0,completed:0,aborted:0,errors:0,attacks:0,damage:0,saves:0};
 const profile=Object.freeze({autoApplyDamage:"yesCard",enforceReactions:"all",reactionTimeout:30,autoCheckHit:"all",
  autoCheckSaves:"all",singleConcentrationRoll:true,autoRollDamage:"none",defaultSaveMultiplier:0.5,
@@ -59,7 +59,7 @@ function targets(activity,options){
 function defaultType(a){
  return a?.type==="heal"?values(a.healing?.types)[0]??"healing":values(a?.damage?.parts?.[0]?.types)[0]??"none";
 }
-const stage=(w,name)=>{if(name==="attack")readyForDamage(w);w.phase=name;};
+const stage=(w,name)=>{if(w.done)return;if(name==="attack")readyForDamage(w);w.phase=name;};
 export class Flow {
  constructor(a,usage={}){
    this.id=foundry.utils.randomID();this.phase="start";this.userId=game.user.id;
@@ -74,6 +74,13 @@ export class Flow {
    this.attackRollCount=0;this.defaultDamageType=defaultType(a);this.isCritical=false;this.isFumble=false;this.disadvantageSources=new Set();
  }
  get spellLevel(){return this.castData.castLevel;}
+ // Once the recipe commits, deleting its card must not interrupt its effects.
+ // Explicit cancellation and error handling remain available.
+ commitFeature(){
+   if(this.aborted||this.done)return false;
+   committedFeatures.add(this);
+   return true;
+ }
  get damageRoll(){return this.damageRolls[0];}
  get saveActivity(){return this.activity.save?this.activity:null;}
  setTargets(ts){
@@ -106,12 +113,21 @@ function forget(w){
  if(open.get(w.itemCardId)===w)open.delete(w.itemCardId);
  queue.drop(w);
 }
-async function abort(w){
+// A card can disappear while a hook or the summary is awaiting a write.
+// Claim the terminal state synchronously, before any cleanup hook can re-enter.
+async function settleFlow(w,cancel=false){
  if(w.done)return;
- w.aborted=true;w.done=true;continueRoll(w);stage(w,"aborted");counters.aborted++;forget(w);
- await signal("preAbort",w);
+ w.done=true;
+ if(cancel||w.aborted){
+   w.aborted=true;continueRoll(w);w.phase="aborted";counters.aborted++;
+ }else{
+   w.phase="finished";counters.completed++;
+ }
+ forget(w);
+ if(w.aborted)await signal("preAbort",w);
  await signal("postCleanup",w);
 }
+const abort=w=>settleFlow(w,true);
 async function problem(w,e){
  counters.errors++;w.errors.push(e.message);
  console.error("Khuzoe | Combattimento",w.item?.name,e);
@@ -146,20 +162,23 @@ async function finish(w){
    await saves(w);
    if(w.aborted)return abort(w);
    await signal("premades.postSavesComplete",w);
+   if(w.aborted)return abort(w);
    if(w.damageRolls.length){
      await signal("premades.preDamageRollComplete",w);
+     if(w.aborted)return abort(w);
      w.setDamageRolls(w.damageRolls);
-     if(!w.aborted)await applyDamage(w);
+     await applyDamage(w);
    }
    if(w.aborted)return abort(w);
    const resolvedEffects=await applyEffects(w);
    await publishResolution(w,resolvedEffects);
+   if(w.aborted)return abort(w);
    await signal("premades.postRollFinished",w);
    if(w.aborted)return abort(w);
    await signal("RollComplete",w);
+   if(w.aborted)return abort(w);
    await summary(w);
-   w.done=true;stage(w,"finished");counters.completed++;forget(w);
-   await signal("postCleanup",w);
+   await settleFlow(w);
  }catch(e){await problem(w,e);}
 }
 async function attack(w,roll,config){
@@ -431,7 +450,7 @@ function installUse(){
    const extra=w.workflowOptions.khuzoeInternalActivity&&a.item.type==="spell"?Number(config.scaling)||0:0;
    w.castData.castLevel=Number(w.workflowOptions.khuzoeSpecial?.castLevel??slot?.level??(base+extra));
  });
- Hooks.on("deleteChatMessage",m=>{const w=open.get(m.id);if(w&&!w.done)void abort(w);});
+ Hooks.on("deleteChatMessage",m=>{const w=open.get(m.id);if(w&&!w.done&&!committedFeatures.has(w))void abort(w);});
  for(const type of ["attack","damage","heal","save","utility","summon","check","enchant","transform","cast","forward"]){
    const cls=CONFIG.DND5E.activityTypes[type]?.documentClass;
    if(!cls?.prototype.use)continue;

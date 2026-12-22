@@ -3,7 +3,7 @@ import {khuzoeLog} from "./diagnostics.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {effectiveMaximum, writeBalances} from "./automation-runtime.mjs";
 import {runSnapshotActivityData} from "./activity-compat.mjs";
-import {CANNON_SIZE, canReturnWithNythera, MODULE, cannonModes, feature, isProp, modes, propImage, summonState, values} from "./summon-profiles.mjs";
+import {CANNON_SIZE, canReturnWithNythera, MODULE, cannonModes, feature, modes, propImage, summonState, values} from "./summon-profiles.mjs";
 import {ballistaAttackFormula, objectPower} from "./summon-models.mjs";
 import {actorTurn, dismiss, markCasterAction, redeployCannon, sendSummon, summonToken, summonsOf, turnId} from "./summon-service.mjs";
 import {pickPoint, select, summonDialog} from "./summon-dialog.mjs";
@@ -11,7 +11,15 @@ import {pickSceneTargets} from "./runtime/scene-targets.mjs";
 import {displace} from "./composer/areas.mjs";
 import {tokenDistanceFeet} from "./geometry.mjs";
 
+import {companion} from "./blocks/companions.mjs";
+const route=(kind,action,count,mode=null,extraTurn=false)=>companion("route",{kind,action:action??null,count,mode,extraTurn});
+function checkSwitch(owner,kind,count,state,mode,turn) {
+  return companion("switch",{kind,count,mode:mode??null,modes:cannonModes(owner),enabled:!!feature(owner,"Switch Rapido"),
+    current:state?.mode??null,previous:state?.previousMode??null,spent:!!turn&&state?.switchTurn===turn,
+    otherTurn:!!game.combat?.started&&game.combat.combatant?.actor?.uuid!==owner.uuid});
+}
 const statePath = "flags." + MODULE + ".campaignSummon.";
+const targetPolicy=(kind,action,mode=null)=>companion("targets",{kind,action,mode});
 const bonusPath = "flags." + MODULE + ".summonBonus";
 async function spendBonus(owner, flexible = false) {
   const turn = actorTurn(owner);
@@ -19,9 +27,9 @@ async function spendBonus(owner, flexible = false) {
   const old = owner.flags?.[MODULE]?.summonBonus;
   const midiUsed = Number(owner.flags?.["midi-qol"]?.actions?.bonusActionsUsed ?? 0);
   const max = Number(owner.flags?.["midi-qol"]?.actions?.bonusActionsMax ?? 1);
-  const used = Math.max(old?.turn === turn ? old.used : 0, midiUsed);
-  if (!flexible && used >= max) throw Error("Azione bonus già utilizzata.");
-  await owner.update({[bonusPath]: {turn, used: used + 1}});
+  const used=companion("bonus",{current:old?.turn===turn,used:old?.used??0,recorded:midiUsed,flexible,max});
+  if (used===null) throw Error("Azione bonus già utilizzata.");
+  await owner.update({[bonusPath]: {turn, used}});
   return old ?? null;
 }
 export async function pushBallista(summoned, target, result) {
@@ -39,18 +47,18 @@ export async function pushBallista(summoned, target, result) {
     }
   });
 }
-async function attackWith(sourceItem, summoned, targets, user, key) {
+async function attackWith(sourceItem, summoned, targets, user, {power:key,linked}) {
   const power = values(summoned.items).find(i => i.flags?.[MODULE]?.summonedPower === key);
   const activity = values(power?.system.activities)[0];
   if (!activity) throw Error("Azione dell’evocazione non disponibile.");
   const data = activity.toObject();
   // The receiving client can also roll from this snapshot if it cannot resolve the summoner.
-  if (key === "ballista") data.attack = {...data.attack, flat: true, bonus: ballistaAttackFormula(sourceItem)};
+  if (linked) data.attack = {...data.attack, flat: true, bonus: ballistaAttackFormula(sourceItem)};
   const result = await runSnapshotActivityData(data, power, targets, {userId: user.id,
     workflowOptions: {khuzoeManualTarget: true, khuzoeSummonRoll: true}});
   // This is the GM-side command handler. The hit belongs to this snapshot
   // only. A blocked or failed push must never reimburse a completed attack.
-  if (key === "ballista") {
+  if (linked) {
     try { await pushBallista(summoned, targets[0], result); }
     catch (error) { console.warn("Khuzoe | Ballista", error); khuzoeLog.warn("Controlla la spinta della Ballista. Non ripetere l'attacco."); }
   }
@@ -62,7 +70,8 @@ export async function controlSummon(item, def, action, args, user) {
   const ids = [...new Set(args.summons ?? [])];
   const chosen = ids.map(id => owned.find(a => a.uuid === id));
   if (!ids.length) throw Error("Scegli un’evocazione.");
-  if (def.key === "cannon" && action === "dismiss") {
+  const commandRoute=route(def.key,action,ids.length);
+  if (commandRoute.scope === "owned") {
     // Two players can dismiss the same clone. Reject live foreign Actors and ignore clones already gone.
     for (const [i, id] of ids.entries()) {
       if (!chosen[i] && (typeof id !== "string" || !/^Actor\.[A-Za-z0-9]{16}$/.test(id) || game.actors.has(id.slice(6)))) {
@@ -74,17 +83,20 @@ export async function controlSummon(item, def, action, args, user) {
   }
   if (!scene || chosen.some(a => !a)) throw Error("Evocazione non disponibile.");
   const first = chosen[0], state = summonState(first);
-  if (def.key === "cannon" && action === "redeploy" && chosen.length === 1) return redeployCannon(first, scene, args.point);
+  if (action==="redeploy") {
+    if(commandRoute.scope!=="unplaced"||!commandRoute.valid)throw Error("Scegli una torretta da ripiazzare.");
+    return redeployCannon(first,scene,args.point);
+  }
   if (chosen.some(a => !summonToken(a, scene))) throw Error("Evocazione non presente in questa scena.");
   if (action === "dismiss") {
     for (const a of chosen) await dismiss(a);
     return true;
   }
   if (action === "switch") {
-    if (def.key !== "cannon" || !feature(owner, "Switch Rapido") || !cannonModes(owner).includes(args.mode)) throw Error("Cambio non disponibile.");
     const turn = actorTurn(owner);
-    if (game.combat?.started && game.combat.combatant?.actor?.uuid !== owner.uuid) throw Error("Switch Rapido è disponibile nel tuo turno.");
-    if (chosen.length !== 1 || [state.mode, state.previousMode].includes(args.mode) || (turn && state.switchTurn === turn)) throw Error("Scegli un cannone diverso dai due più recenti. È consentito un cambio per turno.");
+    const check=checkSwitch(owner,def.key,chosen.length,state,args.mode,turn);
+    if (check!=="ok") throw Error(({unavailable:"Cambio non disponibile.",turn:"Switch Rapido è disponibile nel tuo turno.",
+      recent:"Scegli un cannone diverso dai due più recenti. È consentito un cambio per turno."})[check]);
     const power = values(first.items).find(i => i.flags?.[MODULE]?.summonedPower === state.mode);
     if (!power) throw Error("Cannone attivo non trovato.");
     const img = propImage(item, args.mode), data = objectPower(item, "cannon", args.mode, img);
@@ -96,10 +108,11 @@ export async function controlSummon(item, def, action, args, user) {
     return true;
   }
   if (action === "return") {
-    if (def.key !== "nythera" || chosen.length !== 1) throw Error("Capacità non disponibile.");
-    if (!canReturnWithNythera(owner)) throw Error("Rinasci si può usare solo dopo la morte di Ran’Dra.");
     const token = summonToken(owner, scene), target = summonToken(first, scene), hp = Number(first.system.attributes.hp.value);
-    if (!token || hp <= 0) throw Error("Servono il token di Ran’Dra e una Nythera con PF residui.");
+    const revival=companion("revive",{kind:def.key,count:chosen.length,allowed:canReturnWithNythera(owner),
+      present:!!token,remaining:Number.isFinite(hp)?hp:0});
+    if(typeof revival==="string")throw Error(({missing:"Capacità non disponibile.",alive:"Rinasci si può usare solo dopo la morte di Ran’Dra.",
+      absent:"Servono il token di Ran’Dra e una Nythera con PF residui."})[revival]);
     const before = {x: token.x, y: token.y, elevation: token.elevation};
     const destination = {x: target.x, y: target.y, elevation: target.elevation};
     try {
@@ -110,35 +123,37 @@ export async function controlSummon(item, def, action, args, user) {
       }
       const restored=legacy("return.hp",{remaining:hp,maximum:effectiveMaximum(owner.system.attributes.hp)});
       if (!(restored > 0) || !await writeBalances(owner, {"system.attributes.hp.value": restored,
-        "system.attributes.death.success": 0, "system.attributes.death.failure": 0}, {local: true, event: "Rinasci"})) {
+        "system.attributes.death.success": revival.success, "system.attributes.death.failure": revival.failure}, {local: true, event: "Rinasci"})) {
         throw Error("Rinasci interrotto. Verifica i PF di Ran’Dra.");
       }
     } catch (e) { await token.update(before, {animate: false}); throw e; }
     await dismiss(first);
-    for (const status of ["dead", "unconscious"]) if (owner.statuses.has(status)) await owner.toggleStatusEffect(status, {active: false});
+    for (const status of revival.clear) if (owner.statuses.has(status)) await owner.toggleStatusEffect(status, {active: false});
     return true;
   }
   if (action === "pedine") {
     const {extraTurns,turn}=await import("./mf-lila-rules.mjs");
     const source=feature(owner, "Muovere le Pedine");
-    if(!def.level||!source||!await extraTurns(owner,chosen.map(a=>summonToken(a,scene)),source,turn()))
+    if(!route(def.key,action,chosen.length,null,!!source).valid||!await extraTurns(owner,chosen.map(a=>summonToken(a,scene)),source,turn()))
       throw Error("Muovere le Pedine richiede il tuo turno, un’azione bonus e fate disponibili entro 120 ft.");
     return true;
   }
-  if (!isProp(def.key) || !["command", "firstStrike", "detonate"].includes(action)) throw Error("Comando sconosciuto.");
-  if (action === "firstStrike" && (def.key !== "hand" || !state.firstStrike || state.firstStrike.turn !== turnId()
-      || state.firstStrike.request !== args.castRequest || game.time.worldTime >= state.endsAt)) throw Error("Attacco iniziale già risolto o scaduto.");
-  if (action === "detonate" && (def.key !== "cannon" || !feature(owner, "Explosive Cannon"))) throw Error("Detonazione non disponibile.");
-  if (action === "detonate" && chosen.length !== 1) throw Error("Scegli una torretta per la detonazione.");
-  if (def.key === "hand" && chosen.length !== 1) throw Error("Scegli una Mano Tonante.");
-  const manualHand = def.key === "hand" && action === "command" && args.manualHand === true;
-  if (def.key === "hand" && action === "command" && !manualHand && state.castTurn && state.castTurn === actorTurn(owner))
-    throw Error("La Mano può usare l’azione bonus dal turno successivo. All’evocazione dispone dello Schiaffone iniziale.");
-  if (chosen.some(a => Number(a.system.attributes.hp.value) <= 0)) throw Error("La torretta è disattivata.");
-  if (def.key === "cannon" && action === "command" && scene.grid?.measurePath) {
+  const decision=companion("attack",{
+    kind:def.key,action:action??null,count:chosen.length,manual:args.manualHand===true,
+    pending:!!state.firstStrike,sameTurn:state.firstStrike?.turn===turnId(),sameRequest:state.firstStrike?.request===args.castRequest,
+    expired:game.time.worldTime>=state.endsAt,explosive:!!feature(owner,"Explosive Cannon"),
+    castTurn:!!state.castTurn&&state.castTurn===actorTurn(owner),broken:chosen.some(a=>Number(a.system.attributes.hp.value)<=0)
+  });
+  if(typeof decision==="string")throw Error(({
+    unknown:"Comando sconosciuto.",expired:"Attacco iniziale già risolto o scaduto.",disabled:"Detonazione non disponibile.",
+    oneTurret:"Scegli una torretta per la detonazione.",oneHand:"Scegli una Mano Tonante.",
+    wait:"La Mano può usare l’azione bonus dal turno successivo. All’evocazione dispone dello Schiaffone iniziale.",
+    broken:"La torretta è disattivata."
+  })[decision]);
+  if (decision.range && scene.grid?.measurePath) {
     const caster = summonToken(owner, scene);
-    if (!caster || chosen.some(a => tokenDistanceFeet(caster,summonToken(a,scene)) > 60.001))
-      throw Error("Per comandare le torrette devi essere entro 60 ft da ciascuna.");
+    if (!caster || chosen.some(a=>tokenDistanceFeet(caster,summonToken(a,scene))>decision.range+0.001))
+      throw Error("Per comandare le torrette devi essere entro "+decision.range+" ft da ciascuna.");
   }
   // Recheck the player's snapshot before charging the bonus action on the GM.
   const targetLists = chosen.map(a => {
@@ -146,25 +161,25 @@ export async function controlSummon(item, def, action, args, user) {
     if (!Array.isArray(ids) || !ids.length) throw Error("Scegli i bersagli per ogni evocazione.");
     const list = [...new Set(ids)].map(id => scene.tokens.get(id));
     if (list.some(t => !t?.actor || (t.hidden && !user.isGM))) throw Error("Bersaglio non disponibile.");
-    if (def.key === "cannon" && action === "command" && summonState(a).mode === "ballista" && scene.grid?.measurePath
-      && list.some(t => tokenDistanceFeet(summonToken(a,scene),t) > 120.001)) throw Error("La Ballista ha gittata 120 ft dalla torretta.");
-    if ((def.key === "hand" || (action !== "detonate" && summonState(a).mode === "ballista")) && list.length !== 1)
-      throw Error("Questo attacco richiede un solo bersaglio.");
+    const {range,single}=targetPolicy(def.key,action,summonState(a).mode);
+    if(range && scene.grid?.measurePath && list.some(t=>tokenDistanceFeet(summonToken(a,scene),t)>range+0.001))
+      throw Error("La Ballista ha gittata "+range+" ft dalla torretta.");
+    if(single && list.length!==1) throw Error("Questo attacco richiede un solo bersaglio.");
     return list;
   });
-  const useBonus = action === "command", previous = useBonus ? await spendBonus(owner, manualHand) : null;
+  const useBonus=decision.bonus, previous=useBonus?await spendBonus(owner,decision.flexible):null;
   let used = false;
   try {
     for (const [i,a] of chosen.entries()) {
-      const key = action === "detonate" ? "detonate" : summonState(a).mode;
-      if (await attackWith(item, a, targetLists[i], user, key)) {
+      const attack=route(def.key,action,chosen.length,summonState(a).mode);
+      if (await attackWith(item, a, targetLists[i], user, attack)) {
         used = true;
-        if (action === "firstStrike") await a.update({[statePath + "firstStrike"]: null});
-        if (action === "detonate") await dismiss(a);
+        if (decision.consumeFirst) await a.update({[statePath + "firstStrike"]: null});
+        if (decision.dismiss) await dismiss(a);
       }
     }
   } finally {
-    if (action === "detonate" && used) await markCasterAction(owner);
+    if (decision.action && used) await markCasterAction(owner);
     if (useBonus && actorTurn(owner)) {
       if (used) await combatService().setBonusActionUsed?.(owner);
       else await owner.update({[bonusPath]: previous});
@@ -177,36 +192,31 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
   const scene = globalThis.canvas?.scene, cannon = def.key === "cannon";
   const all = summonsOf(item.actor, def.key);
   const local = all.filter(a => scene && summonToken(a, scene));
-  const owned = cannon ? all : local;
-  const unplaced = cannon ? owned.filter(a => !values(game.scenes).some(s => summonToken(a, s))) : [];
+  const owned = route(def.key,"dismiss",0).scope==="owned" ? all : local;
+  const unplaced = route(def.key,"redeploy",0).scope==="unplaced" ? owned.filter(a => !values(game.scenes).some(s => summonToken(a, s))) : [];
   // The GM may acknowledge a cast before the player's client has rendered the new documents.
   if (readyHand && !owned.some(a => a.uuid === readyHand)) owned.push({id: readyHand.split(".").at(-1), uuid: readyHand, name: item.name});
   if (!owned.length) return khuzoeLog.info(cannon ? "Nessuna torretta da gestire." : "Nessuna evocazione di questa capacità nella scena.");
-  const commands = [["dismiss", "Congeda"]];
-  if (isProp(def.key) && local.length) commands.unshift(["command", "Comanda · azione bonus"]);
-  if (def.key === "nythera" && canReturnWithNythera(item.actor)) commands.unshift(["return", "Rinasci con i PF residui di Nythera"]);
-  if (def.level && feature(item.actor, "Muovere le Pedine")) commands.unshift(["pedine", "Muovere le Pedine · turno aggiuntivo"]);
-  if (cannon) {
-    if (scene && unplaced.length) commands.push(["redeploy", "Ripiazza torretta senza token"]);
-    if (local.length && feature(item.actor, "Switch Rapido")) commands.push(["switch", "Switch Rapido"]);
-    if (local.length && feature(item.actor, "Explosive Cannon")) commands.push(["detonate", "Detonazione"]);
-  }
-  let action = readyHand ? "firstStrike" : directPower === "detonate" ? "detonate" : direct ? "command" : null;
-  let chosen = readyHand ? [owned.find(a => a.uuid === readyHand)] : direct ? [direct] : [];
+  const labels={dismiss:"Congeda",command:"Comanda · azione bonus",return:"Rinasci con i PF residui di Nythera",
+    pedine:"Muovere le Pedine · turno aggiuntivo",redeploy:"Ripiazza torretta senza token",switch:"Switch Rapido",detonate:"Detonazione"};
+  const commands=companion("options",{kind:def.key,local:!!local.length,unplaced:!!scene&&!!unplaced.length,
+    return:canReturnWithNythera(item.actor),extraTurn:!!feature(item.actor,"Muovere le Pedine"),
+    switch:!!feature(item.actor,"Switch Rapido"),explosive:!!feature(item.actor,"Explosive Cannon")
+  }).filter(Boolean).map(key=>[key,labels[key]]);
+  const selection=action=>companion("choices",{kind:def.key,action:action??null,first:!!readyHand,detonate:directPower==="detonate",
+    direct:!!direct,local:local.length,targeted:!!game.user.targets?.size});
+  let action=selection().direct;
+  let chosen = readyHand ? [owned.find(a=>a.uuid===readyHand)] : direct ? [direct] : action==="command"?[local[0]]:[];
   let mode;
-  if (def.key === "hand" && !action && local.length === 1 && game.user.targets?.size) {
-    action = "command";
-    chosen = [local[0]];
-  }
   if (!action) {
-    const candidates = action => action === "redeploy" ? unplaced : action === "dismiss" ? owned : local;
+    const candidates = action => ({unplaced,owned,local})[route(def.key,action,0).scope];
     const choices = action => {
       const actors = candidates(action);
       const rows = actors.map(a => {
         const location = !cannon || local.includes(a) ? "" : unplaced.includes(a) ? " · senza token" : " · altra scena";
         return [a.uuid, `${a.name} (${a.system.attributes.hp.value} PF)${location}`];
       });
-      if (actors.length > 1 && (cannon || def.level) && !["redeploy", "switch", "detonate"].includes(action)) {
+      if (actors.length > 1 && selection(action).group) {
         if (cannon && action === "dismiss") rows.push(["all", "Tutte le torrette elencate"]);
         else rows.unshift(["all","Tutte"]);
       }
@@ -224,7 +234,8 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
         group.hidden = command.value !== "switch";
         if (group.hidden) return;
         const active = summonState(local.find(a => a.uuid === summon.value));
-        mode.replaceChildren(...cannonModes(item.actor).filter(k => k !== active?.mode && k !== active?.previousMode)
+        const turn=actorTurn(item.actor);
+        mode.replaceChildren(...cannonModes(item.actor).filter(k => checkSwitch(item.actor,def.key,1,active,k,turn)==="ok")
           .map(k => new Option(modes[k],k)));
       };
       if (summon) summon.onchange = refreshMode;
@@ -241,26 +252,26 @@ export async function manageSummons(item, def, {readyHand, castRequest, direct, 
     action = f.get("action"); mode = f.get("mode");
     const available = candidates(action);
     chosen = f.get("summon") === "all" ? available : available.filter(a => a.uuid === f.get("summon"));
-    if (action === "switch" && chosen.length !== 1) throw Error("Scegli una sola torretta per Switch Rapido.");
+    if (action === "switch" && !route(def.key,action,chosen.length).valid) throw Error("Scegli una sola torretta per Switch Rapido.");
   }
   if (!chosen.length || chosen.some(a => !a)) return;
   if (action === "redeploy") {
-    if (!scene || chosen.length !== 1) return;
+    if (!scene || !route(def.key,action,chosen.length).valid) return;
     const [actor] = chosen;
     const point = await pickPoint(item.actor, actor.prototypeToken?.texture?.src ?? actor.img, actor.name, CANNON_SIZE);
     if (!point || scene !== canvas.scene) return;
     return sendSummon(item, action, {sceneId: scene.id, summons: [actor.uuid], point});
   }
   const targets = {};
-  if (["firstStrike","command","detonate"].includes(action)) {
+  if (targetPolicy(def.key,action).required) {
     if (!scene || scene !== globalThis.canvas?.scene) return;
     for (const a of chosen) {
-      const single = def.key === "hand" || (action !== "detonate" && summonState(a)?.mode === "ballista");
+      const {single}=targetPolicy(def.key,action,summonState(a)?.mode);
       const ids = await pickSceneTargets({sceneId: scene.id, title: a.name, max: single ? 1 : scene.tokens.size},
         chosen.length === 1);
       if (!ids?.length || scene !== globalThis.canvas?.scene) return;
       targets[a.id] = ids;
     }
   }
-  return sendSummon(item, action, {sceneId: scene?.id, summons: chosen.map(a => a.uuid), mode, targets, castRequest, manualHand: def.key === "hand" && action === "command"});
+  return sendSummon(item, action, {sceneId: scene?.id, summons: chosen.map(a => a.uuid), mode, targets, castRequest, manualHand:selection(action).manual});
 }

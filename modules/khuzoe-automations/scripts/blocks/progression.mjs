@@ -34,12 +34,12 @@ add([204],"survivor","turn.start",guard(wounded),
  step("set",{value:calc("add",5,i("con"))},"value"),
  step("hp.restore",{amount:ref("value"),type:"healing"},null,above(ref("value"))));
 add([728],"protector","turn.end",guard(wounded),
- step("dice.roll",{number:1,faces:6,bonus:calc("floor",half(i("level")))},"rolled"),
+ step("dice.roll",{row:728,number:1,faces:6,bonus:calc("floor",half(i("level")))},"rolled"),
  step("hp.restore",{amount:ref("rolled"),type:"healing"}));
 add([895],"heroic","turn.start",guard(calc("not",i("inspired"))),step("inspiration.grant"));
-add([1240],"dread","rest.complete",guard(i("available")),step("resource.restore",{amount:1}));
+add([1240],"dread","rest.complete",guard(i("available")),step("resource.restore",{row:1238,amount:1}));
 add([1266],"mark","spell.finish",guard(eq(i("spell"),"huntersmark")),
- step("dice.roll",{number:1,faces:10,bonus:i("level")},"rolled"),
+ step("dice.roll",{row:1266,number:1,faces:10,bonus:i("level")},"rolled"),
  step("hp.restore",{amount:ref("rolled"),type:"temphp"}));
 add([116,1048],"divination","slot.spent",guard(all(eq(i("school"),"div"),above(i("level"),1))),
  step("slot.choose",{minimum:1,maximum:calc("min",5,calc("sub",i("level"),1)),missing:true},"picked"),
@@ -56,10 +56,10 @@ add([203,537],"critical","attack.prepare",
  result(calc("if",i("immune"),21,calc("if",all(i("weapon"),i("improved")),18,calc("if",i("marked"),19,null)))));
 add([268],"necrotic","damage.resistance",result(all(i("spell"),eq(i("class"),"cleric"))));
 add([909],"evocation","spell.damage",guard(all(eq(i("class"),"wizard"),eq(i("school"),"evo"))),
- step("event.claim",{scope:"workflow"},"first"),step("roll.bonus",{value:i("int")},null,ref("first")));
+ step("event.claim",{scope:"workflow",id:909},"first"),step("roll.bonus",{value:i("int")},null,ref("first")));
 add([481,1208],"spirits","spell.damage",guard(eq(i("class"),"bard")),
- step("event.claim",{scope:"workflow"},"first"),guard(ref("first")),
- step("event.claim",{scope:"turn"},"fresh",all(i("limited"),above(i("level")))),
+ step("event.claim",{scope:"workflow",id:481},"first"),guard(ref("first")),
+ step("event.claim",{scope:"turn",id:"spirits"},"fresh",all(i("limited"),above(i("level")))),
  step("roll.bonus",{value:"1d6"},null,any(calc("not",i("limited")),ref("fresh"))));
 // Choice grants apply only to derived fields. Programs consume the recorded
 // selections, with no compendium or live actor dependency.
@@ -103,6 +103,16 @@ passive([137,267],"used","activity.after",result({
 passive([104],"precision","attack.after",result(all(is(104),i("hit"),not(i("prepaid")))));
 passive([71,266,59,267],"rest","rest.complete",result({
   spells:is(71),expertise:all(i("long"),is(266)),card:all(i("long"),is(59)),protected:all(i("long"),is(267))}));
+const castRows=talentData.filter(d=>/\b(freecast|markSlot|ritual|playCard|reactspell|genie|mistEscape)\b/.test(d.recipe??"")).map(d=>d.row);
+const countedRows=talentData.filter(d=>/\b(sunlight|lastStand|infuse)\b/.test(d.recipe??"")).map(d=>d.row);
+passive([...new Set([...castRows,...countedRows,71])],"charge","rest.balance",
+ result(when(all(above(i("spent")),any(i("long"),eq(i("period"),"sr"))),0,null)));
+const marked=eq(i("kind"),"markSlot");
+passive(castRows,"spellSources","talent.spells",result({
+  names:when(marked,i("expanded"),calc("coalesce",i("chosen"),i("defaults"))),
+  columns:when(marked,["spells","expanded"],[]),
+  expired:all(eq(i("kind"),"playCard"),not(eq(i("until"),null)),calc("lte",i("until"),i("now")))
+}));
 passive([98,134],"start","combat.start",
  ...[98,134].map(key=>step("resource.restore",{row:key,amount:1},null,has(key))));
 passive([227],"daylight","turn.start",
@@ -125,7 +135,7 @@ add([794,795,1264],"bypass","damage.resistance",result({
  fire:any(has(794),all(has(795),i("spell"))),halve:all(has(794),i("immune"),not(i("ignored"))),
  cold:all(has(1264),any(i("weapon"),i("ranger")))}));
 add([841],"abjuration","spell.finish",guard(eq(i("school"),"abj")),
- step("resource.restore",{amount:calc("mul",i("level"),2)}));
+ step("resource.restore",{row:841,amount:calc("mul",i("level"),2)}));
 const additions=[
  [10,all(i("alchemy"),eq(i("class"),"artificer"),includes(["healing","acid","fire","necrotic","poison"],i("type"))),calc("max",1,i("int"))],
  [106,all(i("wildfire"),eq(i("class"),"druid"),includes(["healing","fire"],i("type"))),"1d8"],

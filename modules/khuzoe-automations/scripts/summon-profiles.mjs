@@ -1,4 +1,5 @@
 import {legacy} from "./blocks/legacy-classes.mjs";
+import {companion} from "./blocks/companions.mjs";
 import {updateDocumentSafely} from "./cat-compat.mjs";
 import {appliedRules} from "./editions.mjs";
 import {artificerLevel} from "./armorer.mjs";
@@ -74,15 +75,23 @@ export function prepareSummonUpdate(item, changes) {
   for (const field of ["description", "method", "prepared", "preparation", "materials", "sourceClass"]) {
     if (old.system[field] !== undefined) changes.system[field] = structuredClone(old.system[field]);
   }
-  if (def.key === "cannon" || def.key === "nythera") {
-    changes.system.uses = {max: String(def.key === "nythera" ? 1 : cannonFreeMax(item.actor)),
-      spent: Number(old.system.uses?.spent ?? 0), recovery: [{period: "lr", type: "recoverAll"}]};
+  const {recovery}=batchProfile(item.actor,def.key);
+  if (recovery) {
+    changes.system.uses = {max: String(recovery.max),
+      spent: Number(old.system.uses?.spent ?? 0), recovery: [{period: recovery.period, type: "recoverAll"}]};
   } else if (old.system.uses) changes.system.uses = structuredClone(old.system.uses);
 }
 
-export const cannonFreeMax = actor => feature(actor, "Sistema Elettrico Ridondante") ? 2 : 1;
-export const cannonsPerAction = actor => feature(actor, "Fortified Position", "Posizione Fortificata") ? 2 : 1;
-export const cannonModes = actor => Object.keys(modes).filter(k => k !== "lightning" || feature(actor, "Accelleratore di Protoni", "Acceleratore di Protoni"));
+const turretFacts=actor=>({
+  redundant:!!feature(actor,"Sistema Elettrico Ridondante"),
+  fortified:!!feature(actor,"Fortified Position","Posizione Fortificata"),
+  accelerator:!!feature(actor,"Accelleratore di Protoni","Acceleratore di Protoni")
+});
+export const batchProfile=(actor,kind,maximum=null)=>companion("batch",{kind,maximum,...(kind==="cannon"?turretFacts(actor):{})});
+const turret=actor=>companion("turret",turretFacts(actor));
+export const cannonFreeMax = actor => turret(actor).free;
+export const cannonsPerAction = actor => turret(actor).perAction;
+export const cannonModes = actor => turret(actor).modes;
 export function cannonPool(actor, fallback) {
   return values(actor.items).find(i => slug(i.name) === "create-eldritch-cannon") ?? feature(actor, "create-eldritch-cannon", "eldritch-cannon") ?? fallback;
 }

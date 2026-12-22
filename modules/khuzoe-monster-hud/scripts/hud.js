@@ -751,14 +751,13 @@ export class MonsterHudController {
   }
 
   async #toggleNameVisibility(tokenDocument) {
+    if (!game.user?.isGM) return;
     const modes = globalThis.CONST?.TOKEN_DISPLAY_MODES;
     const hover = modes?.HOVER ?? 30;
     const ownerHover = modes?.OWNER_HOVER ?? 20;
     const displayName = tokenDocument.displayName === hover ? ownerHover : hover;
-    await tokenDocument.update({ displayName }, {
-      khuzoeMonsterHud: true,
-      criptaWikiSyncCommand: true
-    });
+    // This is a GM edit. Wiki Sync ignores updates marked as its own commands.
+    await tokenDocument.update({ displayName }, { khuzoeMonsterHud: true });
     this.requestRender();
   }
 

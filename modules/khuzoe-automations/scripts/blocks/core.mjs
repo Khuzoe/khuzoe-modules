@@ -121,19 +121,32 @@ function program(rule, allow) {
   fields(rule,["id","on","steps"],"regola");
   name(rule.id); name(rule.on);
   const known=new Set(["input"]), reads=new Set(), needs=new Set();
+  let pending=false,transactional=false;
   check(Array.isArray(rule.steps) && rule.steps.length>0 && rule.steps.length<=128, "passaggi · "+rule.id);
   const steps=rule.steps.map((s,i)=>{
     const label=rule.id+" #"+(i+1);
-    fields(s,["op","args","as","when"],label);
+    fields(s,["op","args","as","when","rollback","commit"],label);
     const op=name(s.op), args=own(s,"args")?s.args:{};
     check(object(args) && !own(args,"$ref") && !own(args,"$calc"),"argomenti · "+label);
     if (builtins.has(op)) {
+      check(!own(s,"rollback")&&!own(s,"commit"),"transazione · "+label);
       const keys=builtins.get(op);
       fields(args,keys,label);
       check(own(args,keys[0]) && ((op==="set")===own(s,"as")), "blocco · "+label);
     } else {
       check(!allow || allow.has(op),"operazione non autorizzata · "+op);
       needs.add(op);
+      if(own(s,"rollback")){
+        const undo=name(s.rollback);
+        check(!pending&&!own(s,"commit")&&!builtins.has(undo)&&undo!=="program.run","compensazione · "+label);
+        check(!allow||allow.has(undo),"operazione non autorizzata · "+undo);
+        needs.add(undo);
+        pending=transactional=true;
+      }
+      if(own(s,"commit")){
+        check(pending&&s.commit===true&&!own(s,"when"),"conferma · "+label);
+        pending=false;
+      }
     }
     const when=own(s,"when")?expr(s.when,known,reads):null;
     const run=op==="guard"?expr(args.test,known,reads):expr(args,known,reads);
@@ -142,8 +155,9 @@ function program(rule, allow) {
       check(typeof s.as==="string" && variable.test(s.as) && !forbidden.has(s.as) && !known.has(s.as),"variabile · "+label);
       known.add(s.as);
     }
-    return {op,when,run,otherwise,as:s.as};
+    return {op,when,run,otherwise,as:s.as,rollback:s.rollback,commit:s.commit};
   });
+  check(!pending,"conferma mancante · "+rule.id);
   const contract=data({id:rule.id,on:rule.on,inputs:[...reads],ports:[...needs]});
   function start(input,ports,sync,options) {
     const env=Object.create(null),handlers=new Map();
@@ -156,7 +170,7 @@ function program(rule, allow) {
       check(!sync || fn.constructor?.name!=="AsyncFunction","adattatore asincrono · "+key);
       handlers.set(key,fn);
     }
-    let i=0;
+    let i=0,undo;
     function advance() {
       while(i<steps.length) {
         options?.signal?.throwIfAborted();
@@ -169,8 +183,15 @@ function program(rule, allow) {
         }
         if(op==="return")return data(args.value);
         if(op==="set"){env[as]=data(args.value);continue;}
-        const accept=result=>{if(as)env[as]=data(result===undefined?null:result);};
-        const result=handlers.get(op)(data(args));
+        const payload=data(args);
+        options?.beforeCall?.({program:rule.id,step:i-1,op,as});
+        const accept=result=>{
+          // A receipt belongs to this invocation, including nested programs.
+          if(step.rollback&&result)undo=()=>handlers.get(step.rollback)(payload);
+          if(step.commit&&result!==false)undo=undefined;
+          if(as)env[as]=data(result===undefined?null:result);
+        };
+        const result=handlers.get(op)(payload);
         if(result && typeof result.then==="function"){
           check(!sync,"risposta asincrona · "+op);
           return Promise.resolve(result).then(value=>{accept(value);return advance();});
@@ -178,7 +199,17 @@ function program(rule, allow) {
         accept(result);
       }
     }
-    return advance();
+    if(!transactional)return advance();
+    // A guard, an exception or an aborted signal can all leave a payment
+    // pending. Cleanup must finish even when the signal is already aborted.
+    if(sync){
+      try{return advance();}
+      finally{
+        const rollback=undo?.();
+        check(typeof rollback?.then!=="function","compensazione asincrona");
+      }
+    }
+    return (async()=>{try{return await advance();}finally{if(undo)await undo();}})();
   }
   return {contract,start};
 }

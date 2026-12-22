@@ -11,6 +11,7 @@ import {subclass,subclassSheet} from "./subclass-model.mjs";
 import {actionPlan} from "./class-model.mjs";
 const scope="khuzoe-automations";
 let enabled=()=>false, index, available=true;
+export const canPrepareSheet=()=>enabled()&&available;
 const types={spell:"spell",equipment:"gear",weapon:"gear",consumable:"gear",tool:"gear",loot:"gear",feat:"feat",background:"background"};
 // Some entries have only a sheet recipe (uses, activities or passive effects).
 for(const key of keys()){
@@ -189,19 +190,22 @@ export function featOptions(item){
  return {current:choices[0]?.flags?.[scope]?.sheetChoice,limit:spec.limit,save:spec.save,
    values:spec.from.map(id=>[abilityNames[id],id])};
 }
+export function featChoiceEffect(item,id,options=featOptions(item)){
+ if(!options||!options.values.some(entry=>entry[1]===id))throw Error("Talento non disponibile o scelta non valida.");
+ const changes=[...(options.limit>20?[...change(["ceiling",id,options.limit])]:[]),...change(["ability",id,1]),...(options.save?change(["saveProficiency",id]):[])];
+ return {name:item.name+" · "+abilityNames[id],type:"base",img:item.img,transfer:true,
+    system:{changes},flags:{[scope]:{sheetChoice:id}}};
+}
 export function chooseFeat(item,id){
  return withDocumentLock(item,"complete",async()=>{
    const options=featOptions(item);
-   if(!options||!options.values.some(entry=>entry[1]===id))throw Error("Talento non disponibile o scelta non valida.");
+   const effect=featChoiceEffect(item,id,options);
    const previous=ownedChoices(item)[0];
    if(previous&&options.current===id)return;
-   const changes=[...(options.limit>20?[...change(["ceiling",id,options.limit])]:[]),...change(["ability",id,1]),...(options.save?change(["saveProficiency",id]):[])];
-   const name=item.name+" · "+abilityNames[id];
    if(previous){
-     await previous.update({name,"system.changes":changes,["flags."+scope+".sheetChoice"]:id});
+     await previous.update({name:effect.name,"system.changes":effect.system.changes,["flags."+scope+".sheetChoice"]:id});
    }else{
-     await item.createEmbeddedDocuments("ActiveEffect",[{name,type:"base",img:item.img,transfer:true,
-       system:{changes},flags:{[scope]:{sheetChoice:id}}}]);
+     await item.createEmbeddedDocuments("ActiveEffect",[effect]);
    }
  });
 }

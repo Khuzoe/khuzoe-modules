@@ -11,6 +11,7 @@ import {receiveSwap} from "./mf-swap.mjs";
 import {halfCover,gearSave} from "./mf-gear-passive.mjs";
 import {nanissHealing} from "./mf-npc-healing.mjs";
 import {resolveQueuedNpcDamageTransfers} from "./homebrew-npcs.mjs";
+import {decide} from "./blocks/form-events.mjs";
 
 let installed=false;
 export function installCampaign() {
@@ -31,13 +32,15 @@ export function installCampaign() {
   for(const [id,fn] of Object.entries({mfSwap:receiveSwap,mfNpc:receiveNpc,mfGear:receiveGear,mfLila:receiveLila,mfVa:receiveVa}))
     mechanics.command(id,fn);
   for(const fn of [registerVa,registerNpc,registerMfGear,registerLila])fn();
-  // Preserve priority and stop offering defenses once all damage has been absorbed.
+  const defenses={bond:vaDamage,equipment:gearDamage,share:lilaDamage,survival:gearLast};
   listen("midi-qol.preTargetDamageApplication",async(token,{workflow:w,damageItem:d}={})=>{
     const t=token?.document??token;
-    if(!w||!t?.actor||!d||w.aborted||w.workflowOptions?.khuzoeUnreducible||w.workflowOptions?.khuzoeDamageTransfer)return;
-    for(const check of [vaDamage,gearDamage,lilaDamage,gearLast]){
-      if(w.aborted||d.totalDamage===0)break;
-      try{await check(w,t,d);}catch(e){console.error("Khuzoe | Difesa",e);khuzoeLog.warn("Verifica la difesa sulla scheda.");}
+    if(!w||!t?.actor||!d)return;
+    const queue=decide("defense.queue",{aborted:!!w.aborted,unreducible:!!w.workflowOptions?.khuzoeUnreducible,
+      transfer:!!w.workflowOptions?.khuzoeDamageTransfer});
+    for(const key of queue){
+      if(!decide("defense.next",{aborted:!!w.aborted,remaining:Number.isFinite(d.totalDamage)?d.totalDamage:null}))break;
+      try{await defenses[key](w,t,d);}catch(e){console.error("Khuzoe | Difesa",e);khuzoeLog.warn("Verifica la difesa sulla scheda.");}
     }
   });
 }

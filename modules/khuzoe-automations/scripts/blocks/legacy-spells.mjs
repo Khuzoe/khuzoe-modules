@@ -101,6 +101,11 @@ add("crown-of-stars.light","resource.changed",
   set("strong",calc("gte",i("motes"),4)),
   result({bright:calc("mul",i("units"),pick(ref("strong"),30,0)),
     dim:calc("mul",i("units"),pick(ref("strong"),60,pick(positive(i("motes")),30,0)))}));
+const wallHeights=[20,15,10,5];
+add("wall-of-fire.geometry","area.configure",result({
+  thickness:1,depth:10,baseLevel:4,defaultDc:10,
+  lengths:[60,55,50,45,40,35,30,25,...wallHeights],diameters:wallHeights,heights:wallHeights
+}));
 add("wall-of-fire","region.trigger",
   guard(not(i("duplicate")),false),
   step("activity.roll",{level:calc("max",4,i("level")),autoDamage:true,fast:true},"rolled"),

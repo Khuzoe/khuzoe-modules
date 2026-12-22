@@ -20,9 +20,9 @@ export function grantPassives(actor,tokens,facts){
   "trait.add":({key,value})=>{s.traits?.[key]?.value?.add?.(value);},
   "resistance.bypass":({type})=>{s.traits?.dr?.bypasses?.add?.(type);},
   "armor.bonus":({amount})=>add(ac,"bonus",amount),
-  "armor.mode":({value})=>{
+  "armor.mode":({value,formula})=>{
     if(!ac)return;
-    if(value==="charismatic"){ac.calc="custom";ac.formula="10 + @abilities.dex.mod + @abilities.cha.mod";}
+    if(formula){ac.calc="custom";ac.formula=[formula.base,...formula.modifiers.map(k=>"@abilities."+k+".mod")].join(" + ");}
     else ac.calc=value;
   },
   "initiative.bonus":({amount})=>add(init,"bonus",amount),

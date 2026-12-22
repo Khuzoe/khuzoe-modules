@@ -15,7 +15,6 @@ const EFFECT = "khuzoe-arcane-ward";
 const values = collection => Array.from(collection?.contents ?? collection?.values?.() ?? (Array.isArray(collection) ? collection : Object.values(collection ?? {})));
 const clone = value => globalThis.foundry?.utils?.deepClone?.(value) ?? structuredClone(value);
 const uuid = () => globalThis.crypto.randomUUID();
-const excluded = new Set(["healing", "temphp", "maximum", "vitality", "midi-none"]);
 export const ARCANE_WARD_AUTOMATION = Object.freeze({
   source: MODULE, type: "feat", identifier: IDENTIFIER, rules: "2014", version: RELEASE_VERSION,
   name: "Arcane Ward", uuid: "Compendium.khuzoe-automations.KhuzoeClassFeatures2014.Item.KhzArcaneWard001",
@@ -134,17 +133,16 @@ function ignores(options, key, type) {
   const entry = options.ignore?.[key];
   return options.ignore === true || entry === true || entry?.has?.(type) || (Array.isArray(entry) && entry.includes(type));
 }
-export function beforeWardDamage(damage, options = {}) {
-  let amount = Number(damage.value ?? 0);
-  if (!(amount > 0) || excluded.has(damage.type) || options.only === "healing") return 0;
+function wardIncoming(damage, options) {
   const midi = options.midi;
-  if (midi && options.ignore !== true) {
-    const superSaver = midi.superSaver && !ignores(options, "superSaver", damage.type);
-    if (midi.saved && !ignores(options, "saved", damage.type)) amount *= superSaver ? 0
-      : midi.superSaver ? (combatService()?.configSettings?.().defaultSaveMultiplier ?? 0.5) : midi.saveMultiplier ?? 1;
-    else if (superSaver) amount *= combatService()?.configSettings?.().defaultSaveMultiplier ?? 0.5;
-  }
-  return Math.max(0, Math.floor(amount * Number(options.multiplier ?? 1)));
+  return legacy("ward.incoming",{amount:Number(damage.value??0)||0,type:damage.type??null,healing:options.only==="healing",
+    saved:!!midi?.saved,superSaver:!!midi?.superSaver,ignore:options.ignore===true,
+    skipSaved:!!ignores(options,"saved",damage.type),skipSuper:!!ignores(options,"superSaver",damage.type),
+    defaultSave:midi?.superSaver?combatService()?.configSettings?.().defaultSaveMultiplier??null:null,
+    saveMultiplier:midi?.saveMultiplier==null?null:Number(midi.saveMultiplier),multiplier:Number(options.multiplier??1)});
+}
+export function beforeWardDamage(damage, options = {}) {
+  return wardIncoming(damage,options)??0;
 }
 function summaries(details) {
   return details.reduce((result, damage) => {
@@ -162,8 +160,8 @@ export function calculateWardDamage(actor, chunks, points = wardPoints(actor)) {
     const options = unpack(chunk.options ?? {});
     const remaining = chunk.damages.map(entry => {
       const damage = unpack(entry);
-      if (excluded.has(damage.type) || Number(damage.value) <= 0 || options.only === "healing") return damage;
-      const incoming = beforeWardDamage(damage, options);
+      const incoming=wardIncoming(damage,options);
+      if(incoming===null)return damage;
       const part=legacy("ward.absorb",{available,incoming});
       available=part.available;
       absorbed+=part.absorbed;
@@ -209,11 +207,9 @@ function damageChunks(ditem) {
 }
 function hpUpdates(actor, amount, temp = 0, tempMax = 0) {
   const hp = actor.system.attributes.hp;
-  amount = Math.trunc(amount);
-  const deltaTemp = amount > 0 ? Math.min(Number(hp.temp ?? 0), amount) : 0;
-  const maximum = Number(hp.max) + Number(hp.tempmax ?? 0) - tempMax;
-  return {"system.attributes.hp.value": Math.max(0, Math.min(maximum, Number(hp.value) - (amount - deltaTemp))),
-    "system.attributes.hp.temp": Math.max(0, Number(hp.temp ?? 0) - deltaTemp, temp)};
+  const result=legacy("ward.health",{amount,hp:Number(hp.value),temporary:Number(hp.temp??0),
+    maximum:Number(hp.max)+Number(hp.tempmax??0),lostMaximum:tempMax,granted:temp});
+  return {"system.attributes.hp.value":result.hp,"system.attributes.hp.temp":result.temporary};
 }
 export function wardDamagePreview({workflow, targetToken, sourceToken, ditem, document} = {}) {
   const actor = document?.actor ?? targetToken?.actor ?? sourceToken?.actor;

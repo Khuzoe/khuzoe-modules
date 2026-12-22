@@ -1,4 +1,5 @@
 import {plans} from "./blocks/combat.mjs";
+import {response} from "./blocks/response-events.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {combat as combatService} from "./runtime/combat-provider.mjs";
 import {toolkit} from "./runtime/provider.mjs";
@@ -15,14 +16,6 @@ const UUID = "Compendium.khuzoe-automations.KhuzoeClassFeatures2014.Item.KhzSton
 
 const useQueues = new Map();
 const handledDamageItems = new WeakMap();
-const INCAPACITATING_STATUSES = new Set([
-  "dead",
-  "incapacitated",
-  "paralyzed",
-  "petrified",
-  "stunned",
-  "unconscious"
-]);
 
 export const GOLIATH_IDS = Object.freeze({stonesEndurance: IDENTIFIER});
 
@@ -52,8 +45,7 @@ function incomingDamage(ditem) {
 }
 
 export function stonesEnduranceReduction(rollTotal, damage) {
-  const rolled = Math.max(0, Math.floor(Number(rollTotal) || 0));
-  return Math.min(Math.max(0, Number(damage) || 0), rolled);
+  return plans.runSync("combat.stoneReduction",{rolled:Number(rollTotal)||0,amount:Number(damage)||0});
 }
 
 function usesRemaining(item) {
@@ -67,9 +59,9 @@ function usesRemaining(item) {
 
 function actorCanReact(actor) {
   if (!actor || typeof combatService()?.setReactionUsed !== "function") return false;
-  if (toolkit().utils.actorUtils.hasUsedReaction(actor)) return false;
-  if (Number(actor?.system?.attributes?.hp?.value ?? 1) <= 0) return false;
-  return !values(actor?.statuses).some(status => INCAPACITATING_STATUSES.has(String(status)));
+  const hp=Number(actor.system?.attributes?.hp?.value??1);
+  return Number.isFinite(hp)&&response("ready",{hp,statuses:values(actor.statuses).map(String),
+    spent:!!toolkit().utils.actorUtils.hasUsedReaction(actor),rune:false});
 }
 
 function damageItemWasHandled(ditem, document) {

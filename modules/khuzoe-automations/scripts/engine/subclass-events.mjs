@@ -1,9 +1,8 @@
 import {values,norm,scope,mod,prof,spellClass,turnKey} from "./class-model.mjs";
 import {plans as progression} from "../blocks/progression.mjs";
+import {plans as effects} from "../blocks/effect-events.mjs";
 import {grantPassives} from "./grants.mjs";
-import {passiveEvents} from "../blocks/grants.mjs";
 import {rank,subclass,subChoices,feats,setSubclassPolicy} from "./subclass-model.mjs";
-import {tagged} from "./subclass-effects.mjs";
 import {recover,left,exchange} from "./class-resources.mjs";
 import {live,state,discard,choose,throwDice} from "./spell-tools.mjs";
 import {restoreActor} from "./restoration.mjs";
@@ -15,13 +14,49 @@ export {feats};
 const add=(obj,k,n)=>{if(obj&&n)obj[k]=obj[k]?obj[k]+" + "+n:String(n);};
 const floor=(obj,k,n)=>{if(obj&&!(Number(obj[k])>=n))obj[k]=n;};
 const concentration=a=>values(a?.concentration?.items);
-export function subclassConcentration(a){
- if(!feats(a).has(333))return false;
- const active=concentration(a);
- return progression.runSync("progress.conjuration",{count:active.length,allConjuration:active.every(it=>it.system?.school==="con")});
+const string=x=>typeof x==="string"?x:null;
+const names=x=>values(x).filter(t=>typeof t==="string");
+const readLevel=a=>({class:cls})=>rank(a,{cls});
+function* active(a){
+ for(const e of values(a?.effects)){
+   const data=state(e);
+   if(Array.isArray(data?.subTags)&&live(e))yield {e,data};
+ }
 }
-export const subclassAvoidance=(w,a)=>enabled()&&!!tagged(a,"spellavoid")&&!a?.statuses?.has("incapacitated")&&(w?.item?.type==="spell"||w?.item?.system?.properties?.has?.("mgc"));
-export const subclassEvasion=a=>enabled()&&!!(feats(a).has(864)||tagged(a,"evade"));
+function tags(a){
+ const result=new Set();
+ for(const {data} of active(a)){
+   for(const tag of data.subTags)if(typeof tag==="string")result.add(tag);
+ }
+ return [...result];
+}
+// Keep only JSON fields that describe a modifier. Never send live effects or
+// actor documents to the execution engine. The compatibility hooks for rolls
+// use the last active copy of a tag, the turn hook uses the first.
+function modifiers(a,first=false){
+ const details=Object.create(null);
+ for(const {data} of active(a)){
+   const fact={};
+   if(typeof data.creator==="string")fact.creator=data.creator;
+   if(Number.isFinite(data.subKey))fact.subKey=data.subKey;
+   if(typeof data.element==="string")fact.element=data.element;
+   if(Number.isFinite(data.regen))fact.regen=data.regen;
+   if(Number(data.bardDie)>0&&Number.isFinite(Number(data.bardDie)))fact.bardDie=Number(data.bardDie);
+   if(Array.isArray(data.maxTypes))fact.maxTypes=names(data.maxTypes);
+   for(const tag of data.subTags){
+     if(typeof tag!=="string"||["__proto__","prototype","constructor"].includes(tag))continue;
+     if(!first||!Object.hasOwn(details,tag))details[tag]=fact;
+   }
+ }
+ return {tags:Object.keys(details),details};
+}
+export function subclassConcentration(a){
+ return effects.evaluate("effects.concentration",{features:[...feats(a).keys()],schools:concentration(a).map(it=>string(it.system?.school))});
+}
+export const subclassAvoidance=(w,a)=>enabled()&&effects.evaluate("effects.avoidance",{
+ tags:tags(a),statuses:names(a?.statuses),item:string(w?.item?.type),magical:!!w?.item?.system?.properties?.has?.("mgc")
+});
+export const subclassEvasion=a=>enabled()&&effects.evaluate("effects.evasion",{features:[...feats(a).keys()],tags:tags(a)});
 export function prepareSubclass(a){
  const f=feats(a);
  if(!f.size)return;
@@ -45,229 +80,167 @@ export function prepareSubclass(a){
      element:c.element??null,style:c.style??null,equipped:!!gear?.system.equipped,equipment:gear?.type==="equipment",
      magic:!!gear?.system.armor?.magicalBonus},grants);
  }
- for(const key of [143,503,502,122,202,245,1252,862,879])if(f.has(key))tokens.add(passiveEvents[key]);
+ const {levelSource,allowShield}=effects.runSync("effects.passives",{features:[...f.keys()]},{"passive.add":({tag})=>{tokens.add(tag);}});
  grantPassives(a,tokens,{
-   heavy,bare,shield,allowShield:f.has(1252),
+   heavy,bare,shield,allowShield,
    get concentrating(){return concentration(a).length>0;},
-   get level(){return rank(a,subclass(f.get(245)));}
+   get level(){return levelSource?rank(a,subclass(f.get(levelSource))):0;}
  });
 }
-function onceTurn(a,key){
- const turn=turnKey();
- if(!turn)return true;
- if(!once.has(a))once.set(a,new Map());
- if(once.get(a).get(key)===turn)return false;
- once.get(a).set(key,turn);return true;
+function claim(owner,key,instance){
+ if(!owner||!instance)return true;
+ if(!once.has(owner))once.set(owner,new Map());
+ if(once.get(owner).get(key)===instance)return false;
+ once.get(owner).set(key,instance);
+ return true;
 }
 function roll(kind,c){
  const r=c?.rolls?.[0],act=c?.subject,w=c?.workflow??act?.workflow;
  const it=act?.item,a=it?.actor??act;
  if(!enabled()||!r||!a?.system||rolled.has(c)||w?.aborted||w?.workflowOptions?.khuzoeInternalActivity)return;
  rolled.add(c);
- const f=feats(a),o=r.options??={},p=r.parts??=[],k=c.ability??c.abilityId??act.ability??a.system.skills?.[c.skill]?.ability;
- const effects=new Map();
- for(const e of values(a.effects)){
-    const tags=state(e)?.subTags;
-    if(tags&&live(e))for(const tag of tags)effects.set(tag,e);
- }
- const has=n=>f.has(n),specific=n=>subChoices(f.get(n)),trait=k=>effects.get(k);
- const skill=c.skill??c.skillId,bonus=n=>{if(n)p.push(String(n));};
+ const f=feats(a),o=r.options??={},p=r.parts??=[];
+ const ability=string(c.ability??c.abilityId??act.ability??a.system.skills?.[c.skill]?.ability),skill=string(c.skill??c.skillId);
+ const source=c.item??w?.item;
  const to=values(w?.targets??globalThis.game?.user?.targets).map(t=>t.actor).filter(Boolean);
- const target=to.length===1?to[0]:null;
- const weapon=it?.type==="weapon",spell=it?.type==="spell",cls=spellClass(it);
- const match=(n)=>it?.id&&specific(n).item===it.id;
- const cha=mod(a,"cha"),int=mod(a,"int"),wis=mod(a,"wis");
- const crit=n=>{if(o.critical==null||typeof o.critical==="object")(o.critical??={}).threshold=Math.min(n,o.critical?.threshold??20);};
- if(kind!=="damage"){
-   if(trait("normal")){o.advantage=false;o.disadvantage=false;}
-   if(trait("trance")&&["save","check","skill","attack"].includes(kind)){o.minimum=Math.max(10,o.minimum??0);o.advantage=o.disadvantage=false;}
-   if(trait("bond")&&onceTurn(a,"bond"))bonus("1d4");
+ const target=to[0];
+ const choices={};
+ for(const [row,feat] of f){
+   const selected=subChoices(feat);
+   if(!selected.item&&!selected.style&&!selected.element)continue;
+   choices[row]={matched:!!it?.id&&selected.item===it.id,owned:!!a.items?.has?.(selected.item),
+     style:string(selected.style),element:string(selected.element)};
  }
- if(kind==="save"||kind==="concentration"){
-   const source=c.item??w?.item;
-   const against=id=>c.condition===id||values(source?.effects).some(e=>e.statuses?.has?.(id));
-   if(trait("corona")&&source?.type==="spell"&&values(w?.activity?.damage?.parts??c.activity?.damage?.parts).some(p=>values(p.types).some(k=>["fire","radiant"].includes(k))))o.disadvantage=true;
-   if([329,1045,147,1120,240,717].some(has)&&progression.runSync("progress.save",{
-     features:[...f.keys()],spell:source?.type==="spell",fear:against("frightened"),charm:against("charmed"),
-     stun:against("stunned"),paralysis:against("paralyzed")
-   }))o.advantage=true;
-   if(has(122)&&concentration(a).length)bonus(2);
-   if(trait("brave")&&against("frightened"))o.advantage=true;
-   if(kind==="concentration"||c.concentration){
-     if(trait("bladesong"))bonus(Math.max(1,int));
-     if(trait("dragonchecks"))o.minimum=Math.max(10,o.minimum??0);
-   }
-   if(trait("curse"+k))o.disadvantage=true;
-   return;
- }
- if(kind==="check"||kind==="skill"){
-   if([468,600,422].some(has)){
-     const grant=progression.runSync("progress.skill",{skill:typeof skill==="string"?skill:null,features:[...f.keys()]});
-     if(grant.advantage)o.advantage=true;
-     if(grant.minimum)o.minimum=Math.max(grant.minimum,o.minimum??0);
-   }
-   if(trait("mentaldie")&&["int","wis","cha"].includes(k))bonus("1d"+state(trait("mentaldie")).bardDie);
-   if(trait("dragonchecks")&&["int","wis"].includes(k))o.minimum=Math.max(10,o.minimum??0);
-   if([202,595,749].some(has))progression.runSync("progress.ability",{features:[...f.keys()],ability:typeof k==="string"?k:null,
-     trained:safeskill(a,skill)>0||!!c.proficient,proficiency:prof(a),wisdom:wis,skill:typeof skill==="string"?skill:null},{"roll.bonus":({value})=>bonus(value)});
-   return;
- }
- const hex=target&&tagged(target,"hexcurse",a);
- if(weapon&&["str","dex"].includes(k)){
-   const magical=it.system.properties?.has?.("mgc")||it.system.magicalBonus;
-   if([159,431,44,1167].some(has))progression.runSync("progress.weapon",{ability:k,modifier:mod(a,k),cha,int,magical:!!magical,
-     charisma:!!match(159),intelligence:has(431),enchanted:!!match(44),linked:!!match(1167)},{"roll.bonus":({value})=>bonus(value)});
- }
- if(kind==="attack"){
-   const limit=progression.runSync("progress.critical",{immune:!!target&&feats(target).has(537),weapon,
-     improved:has(203),marked:!!(hex||trait("crit"))});
-   if(limit===21){if(o.critical==null||typeof o.critical==="object")(o.critical??={}).threshold=limit;}
-   else if(limit)crit(limit);
-   if(target&&tagged(target,"enmity",a))o.advantage=true;
-   const mark=trait("protect");
-   if(mark&&target&&(state(mark).subKey===1149?target.uuid===state(mark).creator:target.uuid!==state(mark).creator))o.disadvantage=true;
-   if(weapon&&has(200))bonus(progression.runSync("progress.weaponStyle",{style:specific(200).style??null,attack:true,ranged:String(it.system.type?.value).endsWith("R")}));
-   return;
- }
- if(kind!=="damage"||o.type==="temphp")return;
- const healing=o.type==="healing";
- if(!healing&&hex)bonus(prof(a));
- if(weapon){
-   if(progression.runSync("progress.magic",{features:[...f.keys()],bow:!!it.system.type?.baseItem?.includes("bow"),
-     linked:!!match(682),transformed:!!a.isPolymorphed,enchanted:!!match(44)})){
-     if(o.properties?.add)o.properties.add("mgc");
-     else o.properties=[...new Set([...(o.properties??[]),"mgc"])];
-   }
-   if(target&&tagged(target,"prey",a)&&onceTurn(a,"prey"))bonus("1d6");
-   if(trait("planar")){o.type="force";o.types=["force"];bonus(rank(a,{cls:"ranger"})>=11?"2d8":"1d8");}
-   if(trait("grave")){o.type="necrotic";o.types=["necrotic"];if(trait("dread")){const die=String(p[0]).match(/d\d+/)?.[0];if(die)bonus("1"+die);}}
-   if(has(200))bonus(progression.runSync("progress.weaponStyle",{style:specific(200).style??null,damage:true,melee:act.attack?.type?.value==="melee",
-     two:!!it.system.properties?.has?.("two"),weapons:values(a.itemTypes?.weapon).filter(t=>t.system.equipped).length}));
- }
- if(weapon&&trait("forceweapon")){o.type="force";o.types=["force"];}
- if(weapon&&trait("cleaver")&&state(trait("cleaver")).element){
-   o.type=state(trait("cleaver")).element;o.types=[o.type];
- }
- if(!spell)return;
- const first=key=>{if(!w)return true;if(!once.has(w))once.set(w,new Map());const used=once.get(w);if(used.has(key))return false;used.set(key,true);return true;};
- const applyBonus=id=>progression.runSync("progress.damage"+id,{class:cls??null,type:o.type??null,int,cha,
-   alchemy:!!trait("alchemy"),wildfire:!!trait("wildfire"),focus:id===425&&!!a.items?.has?.(specific(425).item),element:specific(246).element??null},
-   {"event.claim":({id})=>first(id),"roll.bonus":({value})=>bonus(value)});
- for(const id of [10,106,425])if(has(id))applyBonus(id);
- if(has(481)&&trait("spirits")||has(1208))progression.runSync("progress.spirits",{
-   class:cls??null,limited:has(1208),level:Number(it.system.level)||0
- },{"event.claim":({scope})=>scope==="workflow"?first(481):onceTurn(a,"spirits"),"roll.bonus":({value})=>bonus(value)});
- if(healing)return;
- if(has(909))progression.runSync("progress.evocation",{class:cls??null,school:it.system.school??null,int},
-   {"event.claim":()=>first(909),"roll.bonus":({value})=>bonus(value)});
- for(const id of [156,248])if(has(id))applyBonus(id);
- const max=state(trait("maximize"))?.maxTypes;
- if(max?.includes(o.type)||max?.includes("all"))o.maximize=true;
- const shift=trait("psychicspell")?"psychic":state(trait("transpose"))?.element;
- if(shift){o.type=shift;o.types=[shift];}
+ const bonus=n=>{if(n)p.push(String(n));};
+ effects.runSync("effects.roll",{
+   kind,features:[...f.keys()],...modifiers(a),ability,skill,choices,
+   owner:string(a.uuid),targetCount:to.length,target:string(target?.uuid),
+   targetEffects:Array.from(active(target),({data})=>({creator:string(data.creator),tags:names(data.subTags)})),
+   targetFeatures:target&&kind==="attack"?[...feats(target).keys()]:[],
+   critical:Number.isFinite(o.critical?.threshold)?o.critical.threshold:null,
+   trained:Number(a.system.skills?.[skill]?.value)>0||!!c.proficient,modifier:mod(a,ability),proficiency:prof(a),
+   int:mod(a,"int"),cha:mod(a,"cha"),wis:mod(a,"wis"),
+   source:string(source?.type),conditions:[string(c.condition),...values(source?.effects).flatMap(e=>names(e.statuses))].filter(Boolean),
+   damageTypes:values(w?.activity?.damage?.parts??c.activity?.damage?.parts).flatMap(part=>names(part.types)),
+   concentrating:!!concentration(a).length,concentration:!!c.concentration,
+   item:string(it?.type),class:spellClass(it),type:string(o.type),level:Number(it?.system?.level)||0,school:string(it?.system?.school),
+   magical:!!(it?.system?.properties?.has?.("mgc")||it?.system?.magicalBonus),transformed:!!a.isPolymorphed,
+   ranged:String(it?.system?.type?.value).endsWith("R"),melee:act.attack?.type?.value==="melee",
+   bow:!!it?.system?.type?.baseItem?.includes?.("bow"),two:!!it?.system?.properties?.has?.("two"),
+   weapons:values(a.itemTypes?.weapon).filter(t=>t.system.equipped).length
+ },{
+   "level.read":readLevel(a),
+   "event.claim":({scope,id})=>scope==="turn"?claim(a,id,turnKey()):claim(w,id,true),
+   "roll.mode":mode=>{Object.assign(o,mode);},
+   "roll.bonus":({value})=>bonus(value),
+   "roll.dice":({number,faces,copyPart})=>{
+     const sides=faces??String(p[copyPart]).match(/d(\d+)/)?.[1];
+     if(sides)bonus(number+"d"+sides);
+   },
+   "roll.minimum":({value})=>{o.minimum=Math.max(value,o.minimum??0);},
+   "roll.critical":({threshold})=>{
+     if(o.critical==null||typeof o.critical==="object")(o.critical??={}).threshold=threshold;
+   },
+   "roll.property":({key})=>{
+     if(o.properties?.add)o.properties.add(key);
+     else o.properties=[...new Set([...(o.properties??[]),key])];
+   },
+   "roll.convert":({type})=>{o.type=type;o.types=[type];},
+   "roll.maximize":({value})=>{o.maximize=value;}
+ });
 }
-const safeskill=(a,id)=>Number(a.system.skills?.[id]?.value??0);
 
 export async function subclassFinished(w){
  if(!enabled()||!w?.item?.actor||w.aborted||seen.has(w))return;
  seen.add(w);
- const item=w.item,a=item.actor,magic=item.type==="spell",hit=w.hitTargets?.size;
- if(!magic&&!w.attackRoll)return;
- for(const e of values(a.effects)){
-   const tags=state(e)?.subTags;
-   if(!tags||!live(e))continue;
-   if(magic&&tags.some(k=>["transpose","psychicspell"].includes(k)||k==="quicken"&&state(e).subKey===509)||magic&&w.damageRolls?.length&&tags.includes("maximize")||hit&&tags.includes("planar"))await discard(e);
+ const item=w.item,a=item.actor;
+ const finish={item:string(item.type),attack:!!w.attackRoll,hit:!!w.hitTargets?.size,damage:!!w.damageRolls?.length};
+ for(const {e,data} of active(a)){
+   if(effects.evaluate("effects.expire",{...finish,tags:names(data.subTags),subKey:Number(data.subKey)||null}))await discard(e);
  }
- if(!magic||!a.isOwner)return;
- const f=feats(a),n=Number(w.castData?.castLevel??item.system.level??0),school=item.system.school;
- const i={item,owner:a,cancelled:()=>w.aborted,instance:w,rule:{id:"subclass"}};
- if(f.has(1266))await progression.run("progress.mark",{spell:norm(item.system.identifier),level:rank(a,{cls:"ranger"})},{
-   "dice.roll":({number,faces,bonus})=>throwDice({...i,item:f.get(1266)},number+"d"+faces+"+"+bonus),
-   "hp.restore":({amount:value,type})=>restoreActor(a,{value,type},w)
+ if(!a.isOwner)return;
+ const f=feats(a),i={item,owner:a,cancelled:()=>w.aborted,instance:w,rule:{id:"subclass"}};
+ let slot;
+ await effects.run("effects.finish",{
+   item:finish.item,features:[...f.keys()],level:Number(w.castData?.castLevel??item.system?.level)||0,
+   identifier:norm(item.system?.identifier),school:string(item.system?.school),
+   consumed:w.activity?.consumption?.spellSlot!==false&&w.usage?.consume?.spellSlot!==false
+ },{
+   "level.read":readLevel(a),
+   "dice.roll":({row,number,faces,bonus})=>throwDice({...i,item:f.get(row)},number+"d"+faces+"+"+bonus),
+   "hp.restore":({amount:value,type})=>restoreActor(a,{value,type},w),
+   "resource.restore":({row,amount})=>recover(a,f.get(row),amount),
+   "slot.choose":async({minimum,maximum,missing})=>{
+     const slots=[];
+     for(let rank=minimum;rank<=maximum;rank++){
+       const key="spell"+rank,s=a.system.spells?.[key];
+       if(s&&(!missing||s.value<s.max))slots.push({key,rank,value:Number(s.value),label:rank+"°"});
+     }
+     slot=await choose(i,"Divinazione Esperta · recupera uno slot",slots);
+     return !!slot;
+   },
+   "slot.restore":({amount})=>exchange(i,null,slot,amount,0)
  });
- if(!n||w.activity?.consumption?.spellSlot===false||w.usage?.consume?.spellSlot===false)return;
- if(f.has(841))await progression.run("progress.abjuration",{school:school??null,level:n},{"resource.restore":({amount})=>recover(a,f.get(841),amount)});
- if(f.has(116)||f.has(1048)){
-   let slot;
-   await progression.run("progress.divination",{school:school??null,level:n},{
-     "slot.choose":async({minimum,maximum})=>{
-       const slots=[];
-       for(let rank=minimum;rank<=maximum;rank++){
-         const key="spell"+rank,s=a.system.spells?.[key];
-         if(s?.value<s?.max)slots.push({key,rank,value:Number(s.value),label:rank+"°"});
-       }
-       slot=await choose(i,"Divinazione Esperta · recupera uno slot",slots);
-       return !!slot;
-     },
-     "slot.restore":({amount})=>exchange(i,null,slot,amount,0)
-   });
- }
 }
 const gm=()=>enabled()&&game.user?.isGM&&(!game.users?.activeGM||game.user===game.users.activeGM);
 async function initiative(c){
  if(!gm())return;
  for(const a of new Set(values(c.combatants).map(t=>t.actor).filter(Boolean))){
-   const f=feats(a);
-   for(const [n,id] of [[108,"combatsuperiority"],[599,"fightingspirit"],[558,"arcaneshot"]]){
-     if(!f.has(n))continue;
-     let pools;
-     await progression.run("progress.recover."+id,{},{
-       "resource.inspect":({pool})=>{
-         pools=values(a.items).filter(t=>norm(t.system.identifier)===pool&&t.system.uses?.max);
-         return {count:pools.length,remaining:pools.length===1?left(pools[0]):null};
-       },
-       "resource.restore":({amount,ceiling})=>recover(a,pools[0],amount,ceiling)
-     });
-   }
+   let pools;
+   await effects.run("effects.init",{features:[...feats(a).keys()]},{
+     "resource.inspect":({pool})=>{
+       pools=values(a.items).filter(t=>norm(t.system.identifier)===pool&&t.system.uses?.max);
+       return {count:pools.length,remaining:pools.length===1?left(pools[0]):null};
+     },
+     "resource.restore":({amount,ceiling})=>recover(a,pools[0],amount,ceiling)
+   });
  }
  await turn(c);
 }
+const health=hp=>({hp:Number(hp?.value)||0,maximum:Number(hp?.effectiveMax??hp?.max)||0});
 async function turn(c){
  if(!gm()||!c.started)return;
  const turn=turnKey(c),a=c.combatant?.actor;
  if(!turn||!a||rounds.get(c)===turn)return;
  rounds.set(c,turn);
- const f=feats(a),hp=a.system.attributes.hp;
- if(f.has(895))await progression.run("progress.heroic",{inspired:!!a.system.attributes.inspiration},{
-   "inspiration.grant":()=>a.update({"system.attributes.inspiration":true})
+ await effects.run("effects.start",{features:[...feats(a).keys()],...modifiers(a,true),...health(a.system.attributes.hp),
+   inspired:!!a.system.attributes.inspiration,con:mod(a,"con")},{
+   "inspiration.grant":()=>a.update({"system.attributes.inspiration":true}),
+   "hp.restore":({amount:value,type})=>restoreActor(a,{value,type},{})
  });
- if(!hp||hp.value<=0)return;
- const regen=state(tagged(a,"regen"))?.regen;
- const heal=async value=>{if(value>0)await restoreActor(a,{value,type:"healing"},{});};
- if(f.has(204))await progression.run("progress.survivor",{hp:hp.value,maximum:hp.effectiveMax??hp.max??0,con:mod(a,"con")},{"hp.restore":({amount})=>heal(amount)});
- if(regen)await heal(regen);
 }
 async function rest(a,result={}){
  if(!enabled()||!a?.isOwner||game.users?.activeGM&&game.user!==game.users.activeGM)return;
  const f=feats(a);
- if(f.has(1240))await progression.run("progress.dread",{available:f.has(1238)},{"resource.restore":({amount})=>recover(a,f.get(1238),amount)});
- for(const it of f.values()){
+ await effects.run("effects.rest",{features:[...f.keys()]},{"resource.restore":({row,amount})=>recover(a,f.get(row),amount)});
+ for(const [row,it] of f){
    const c=subChoices(it);
-   if(c.runes?.length)await it.setFlag(scope,"subChoice.runes",[]);
-   if(result.longRest||result.type==="long"){
-     if(c.portent)await it.unsetFlag(scope,"subChoice.portent");
-     if(c.overchannel)await it.unsetFlag(scope,"subChoice.overchannel");
-     if(c.item&&subclass(it).n===44)await it.unsetFlag(scope,"subChoice.item");
-   }
+   await effects.run("effects.reset",{row,long:!!result.longRest||result.type==="long",runes:!!c.runes?.length,
+     portent:!!c.portent,overchannel:!!c.overchannel,item:!!c.item},{
+     "choice.write":({key,value})=>it.setFlag(scope,"subChoice."+key,structuredClone(value)),
+     "choice.clear":({key})=>it.unsetFlag(scope,"subChoice."+key)
+   });
  }
 }
 function resistance(a,damages,options){
  if(!enabled()||options?.ignore===true)return;
  const item=options?.item??options?.workflow?.item??options?.activity?.item;
  if(!item?.actor)return;
- const f=feats(item.actor),spell=item.type==="spell";
- if(!f.has(794)&&!f.has(795)&&!f.has(1264)&&!f.has(268))return;
- const bypass=progression.runSync("progress.bypass",{features:[...f.keys()],spell,weapon:item.type==="weapon",
-   ranger:f.has(1264)&&(spellClass(item)==="ranger"||subclass(item)?.cls==="ranger"),immune:!!a.system.traits?.di?.value?.has("fire"),
-   ignored:options.ignore?.immunity===true||!!options.ignore?.immunity?.has?.("fire")});
- for(const [type,skip] of [["fire",bypass.fire],["cold",bypass.cold],["necrotic",f.has(268)&&progression.runSync("progress.necrotic",{spell,class:spellClass(item)??null})]]){
-   if(!skip||!damages.some(t=>t.type===type))continue;
-   const obj=options.ignore??={};
-   if(type==="fire"&&bypass.halve){
-     (obj.immunity??=new Set()).add(type);
-     for(const t of damages)if(t.type===type)t.value=Math.floor(t.value/2);
-   }
-   if(obj.resistance!==true)(obj.resistance??=new Set()).add(type);
+ const features=[...feats(item.actor).keys()];
+ if(!features.length)return;
+ const shared={features,item:string(item.type),class:spellClass(item),subclass:string(subclass(item)?.cls)};
+ // Resolve against a snapshot. All parts of the same type share the original
+ // ignore flags even when the first one changes the pending application.
+ const changes=damages.map(({type,value})=>effects.runSync("effects.resistance",{
+   ...shared,type:string(type),amount:Number(value)||0,immune:!!a.system.traits?.di?.value?.has?.(type),
+   ignored:options.ignore?.immunity===true||!!options.ignore?.immunity?.has?.(type)
+ }));
+ for(const [index,change] of changes.entries()){
+   if(!change)continue;
+   const part=damages[index],obj=options.ignore??={};
+   if(change.ignoreImmunity)(obj.immunity??=new Set()).add(part.type);
+   if(change.ignoreResistance&&obj.resistance!==true)(obj.resistance??=new Set()).add(part.type);
+   if(change.amount!==part.value)part.value=change.amount;
  }
 }
 export function registerSubclass(check){
@@ -279,9 +252,11 @@ export function registerSubclass(check){
  for(const [name,kind] of Object.entries({SavingThrow:"save",AbilityCheck:"check",Concentration:"concentration",Skill:"skill",Attack:"attack",Damage:"damage"}))hook("dnd5e.preRoll"+name+"V2",c=>roll(kind,c));
  hook("dnd5e.preUseActivity",act=>{
     const a=act?.item?.actor;
-    if(!a||!enabled()||act.item.type!=="spell"||!(tagged(a,"quicken")||tagged(a,"elder")&&spellClass(act.item)==="paladin"))return;
+    if(!a||!enabled())return;
+    const type=effects.evaluate("effects.activate",{item:string(act.item.type),tags:tags(a),class:spellClass(act.item),activation:string(act.activation?.type)});
+    if(!type)return;
     const original=a.items?.get?.(act.item.id)?.system.activities?.get?.(act.id);
-    if(original&&original!==act&&original.activation!==act.activation&&act.activation?.type==="action")act.activation.type="bonus";
+    if(original&&original!==act&&original.activation!==act.activation)act.activation.type=type;
  });
  hook("dnd5e.preCalculateDamage",resistance);
  hook("combatStart",initiative);
@@ -289,10 +264,12 @@ export function registerSubclass(check){
  hook("combatTurnChange",turn);
  hook("combatTurnEnd",async(c,t)=>{
     if(!gm())return;
-    const a=(t?.actor??c?.combatant?.actor),hp=a?.system?.attributes?.hp;
-    if(!a||!feats(a).has(728)||!hp?.value)return;
-    await progression.run("progress.protector",{hp:hp.value,maximum:hp.effectiveMax??hp.max??0,level:rank(a,{cls:"paladin"})},{
-      "dice.roll":({number,faces,bonus})=>throwDice({item:feats(a).get(728),rule:{id:"subclass"}},number+"d"+faces+"+"+bonus),
+    const a=t?.actor??c?.combatant?.actor;
+    if(!a)return;
+    const features=feats(a);
+    await effects.run("effects.end",{features:[...features.keys()],...health(a.system?.attributes?.hp)},{
+      "level.read":readLevel(a),
+      "dice.roll":({row,number,faces,bonus})=>throwDice({item:features.get(row),rule:{id:"subclass"}},number+"d"+faces+"+"+bonus),
       "hp.restore":({amount:value,type})=>restoreActor(a,{value,type},{})
     });
  });

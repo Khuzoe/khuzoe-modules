@@ -25,7 +25,7 @@ function saveOwner(actor) {
  * Never reroll locally after a remote cancellation or error: a roll may already
  * have completed on that client, and retrying would grant an extra save.
  */
-export async function rollTargetSavingThrow(target, ability, dc, {isMagicSave = false, saveItemUuid = "", advantage = false} = {}) {
+export async function rollTargetSavingThrow(target, ability, dc, {isMagicSave = false, saveItemUuid = "", advantage = false, disadvantage = false} = {}) {
   const actor = (target?.document ?? target)?.actor;
   if (!actor) return null;
   const owner = saveOwner(actor);
@@ -34,10 +34,10 @@ export async function rollTargetSavingThrow(target, ability, dc, {isMagicSave = 
     if (!owner) throw new Error("Nessun proprietario o GM disponibile per il tiro salvezza.");
     if (nativeCombat() && owner.id === game.user.id) {
       const {requestRoll}=await import("./runtime/combat-bridge.mjs");
-      rolls=[await requestRoll(actor,"save",ability,{dc,interactive:true,advantage,magic:isMagicSave})];
+      rolls=[await requestRoll(actor,"save",ability,{dc,interactive:true,advantage,disadvantage,magic:isMagicSave})];
     } else if (owner.id === game.user.id) {
       rolls = await actor.rollSavingThrow(
-        {ability, ...(advantage ? {advantage:true} : {}), midiOptions: {target: dc, ...(isMagicSave ? {isMagicSave, saveItemUuid} : {})}},
+        {ability, ...(advantage ? {advantage:true} : {}), ...(disadvantage ? {disadvantage:true} : {}), midiOptions: {target: dc, ...(isMagicSave ? {isMagicSave, saveItemUuid} : {})}},
         {configure: true, target: dc},
         {create: true}
       );
@@ -47,7 +47,7 @@ export async function rollTargetSavingThrow(target, ability, dc, {isMagicSave = 
       rolls = await socket.executeAsUser("rollAbilityV2", owner.id, {
         saveDetails: {
           actorUuid: actor.uuid, rollType: "save", rollAbilities: [ability],
-          ...(advantage ? {advantage:true} : {}), rollSkills: [], rollTools: [], rollDC: dc, isMagicSave,
+          ...(advantage ? {advantage:true} : {}), ...(disadvantage ? {disadvantage:true} : {}), rollSkills: [], rollTools: [], rollDC: dc, isMagicSave,
           isFriendly: false, saveItemUuid, workflowOptions: {},
           workflowId: "", itemCardUuid: "", itemId: ""
         },

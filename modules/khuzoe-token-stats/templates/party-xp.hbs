@@ -1,0 +1,42 @@
+<form autocomplete="off">
+  <header>
+    <i class="fa-solid fa-award" aria-hidden="true"></i>
+    <h2>{{localize "KTS.awardXP"}}</h2>
+  </header>
+  <div class="kts-xp-body">
+    {{#if hiddenXP}}<p>{{localize "KTS.xpHidden"}}</p>{{/if}}
+    <label class="kts-xp-amount">
+      <span>{{localize "KTS.xpAmount"}}</span>
+      <input type="number" name="amount" inputmode="numeric" min="1" step="1" placeholder="0" required autofocus>
+      <strong>XP</strong>
+    </label>
+    {{#if selectedXP}}
+    <button type="button" data-selected><i class="fa-solid fa-dragon" aria-hidden="true"></i>{{selectedXP}}</button>
+    {{/if}}
+    <div class="kts-xp-mode" role="radiogroup" aria-label="{{localize 'KTS.xpDistribution'}}">
+      <label><input type="radio" name="distribution" value="split" checked>
+        <i class="fa-solid fa-divide" aria-hidden="true"></i>{{localize "KTS.xpSplit"}}
+      </label>
+      <label><input type="radio" name="distribution" value="each">
+        <i class="fa-solid fa-user-plus" aria-hidden="true"></i>{{localize "KTS.xpEach"}}
+      </label>
+    </div>
+    <label class="kts-xp-all"><input type="checkbox" data-all>{{localize "KTS.xpAll"}}</label>
+    <div class="kts-xp-members">
+      {{#each members}}
+      <label data-member="{{uuid}}">
+        <input type="checkbox" checked>
+        <img src="{{img}}" alt="" width="35" height="35" decoding="async">
+        <span>{{name}}<small>{{current}}<span data-next></span> XP</small></span>
+        <strong></strong>
+      </label>
+      {{/each}}
+    </div>
+    <p data-remainder hidden>{{localize "KTS.xpRemainder"}}</p>
+    <output data-total aria-live="polite"></output>
+  </div>
+  <footer>
+    <button type="button" data-cancel>{{localize "KTS.cancel"}}</button>
+    <button type="submit" disabled><i class="fa-solid fa-check" aria-hidden="true"></i>{{localize "KTS.xpApply"}}</button>
+  </footer>
+</form>

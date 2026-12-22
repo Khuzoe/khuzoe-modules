@@ -1,6 +1,7 @@
 import {activityKey, FOLLOW_UP_ACTIVITIES, heatTurn} from "./activity-keys.mjs";
 import {activeEffect} from "./automation-runtime.mjs";
-import {canUseCrownMote} from "./crown-of-stars.mjs";
+import {crownFacts} from "./crown-of-stars.mjs";
+import {plans as availability} from "./blocks/availability.mjs";
 import {khuzoeLog} from "./diagnostics.mjs";
 import {GINEVRA_ACTIVITIES} from "./ginevra.mjs";
 import {ginevraEffect} from "./ginevra-charges.mjs";
@@ -54,51 +55,60 @@ async function sourceIds(item, activities, supported) {
   return ids;
 }
 
-function granted(item, activity, key, effects) {
-  const id = idOf(activity);
-  if (id === SPELL_2014_ACTIVITY_IDS.auraVitalityHeal) return hasVitalitySource(item);
-  if (key === "crownOfStarsMote") return canUseCrownMote(item);
-  // Without CAT, a source may point to an Activity rather than its Item.
-  // Read the grants on that exact source, including for previously imported items.
-  if (nativeActive() && (FOLLOW_UP_ACTIVITIES.has(key) || activity.flags?.cat?.hidden)) {
-    return effects.some(effect => {
-      const grants = effect.flags?.[scope]?.visible;
-      if (!belongsTo(effect, item) || !Array.isArray(grants)
-        || !grants.some(value => value && [key, id, activity.identifier].includes(value))) return false;
-      const concentration = effect.flags[scope].specialSpell?.concentrationUuid;
-      return !concentration || effects.some(other => other.uuid === concentration);
-    });
+// Translate document identifiers into portable facts. Avoid reading scene
+// documents, uses or effects for actions that never depend on them.
+const toggles = new Map([
+  [RAGE_START_ACTIVITY_ID, [RAGE_ACTIVE_IDENTIFIER, false]],
+  [RAGE_END_ACTIVITY_ID, [RAGE_ACTIVE_IDENTIFIER, true]],
+  [WIZARD_ACTIVITY_IDS.bladesongStart, [BLADESONG_EFFECT_ID, false]],
+  [WIZARD_ACTIVITY_IDS.bladesongEnd, [BLADESONG_EFFECT_ID, true]]
+]);
+function facts(item,id,key,effects) {
+  if (id === SPELL_2014_ACTIVITY_IDS.auraVitalityHeal) return {action:"source",active:hasVitalitySource(item)};
+  if (key === "crownOfStarsMote") return {action:"mote",...crownFacts(item)};
+  if (key === "heatMetalPulse") {
+    const turn = heatTurn(), current = turn && game.combat.combatant.actor;
+    const used = turn && effects.some(e => belongsTo(e,item) && e.flags?.[scope]?.specialSpell?.lastPulseTurn === turn);
+    return {action:"pulse",turn,otherTurn:!!current && current.uuid !== item.actor.uuid,previous:used?turn:null};
   }
-  return !activity.flags?.cat?.hidden;
-}
-
-function available(item, activity, effects) {
-  if (activityKey(item, activity) === "heatMetalPulse" && heatTurn()) {
-    const current = game.combat.combatant.actor;
-    if (current && current.uuid !== item.actor.uuid) return false;
-    if (effects.some(e => belongsTo(e, item) && e.flags?.[scope]?.specialSpell?.lastPulseTurn === heatTurn())) return false;
+  if (toggles.has(id)) {
+    const [identifier,stop] = toggles.get(id);
+    return {action:"toggle",stop,active:effects.some(e => e.flags?.cat?.identifier === identifier),available:true};
   }
-  const id = idOf(activity);
-  const has = identifier => effects.some(e => e.flags?.cat?.identifier === identifier);
   switch (id) {
-    case RAGE_START_ACTIVITY_ID: return !has(RAGE_ACTIVE_IDENTIFIER);
-    case RAGE_END_ACTIVITY_ID: return has(RAGE_ACTIVE_IDENTIFIER);
-    case WIZARD_ACTIVITY_IDS.bladesongStart: return !has(BLADESONG_EFFECT_ID);
-    case WIZARD_ACTIVITY_IDS.bladesongEnd: return has(BLADESONG_EFFECT_ID);
     case GINEVRA_ACTIVITIES.life:
     case GINEVRA_ACTIVITIES.death:
-      return Number(ginevraEffect(item.actor, item)?.flags?.[scope]?.charges) > 0;
+      return {action:"charge",charges:Number(ginevraEffect(item.actor,item)?.flags?.[scope]?.charges)||0};
     case VERDICT_ACTIVITIES.pact:
-      return spellPools(item.actor).some(pool => pool.key === "pact");
+      return {action:"pact",pools:spellPools(item.actor).map(pool => pool.key)};
     case ACTIONS.command: {
-      const def = summonDefinition(item);
-      return !def || summonsOf(item.actor, def.key).some(actor => def.key === "cannon" || summonToken(actor));
+      const kind = summonDefinition(item)?.key ?? null;
+      const actors = kind ? summonsOf(item.actor,kind) : [];
+      return {action:"command",kind,summons:actors.length,onScene:actors.some(actor=>!!summonToken(actor))};
     }
     case "aXTxnRGWhENdaOFu":
-      // Colpo Purificante rolls this save automatically on the second hit.
-      return item.system.identifier !== NPC_IDS.nanissMultiattack;
-    default: return true;
+      return {action:item.system.identifier === NPC_IDS.nanissMultiattack ? "automatic" : "ordinary"};
+    default: return {action:"ordinary"};
   }
+}
+function available(item,activity,effects,riders) {
+  const id = idOf(activity), key = activityKey(item,activity), hidden = !!activity.flags?.cat?.hidden;
+  const requiresGrant = !!nativeActive() && (FOLLOW_UP_ACTIVITIES.has(key) || hidden);
+  const granted = requiresGrant && effects.some(effect => {
+    const metadata = effect.flags?.[scope], grants = metadata?.visible;
+    if (!Array.isArray(grants)) return false;
+    const concentration = metadata.specialSpell?.concentrationUuid;
+    return availability.runSync("policy.action-grant",{
+      origin:!!belongsTo(effect,item),
+      granted:grants.some(value => value && [key,id,activity.identifier].includes(value)),
+      concentration:!!concentration,concentrating:!!concentration && effects.some(other=>other.uuid === concentration)
+    });
+  });
+  return availability.runSync("policy.activity",{
+    usable:activity.canUse !== false,rider:!!activity.isRider || riders.includes(id),
+    internal:!!activity.midiProperties?.automationOnly,saveOnly:!!activity.flags?.[scope]?.saveOnly,
+    requiresGrant,granted,hidden,...facts(item,id,key,effects)
+  });
 }
 
 // Only prune the choices already offered by the system. Never change canUse,
@@ -126,9 +136,7 @@ export async function playerActivities(item, candidates, supported) {
     return candidates.filter(a => !a.flags?.[scope]?.saveOnly || effects.some(e => belongsTo(e, item)));
   }
   const riders = item.flags?.dnd5e?.riders?.activity ?? [];
-  const offered = candidates.filter(a => a.canUse !== false && !a.isRider && !riders.includes(idOf(a))
-    && !a.midiProperties?.automationOnly && !a.flags?.[scope]?.saveOnly
-    && granted(item, a, activityKey(item, a), effects) && available(item, a, effects));
+  const offered = candidates.filter(a => available(item,a,effects,riders));
   if (!offered.some(a => originalId(item, idOf(a)))) return offered;
   const all = values(item.system.activities);
   if (all.length < 2) return offered;

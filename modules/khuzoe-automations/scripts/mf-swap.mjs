@@ -2,19 +2,24 @@ import {tokenDistanceFeet} from "./geometry.mjs";
 import {doc,primary,values,scope} from "./runtime/provider.mjs";
 import {combat} from "./runtime/combat-provider.mjs";
 import {serialize} from "./runtime/combat-core.mjs";
+import {decide} from "./blocks/form-events.mjs";
 const pending=new Map();
 const norm=s=>String(s??"").toLowerCase().replace(/[^a-z]/g,"");
-const allowed=new Map([["appealtothefervent",5],["astralaegis",30],["boondelcambiodiscena",60]]);
-const range=item=>item&&!item.flags?.[scope]?.manualOnly&&(allowed.get(norm(item.name))??allowed.get(norm(item.system?.identifier)));
+const profileOf=item=>item&&!item.flags?.[scope]?.manualOnly&&decide("swap.profile",
+  {name:norm(item.name),identifier:norm(item.system?.identifier)});
+export function swapCandidate(s,t,profile){
+ if(!t?.actor||!s?.actor||!profile)return false;
+ const distance=tokenDistanceFeet(s,t);
+ return Number.isFinite(distance)&&decide("swap.target",{profile,ally:s.disposition===t.disposition,self:s===t,distance});
+}
 const pos=t=>[t.x,t.y,t.elevation??0];
 const same=(t,p)=>!!t&&Array.isArray(p)&&pos(t).every((n,i)=>n===p[i]);
 const patch=(t,p)=>({_id:t.id,x:p[0],y:p[1],elevation:p[2]});
 export function validSwap(s,t,item){
- const scene=s?.parent, limit=range(item);
- if(!limit||!scene||scene!==globalThis.canvas?.scene||!t||t.parent!==scene||s===t||!s.actor||!t.actor||
+ const scene=s?.parent, profile=profileOf(item);
+ if(!profile||!scene||scene!==globalThis.canvas?.scene||!t||t.parent!==scene||!s.actor||!t.actor||
     scene.tokens.get(s.id)!==s||scene.tokens.get(t.id)!==t||item.actor?.uuid!==s.actor.uuid||item.pack||
-    !(tokenDistanceFeet(s,t)<=limit+1e-6))return false;
- if(limit!==60&&s.disposition!==t.disposition)return false;
+    !swapCandidate(s,t,profile))return false;
  const g=scene.grid, d=scene.dimensions;
  const box=(unit,p)=>[p.x,p.y,p.x+unit.width*(g.sizeX??g.size),p.y+unit.height*(g.sizeY??g.size),p.elevation??0];
  const overlap=([x,y,r,b,z],[a,c,e,f,h])=>z===h&&x<e&&a<r&&y<f&&c<b;
@@ -44,9 +49,10 @@ export async function receiveSwap(a,p,sender,ask){
  const s=scene.tokens.get(p.sourceId),t=scene.tokens.get(p.targetId),item=s?.actor?.items.get(p.itemId);
  const check=()=>s?.actor===a&&a.uuid===p.actorUuid&&s.actor.items.get(p.itemId)===item&&
     (sender.isGM||!s.hidden&&!t?.hidden)&&game.users.get(sender.id)?.active&&scene===canvas.scene;
- if(!check()||!t||!item||!range(item))return "gmBlocked";
- if(range(item)===60&&(!["yes","no"].includes(p.mode)||!s.actor.testUserPermission(sender,"OWNER")))return "gmBlocked";
- if(range(item)!==60&&p.mode)return "gmBlocked";
+ const profile=profileOf(item);
+ if(!check()||!t||!profile||p.mode!=null&&(typeof p.mode!=="string"||p.mode.length>16))return "gmBlocked";
+ if(!decide("swap.mode",{consent:profile.consent,mode:p.mode??null}))return "gmBlocked";
+ if(profile.consent&&!s.actor.testUserPermission(sender,"OWNER"))return "gmBlocked";
  const lock="mfSwap:"+scene.id;
  if(p.undo){
   const rec=pending.get(p.undo);

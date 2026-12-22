@@ -41,6 +41,13 @@ check("ward.refresh",{created:false,create:false,level:8,spent:3},null);
 check("ward.refresh",{created:true,level:2,spent:5},1);
 check("ward.refresh",{created:true,level:3,spent:5},0);
 check("ward.absorb",{incoming:9,available:4},{remaining:5,absorbed:4,available:0});
+check("ward.incoming",{type:"fire",amount:19,saved:true,saveMultiplier:0.5},9);
+check("ward.incoming",{type:"fire",amount:19,saved:true,superSaver:true},0);
+check("ward.incoming",{type:"fire",amount:19,superSaver:true},9);
+check("ward.incoming",{type:"fire",amount:19,superSaver:true,saved:true,ignore:true},19);
+check("ward.incoming",{type:"temphp",amount:19},null);
+check("ward.health",{amount:7.8,hp:12,temporary:4,maximum:16,lostMaximum:0,granted:2},{hp:9,temporary:2});
+check("ward.health",{amount:-5.5,hp:12,temporary:4,maximum:16,lostMaximum:1,granted:2},{hp:15,temporary:4});
 check("armor.active",{feature:true,model:"guardian",dead:true},null);
 check("armor.ability",{ordinary:true,gauntlets:true},"str");
 check("field",{level:5,temp:7,spent:2,prof:2},{ready:false,next:3,replacement:true,temp:5});
@@ -50,6 +57,10 @@ check("rune.uses",{master:true},2);
 check("rune.dc",{prepared:0,prof:4,constitution:3},15);
 check("rune.dc",{prepared:17},17);
 check("rune.fire",{weapon:true,unarmed:false,hit:true,uses:1},{formula:"2d6",type:"fire"});
+await run("rune.invokeFire",{weapon:false,unarmed:false,hit:true,uses:1},
+  Object.fromEntries(plans.describe("legacy.rune.invokeFire").ports.map(key=>[key,({program,input})=>{
+    assert.equal(key,"program.run");return plans.runSync(program,input);
+  }])),false);
 check("rune.frost",{},{abilities:["str","con"],rolls:["check","save"],bonus:2});
 check("rune.hill",{},{resist:["bludgeoning","piercing","slashing"]});
 check("redirect",{cloud:true,ready:true,uses:1,friendly:false},false);

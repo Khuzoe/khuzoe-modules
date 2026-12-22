@@ -1,4 +1,25 @@
-# Khuzoe Calendar · 0.3.10
+# Khuzoe Calendar · 0.4.0
+
+## Migrare da Simple Calendar Reborn
+
+Il GM può importare un calendario per campagna. Servono Khuzoe Calendar, la libreria Khuzoe UI installata e Khuzoe Wiki Sync. Per la sola anteprima si può lavorare senza accesso alla wiki. La versione 0.4.0 usa le operazioni esistenti della wiki.
+
+1. In Foundry apri **Maiusc + K → Importa da Simple Calendar**. Se Reborn è ancora attivo, scegli **Leggi dal mondo** per leggere l’ultima configurazione salvata e le voci del diario associate. In alternativa usa **Scegli file JSON** con un [backup di Reborn](https://github.com/Fireblight-Studios/foundryvtt-simple-calendar/blob/main/simple-calendar-docs/docs/global-configuration/import-export.md) in formato v2. Durante l’esportazione seleziona sia la configurazione sia le note. Sono compatibili anche i backup v2 di Simple Calendar originale.
+2. Scegli il calendario se il file ne contiene diversi. Verifica ora, mesi, giorni della settimana, note e destinatari. **Salva originale** conserva il file di origine. **Scarica conversione** salva una copia in formato Khuzoe per l’ispezione. Conserva questi file in privato perché possono includere informazioni riservate.
+3. Per il trasferimento accedi alla wiki con un account che possa modificare la campagna. Controlla **Campagna wiki** e imposta **Modalità sincronizzazione → Bidirezionale**. Se l’orologio Khuzoe è già collegato, completa prima gli aggiornamenti in sospeso e scollegalo. Reborn può restare attivo durante l’importazione.
+4. Premi **Verifica destinazione**. Controlla l’identificativo della campagna e usa **Backup destinazione** per scaricare una copia della situazione precedente. Verifica i conteggi e conferma con **Importa nella wiki**. L’importazione sostituisce la struttura e la data quando la struttura è diversa. A parità di struttura puoi scegliere se impostare anche la data di origine. Gli eventi già presenti vengono conservati. Date incompatibili o modifiche concorrenti fermano il trasferimento.
+5. Se l’operazione si interrompe, rileggi la destinazione e riprova con lo stesso backup e le stesse scelte. La configurazione e ogni nota vengono salvate in passaggi separati. Le voci già migrate, anche se modificate o archiviate, vengono saltate. Cambiare l’opzione di condivisione a posteriori non modifica le note già salvate.
+6. Dopo aver verificato il risultato, disattiva Simple Calendar Reborn, ricarica Foundry, apri **Maiusc + K** e premi **Collega calendario a Foundry**. Il trasferimento lascia intatti il calendario originale, i diari, gli effetti e il tempo di gioco.
+
+### Cosa viene convertito
+
+- Nome ed era, mesi anche intercalari, giorni della settimana, orari personalizzati, data e ora. La data corrente mantiene il giorno della settimana di origine. La wiki accetta fino a 48 mesi, 32 giorni della settimana e 1 MiB per calendario. I secondi di minuti non standard sono riportati su una scala da 0 a 59.
+- Note e festività, intervalli, categorie come tag, testo delle pagine in ordine e riferimenti ai media. I testi lunghi sono divisi in parti. Il diario di Foundry conserva impaginazione, allegati, macro e promemoria individuali. L’importazione non esegue script.
+- Le note importate sono **Solo DM** per impostazione iniziale. Il GM può destinare a **Giocatori** quelle con lettura generale e senza restrizioni individuali rilevate. Le autorizzazioni per singolo utente Foundry non vengono trasferite agli account wiki. Nessun contenuto viene reso pubblico dall’importatore. Il nome e la struttura del calendario sono condivisi.
+- Le serie settimanali, mensili e annuali compaiono in Foundry a partire dalla versione 0.4.0. Il sito mostra la voce nella data originale. Modifica e archiviazione agiscono sull’intera serie.
+- La wiki usa anni di durata fissa e settimane continue. L’anteprima indica i mesi con durata adattata. Si conserva la durata ordinaria, estesa per eventuali date bisestili presenti. Un mese esclusivamente bisestile diventa fisso. I giorni della settimana in altre date possono differire. Il GM può importare un **Almanacco** privato con stagioni, orari del sole, lune e regole speciali. Questi dati sono consultabili senza automatismi.
+
+Per eseguire le prove locali usa `node --test tests/calendar.test.mjs tests/clock-widget.test.mjs tests/migration.test.mjs`. La variabile opzionale `KHUZOE_CALENDAR_WORKER` può indicare la cartella `workers/main-worker/src` della wiki per provare le operazioni reali con un archivio fittizio in memoria.
 
 ## Interfaccia
 
@@ -67,7 +88,7 @@ Nessun token viene inviato via socket o salvato nelle impostazioni del modulo. L
 
 Scollegare ripristina il provider precedente senza cancellare il calendario wiki o cambiare i secondi del mondo. Gli aggiornamenti non ancora confermati vengono abbandonati. Non abilitare due provider calendario: Simple Calendar/Reborn, Calendaria, Simple Timekeeping e Seasons & Stars sono rilevati prima del collegamento.
 
-Questo modulo usa le API native v14; **non implementa `SimpleCalendar.api`**. Funzioni di altri moduli che richiedono quell'API non vengono adattate automaticamente. Alcuni moduli e alcune durate D&D5e assumono ancora giorni di 24 ore, mesi di 30 giorni o anni di 365: un calendario personalizzato non cambia tali regole. Non include automazioni meteo/lune, anni bisestili o ricorrenze automatiche. Per SmallTime viene adattata in memoria soltanto la lettura dell'ora con giorni standard (24 ore, 60 minuti): usa il calendario nativo con il suo scarto, invece dei secondi grezzi del mondo. Nessun file di SmallTime viene modificato. Con giorni personalizzati la sua interfaccia e l'oscurità collegata restano incompatibili: viene mostrato un avviso. Khuzoe Merchant 1.21.3 calcola invece i cicli in giorni di gioco usando la durata del calendario; le produzioni basate sul tempo reale restano di 24 ore.
+Questo modulo usa le API native v14 e non implementa `SimpleCalendar.api`. Le integrazioni di altri moduli che richiedono quell’API restano invariate. Alcuni moduli e alcune durate D&D5e assumono giorni di 24 ore, mesi di 30 giorni o anni di 365. Un calendario personalizzato non cambia tali regole. Non include automazioni meteo, cicli lunari o anni bisestili dinamici. Per SmallTime viene adattata in memoria la lettura dell’ora con giorni standard di 24 ore e 60 minuti per ora. Nessun file di SmallTime viene modificato. Con giorni personalizzati la sua interfaccia e l’oscurità collegata restano incompatibili e viene mostrato un avviso. Khuzoe Merchant 1.21.3 calcola i cicli in giorni di gioco usando la durata del calendario. Le produzioni basate sul tempo reale restano di 24 ore.
 
 ## Backend e distribuzione
 

@@ -10,6 +10,14 @@ Con Node.js 22, dalla cartella esportata esegui `node esempio.mjs`. L'esempio us
 - `core.mjs` compila e valuta le regole. `compose.mjs` risolve anche i sottoprogrammi. `recipes-language.mjs` espande le formule dei talenti e delle sottoclassi usando le statistiche fornite. Il tiro dei dadi resta all'applicazione.
 - `khuzoe-blocks.json` identifica la versione del modulo e il sottoinsieme esportato. Gli ID basati su numeri di riga vanno risolti tramite l'inventario della stessa versione.
 
+## Addebiti e reazioni dalla versione 0.56.2
+
+Usa il motore e i dati della stessa esportazione. Una preparazione può dichiarare `rollback` su una chiamata e `commit: true` sulla conferma successiva. La conferma esplicita con risultato `false` rifiuta l'operazione. Al primo ritorno anticipato, errore o interruzione prima della conferma, il motore attende una sola compensazione con gli argomenti originali. Nel singolo programma può esserci una sola prenotazione aperta alla volta.
+
+- `resource.pay` restituisce un booleano. Conserva nel contesto dell'esecuzione una ricevuta solo dopo un addebito riuscito. Alla chiamata di `resource.refund` restituisci soltanto quella spesa e ignora le ricevute assenti. Se la scrittura fallisce prima di rispondere, l'adattatore deve riconciliare il proprio tentativo.
+- `flow.commit` verifica che l'operazione sia ancora valida e rende definitiva la ricevuta. La cancellazione della carta successiva alla conferma non deve interrompere gli effetti. Per annullare prima, usa `flow.active` oppure `AbortSignal`. La pulizia deve poter operare anche a segnale già annullato.
+- `response.recipient` sceglie il destinatario della reazione usando le autorizzazioni dell'attore che ha l'abilità. Fornisci i booleani `assigned`, `explicit` e `playerOwned` anche per le assegnazioni offline, i corrispondenti elenchi di ID attivi `assignedOnline`, `explicitOnline`, `ownersOnline` e l'ID `gm` per gli attori senza proprietari giocanti. Un risultato nullo chiude la proposta.
+
 ## Selezionare una capacità
 
 Esegui `node esempio-client.mjs` nell'esportazione completa. L'esempio compila un solo client, sceglie Sacred Flame 2024, evita un secondo tiro, risolve il ripiego su Heat Metal 2014 e verifica una reazione abbandonata. Usa solo dati locali.
@@ -39,7 +47,13 @@ Per una selezione ridotta usa un ID incluso nell'esportazione. L'esempio eseguib
 1. Compila una sola volta. Per un evento usa `forEvent(evento)` e seleziona la regola per capacità ed edizione prima di eseguirla. Due programmi sullo stesso evento possono riferirsi a personaggi o momenti differenti.
 2. Prepara un oggetto JSON di fatti verificati. Solo i campi propri sono leggibili. Un riferimento assente vale `null`. Un confronto numerico richiede valori finiti. `$ref` legge `input` o un risultato precedente, `$calc` applica un operatore del catalogo. `guard` interrompe, `set` assegna un valore locale, `when` condiziona un singolo passo e `return` conclude.
 3. Fornisci le operazioni indicate da `describe(id).ports` come funzioni proprie di un oggetto. La firma è `(args, context) => risultato`. I risultati catturati con `as` sono dati JSON. Per `target.each`, `damage.each` e `recipient.run` il terzo parametro è la funzione asincrona del sottoprogramma da chiamare con i fatti e il contesto di ogni bersaglio. Anche `action.special`, `class.evaluate`, `resource.lock` e `resource.counted` ricevono questa funzione. Chiamala dopo avere preparato i dati di classe o acquisito la prenotazione richiesta e attendine l'esito prima di rilasciare la risorsa. Rispetta l'ordine, i limiti e l'eventuale cancellazione. `program.run` è risolto internamente da compose. Le azioni pubblicate contengono una lista `programs` nello stesso ordine dei comandi seguita da `follow.settle`, da eseguire dopo il successo. I riferimenti a eventi ritardati negli effetti vanno registrati dall'applicazione per il momento indicato.
-4. Esegui `await rules.run(id, fatti, operazioni, {context, signal})`. Il contesto è privato dell'adattatore. Il segnale interrompe tra due passi. Per flussi sincroni si può usare `compile` da core e `runSync`, fornendo direttamente tutte le operazioni richieste, compresi eventuali richiami a sottoprogrammi.
+4. Esegui `await rules.run(id, fatti, operazioni, {context, signal})`. Il contesto è privato dell'adattatore. Il segnale interrompe tra due passi. Per i tiri sincroni usa `rules.runSync(id, fatti, operazioni, {context, signal})`. La composizione richiama anche i sottoprogrammi. Le operazioni e le funzioni di iterazione devono essere sincrone. Il motore controlla le porte di tutto il grafo prima del primo effetto. Per i calcoli privi di operazioni esterne si può usare `rules.evaluate(id, fatti)`.
+
+### Eventi e pulsanti
+
+Su un profilo selezionato, `runSync` applica lo stesso controllo di appartenenza di `run`. Usa gli ID in `row.programs` e i relativi contratti. Ogni programma può richiedere un insieme diverso di fatti. Esegui solo la fase corrispondente all'evento corrente. Il pulsante di un impulso e la conferma successiva devono leggere nuovamente il turno e l'ultima attivazione. I programmi dei modificatori producono operazioni come `roll.bonus` e `roll.convert` prima del tiro. La registrazione di un uso per turno richiede una porta atomica condivisa fra i client.
+
+Il file `verifica-decisioni.mjs` mostra come verificare le decisioni dall'esportazione completa senza un client di gioco.
 5. Le operazioni restano sotto il controllo dell'applicazione. Controlla proprietà, permessi, tipo di bersaglio, distanza, risorse e identificativo univoco dell'evento prima delle scritture. Per regole di terzi usa una lista esplicita `{allow: [...]}` in compilazione e convalida i parametri nelle operazioni. Applica limiti e tempi massimi anche ai servizi esterni.
 
 ## Reazioni e costi

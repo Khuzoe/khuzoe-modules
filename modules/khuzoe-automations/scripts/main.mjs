@@ -23,6 +23,10 @@ import {applySummonAlias, prepareSummonUpdate, summonDefinition} from "./summon-
 import {registerSummonAutomations, registerSummonHooks} from "./campaign-summons.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {installComposition} from "./composer/runtime.mjs";
+import {installWikiPrograms} from "./runtime/wiki-program.mjs";
+import {inspectProfile,nativeProfile,profileInstalled,reservedForProfile} from "./engine/wiki-profile.mjs";
+import {SDK as programSDK,validateBinding} from "./blocks/binding.mjs";
+import {bound as boundActivity} from "./engine/bindings.mjs";
 import {exposeNpcRulesApi, healFromNpcRule} from "./npc-rules.mjs";
 import {automationPlan, countLabel, createAutomationToolbar, reportAutomationResult} from "./automation-toolbar.mjs";
 import {RELEASE_VERSION} from "./release.mjs";
@@ -183,6 +187,7 @@ const SLASHING_FLOURISH_ACTIVITY_ID = "KhzBladeSlsh0001";
 const DEFENSIVE_FLOURISH_EFFECT_ID = "KhzBladeDefnEf01";
 const BLADE_FLAG_SCOPE = "bladeFlourish";
 import {plans as reactionPlans} from "./blocks/reactions.mjs";
+import {plans as fallbackPlans} from "./blocks/availability.mjs";
 const SUPPORTED_AUTOMATIONS = new Map([
   ["2014:bless", {version: BLESS_VERSION, uuid: BLESS_UUID}],
   ["2014:armor-of-agathys", {version: ARMOR_OF_AGATHYS_VERSION, uuid: ARMOR_OF_AGATHYS_UUID_2014}],
@@ -309,14 +314,12 @@ function timedEffectDuration(seconds, expiry = "turnStart") {
   };
 }
 
-function getCastLevel(workflow) {
-  const level = Number(
-    workflow?.castData?.castLevel
-    ?? workflow?.workflowOptions?.castData?.castLevel
-    ?? workflow?.item?.system?.level
-    ?? 1
-  );
-  return Number.isFinite(level) ? Math.max(1, level) : 1;
+function temporaryArmor(workflow,item,actor) {
+  const level=Number(workflow?.castData?.castLevel ?? workflow?.workflowOptions?.castData?.castLevel ?? workflow?.item?.system?.level ?? 1);
+  return combatPlans.runSync("combat.temporary-armor",{
+    level:Number.isFinite(level)?level:1,edition:Number(item?.system?.source?.rules)||2014,
+    temporary:Number(actor.system.attributes.hp.temp)||0,replace:workflow.khuzoeAgathysReplace??null
+  });
 }
 
 import {redirected} from "./engine/selection.mjs";
@@ -337,9 +340,9 @@ async function prepareArmorOfAgathys(ctx) {
 async function prepareArmorFor({workflow, activity, actor, item}) {
   if ((activity ?? workflow?.activity)?.id !== ARMOR_CAST_ACTIVITY_ID) return;
   actor ??= workflow.actor; item ??= workflow.item;
-  if (item?.system?.source?.rules === "2024") return;
-  const previous = Number(actor.system.attributes.hp.temp ?? 0), expected = getCastLevel(workflow) * 5;
-  if (previous >= expected) workflow.khuzoeAgathysReplace = await toolkit().utils.dialogUtils.confirm(item.name,
+  const previous = Number(actor.system.attributes.hp.temp ?? 0);
+  const {prompt,amount:expected}=temporaryArmor(workflow,item,actor);
+  if (prompt) workflow.khuzoeAgathysReplace = await toolkit().utils.dialogUtils.confirm(item.name,
     `Sostituire i ${previous} PF temporanei attuali con i ${expected} di Armor of Agathys?`, {userId: toolkit().utils.queryUtils.firstOwner(actor, true)});
 }
 
@@ -362,14 +365,9 @@ async function applyArmorFor({workflow, activity, actor, item}) {
   item ??= workflow.item;
   if (!actor || !item) return;
 
-  const castLevel = getCastLevel(workflow);
-  const expectedTempHp = castLevel * 5;
-  const currentTempHp = Number(actor.system.attributes.hp.temp ?? 0);
+  const {level:castLevel,amount:expectedTempHp,seconds,trackSource,apply}=temporaryArmor(workflow,item,actor);
   const rules = item.system.source.rules === "2024" ? "2024" : "2014";
-
-  // Se il personaggio ha mantenuto una fonte di PF temporanei più alta,
-  // Armor of Agathys non diventa attiva.
-  if (rules === "2014" && (workflow.khuzoeAgathysReplace === false || (workflow.khuzoeAgathysReplace === undefined && currentTempHp > expectedTempHp))) {
+  if (!apply) {
     if (game.user?.isGM || actor.isOwner) {
       khuzoeLog.info(`${item.name}: mantenuti i PF temporanei già presenti; l'armatura non è stata attivata.`);
     }
@@ -387,7 +385,7 @@ async function applyArmorFor({workflow, activity, actor, item}) {
     img: item.img,
     origin: item.uuid,
     type: "base",
-    duration: timedEffectDuration(3600),
+    duration: timedEffectDuration(seconds),
     flags: {
       cat: {
         identifier: ARMOR_EFFECT_IDENTIFIER,
@@ -415,14 +413,14 @@ async function applyArmorFor({workflow, activity, actor, item}) {
         armorOfAgathys: {
           castLevel,
           tempHp: expectedTempHp,
-          trackTempSource: rules === "2014"
+          trackTempSource: trackSource
         }
       }
     }
   };
 
   const created = await effectUtils.createEffects(actor, [effectData], {rules});
-  if (rules === "2014" && created?.[0]?.uuid) await updateDocumentSafely(actor, {
+  if (trackSource && created?.[0]?.uuid) await updateDocumentSafely(actor, {
     "system.attributes.hp.temp": expectedTempHp, [`flags.${MODULE_ID}.temporaryHPSource`]: created[0].uuid
   });
 }
@@ -538,7 +536,10 @@ export async function inspireOne(targetActor,actor,item) {
 
 function provideBardicInspirationBonus({document, actor, D20Bonus}) {
   if (document?.documentName !== "ActiveEffect" || typeof D20Bonus !== "function") return;
-  const formula = document.flags[MODULE_ID]?.bardicInspiration?.formula ?? "1d6";
+  const die=fallbackPlans.runSync("policy.inspiration-die",{formula:document.flags?.[MODULE_ID]?.bardicInspiration?.formula??null},{
+    "program.run":({program,input})=>progression.runSync(program,input)
+  });
+  const formula=die.formula??die.count+"d"+die.sides;
   const bonus = new D20Bonus(document, {formula, actor});
   return bonus
     .withOnUse(async () => toolkit().utils.documentUtils.deleteDocument(document))
@@ -563,8 +564,18 @@ function getCombatContext(token) {
   return {token, tokenId: token.id, combatData};
 }
 
-function canUseBladeFlourishNow(token, combatData) {
-  return reactionPlans.runSync("reaction.flourish-turn",{combat:!!combatData.inCombat,own:!!(combatData.inCombat&&toolkit().utils.combatUtils.isOwnTurn(token))});
+function bladeWindow(document,workflow,context,hits) {
+  const {token,tokenId,combatData}=context;
+  const combat=!!combatData.inCombat;
+  return combatPlans.runSync("combat.flourish.window",{
+    eligible:isEligibleBladeAttack(workflow),hits,combat,
+    turn:reactionPlans.runSync("reaction.flourish-turn",{combat,own:!!(combat&&toolkit().utils.combatUtils.isOwnTurn(token))}),
+    moved:!!bladeUsedThisTurn(document,"movementStamps",tokenId,combatData),
+    spent:!!bladeUsedThisTurn(document,"flourishStamps",tokenId,combatData)
+  });
+}
+function bladeEffect(defensive,damageType=null) {
+  return combatPlans.runSync("combat.flourish.effect",{defensive,damageType});
 }
 
 function bladeTurnStamps(item, key) {
@@ -606,7 +617,7 @@ async function createBladeEffect(item, id, result) {
   data.origin = item.uuid;
   data.transfer = false;
   const defensive = id === DEFENSIVE_FLOURISH_EFFECT_ID;
-  normalizeBladeFlourishEffect(data, defensive ? "sourceStart" : "sourceEnd");
+  normalizeBladeFlourishEffect(data, bladeEffect(defensive).expiry);
   if (defensive) data.system.changes = [
     {key: "system.attributes.ac.bonus", value: String(result), priority: 20, type: "add"}
   ];
@@ -617,16 +628,14 @@ async function createBladeEffect(item, id, result) {
 
 async function applyBladeFlourishMovement({workflow, document, token}) {
   return withDocumentLock(document, "applyBladeFlourishMovement", async () => {
-    if (!isEligibleBladeAttack(workflow)) return;
+    if (!workflow) return;
     const context = getCombatContext(token ?? workflow.token);
-    if (!canUseBladeFlourishNow(context.token, context.combatData)) return;
-    // A second attack can still flourish if the first missed or was declined.
-    // Arm it before checking the separate, once-per-turn movement bonus.
-    if (workflow.wrapDamageRoll && workflow.hitTargets?.size === 1) {
+    const window = bladeWindow(document,workflow,context,workflow.hitTargets?.size??0);
+    if (workflow.wrapDamageRoll && window.die) {
       workflow.wrapDamageRoll(BLADE_FLAG_SCOPE, (config, roll) =>
         rollBladeFlourish({workflow, document, token: context.token}, config, roll));
     }
-    if (bladeUsedThisTurn(document, "movementStamps", context.tokenId, context.combatData)) return;
+    if (!window.movement) return;
 
     const activity = itemActivity(document, BLADE_MOVEMENT_ACTIVITY_ID);
     if (!activity) return;
@@ -683,7 +692,7 @@ function flourishDamageResult(workflow) {
 }
 
 function flourishDamageType(workflow) {
-  return workflow?.defaultDamageType ?? workflow?.damageRolls?.[0]?.options?.type ?? "slashing";
+  return bladeEffect(false,workflow?.defaultDamageType ?? workflow?.damageRolls?.[0]?.options?.type).type;
 }
 
 async function applyDefensiveFlourish(item, token, result) {
@@ -734,7 +743,9 @@ async function applyMobileFlourish(item, sourceToken, targetToken, distance, nat
 async function selectSlashingFlourishTarget(sourceToken, primaryTarget) {
   const {dialogUtils} = toolkit().utils;
   const nearby = sceneCreatureChoices(sourceToken)
-    .filter(target => target.id !== primaryTarget?.id && target.id !== sourceToken?.id);
+    .filter(target => combatPlans.runSync("combat.flourish.target",{
+      primary:target.id===primaryTarget?.id,source:target.id===sourceToken?.id
+    }));
   if (!nearby.length) {
     khuzoeLog.info("Slashing Flourish: nessun'altra creatura sulla scena.");
     return null;
@@ -756,7 +767,7 @@ async function selectSlashingFlourishTarget(sourceToken, primaryTarget) {
 
 async function applySlashingFlourish(item, sourceToken, primaryTarget, result, damageType, nativeRoll) {
   const activity = itemActivity(item, SLASHING_FLOURISH_ACTIVITY_ID);
-  if (!activity || !sourceToken || result <= 0) return;
+  if (!activity || !sourceToken) return;
   const secondaryTarget = await selectSlashingFlourishTarget(sourceToken, primaryTarget);
   if (!secondaryTarget) return;
   if (nativeRoll) {
@@ -779,14 +790,12 @@ async function applySlashingFlourish(item, sourceToken, primaryTarget, result, d
 }
 
 async function chooseBladeDie({workflow, document, actor, token}) {
-  if (!isEligibleBladeAttack(workflow)) return;
+  if (!workflow) return;
   const hitTargets = getWorkflowTargetDocuments(workflow, "hitTargets");
-  if (hitTargets.length !== 1) return;
-
   actor ??= workflow.actor;
   const context = getCombatContext(token ?? workflow.token);
-  if (!canUseBladeFlourishNow(context.token, context.combatData)) return;
-  if (bladeUsedThisTurn(document, "flourishStamps", context.tokenId, context.combatData)) return;
+  const ready=()=>bladeWindow(document,workflow,context,hitTargets.length).die;
+  if (!ready()) return;
 
   const bardicInspiration = findActorItem(actor, ["bardic-inspiration"]);
   const mastersFlourish = passive("masters-flourish", {items:actor?.items}, () => findActorItem(actor, ["masters-flourish"]));
@@ -804,7 +813,7 @@ async function chooseBladeDie({workflow, document, actor, token}) {
         [["1d6 gratuito","free"],[formula+" · Bardic Inspiration","inspiration"]]
       );
     },
-    "turn.valid":()=>!workflow.done&&!workflow.aborted&&canUseBladeFlourishNow(context.token,context.combatData),
+    "turn.valid":()=>!workflow.done&&!workflow.aborted&&ready(),
     "resource.reserve":async({amount})=>{
       receipt=await reserveResources(actor,{item:bardicInspiration,amount,workflow});
       if(!receipt)khuzoeLog.warn("Blade Flourish · Ispirazione bardica non disponibile.");
@@ -1002,9 +1011,9 @@ function normalizeBladeFlourishUpdate(item, changes) {
 
   for (const effect of changes.effects) {
     if (effect?._id === BLADE_MOVEMENT_EFFECT_ID) {
-      normalizeBladeFlourishEffect(effect, "sourceEnd");
+      normalizeBladeFlourishEffect(effect, bladeEffect(false).expiry);
     } else if (effect?._id === DEFENSIVE_FLOURISH_EFFECT_ID) {
-      normalizeBladeFlourishEffect(effect, "sourceStart");
+      normalizeBladeFlourishEffect(effect, bladeEffect(true).expiry);
     }
   }
 }
@@ -1603,6 +1612,25 @@ Hooks.once("ready", () => {
   exposeWildShapeApi();
   const module = game.modules.get(MODULE_ID);
   if (module) module.api = {...module.api, actionChoices: item => actionChoices(item, getSupportedAutomation), useBasicAction};
+  if (module?.api?.composition?.native) {
+    const isManaged = (item,activity) => !!(reservedForProfile(item,activity) || boundActivity(item,activity) ||
+      item?.system?.identifier && (standardRule(item) || getSupportedAutomation(item)));
+    installWikiPrograms({isManaged});
+    module.api.program = Object.freeze({version:1,revision:2,sdk:programSDK,isManaged,
+      profileInstalled,inspectProfile:(item,cache)=>inspectProfile(item,getSupportedAutomation,cache),
+      prepareProfile(item,choice){
+        if(!game.user?.isGM||item.actor?.type!=="npc"||item.actor?.isToken||item.actor?.items?.get(item.id)!==item)
+          throw Error("Serve la capacità originale di un PNG.");
+        return nativeProfile(item,getSupportedAutomation,undefined,choice);
+      },
+      validate(value,activities,options) {
+        const item=options?.item;
+        if (isManaged(item,item?.system?.activities?.get?.(value?.activity)))
+          throw Error("Capacità già gestita da Khuzoe. Collegamento duplicato evitato.");
+        return validateBinding(value,activities,options);
+      }
+    });
+  }
   if (module && game.user?.isGM) module.api = {...module.api, diagnostics, engine:engineApi, runtime:runtimeInfo, effects:effectStatus, combat:()=>combatService()?.source==="khuzoe"?{source:"khuzoe",...combatService().status()}:{source:"midi-qol"}, recipes:nativeActive()?toolkit().recipes:undefined};
   void ensureHomebrewNpcAuras();
   void ensureHomebrewNpcHelpers();

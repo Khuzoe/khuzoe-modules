@@ -1,4 +1,5 @@
 import {RELEASE_VERSION} from "../scripts/release.mjs";
+import {response,plans as responsePlans} from "../scripts/blocks/response-events.mjs";
 import {registerDocuments} from "./fixtures-documents.mjs";
 import assert from "node:assert/strict";
 import {readFile, readdir} from "node:fs/promises";
@@ -17,13 +18,14 @@ assert.doesNotMatch(runtimeSource, /workflowUtils\.syntheticActivityRoll\(/,
   "Le attività tecniche rider non devono essere eseguite direttamente in Foundry v14");
 for (const runtimeId of ["KhzRKCloudRt0001", "KhzRKFireRt00001", "KhzRKStoneRt0001", "KhzRKShldRt00001"])
   assert.equal(runtimeId.length, 16, `ID runtime non valido: ${runtimeId}`);
-assert.match(runtimeSource, /saveCount=1-/, "La rimozione al primo TS riuscito non è configurata");
-for (const functionName of ["triggerStoneRune", "redirectCloudRune", "useRunicShield"]) {
-  const body = runtimeSource.match(new RegExp(`async function ${functionName}\\([\\s\\S]*?\\n}`))?.[0] ?? "";
-  assert.match(body, /await useReaction\(ownerActor\)/, `${functionName}: la reazione non viene consumata`);
+for (const id of ["stone-rune","cloud-rune","runic-shield"]) {
+  const cost=responsePlans.manifest.rules.find(rule=>rule.id==="response.rune.invoke."+id).steps
+    .filter(step=>step.op==="resource.reserve").map(step=>step.args);
+  assert.deepEqual(cost,[{reaction:true,amount:1}],id+" deve prenotare la reazione e un uso insieme");
 }
-assert.equal(runtimeSource.match(/timedDuration\(60\)/g)?.length, 5, "Numero errato di effetti da 1 minuto");
-assert.equal(runtimeSource.match(/timedDuration\(600\)/g)?.length, 1, "Durata Frost Rune errata");
+for(const id of ["fire-rune","stone-rune","hill-rune","storm-rune","giants-might"])
+  assert.equal(response("rune."+id).seconds,60,id+" deve durare un minuto");
+assert.equal(response("rune.frost-rune").seconds,600);
 assert.match(mainSource, /!options\?\.khuzoeGiantsMightRefresh/,
   "Il rinnovo di Giant's Might deve sopprimere il ripristino intermedio del token");
 
@@ -434,6 +436,8 @@ assert.equal(technicalRolls.at(-1).data._id, "KhzRKFireRt00001",
   "Fire Rune deve usare una copia non-rider per il TS");
 assert.ok(createdEffect.statuses.includes("restrained"), "Fire Rune deve applicare restrained dopo il TS fallito");
 assert.equal(createdEffect.flags.cat.identifier, "fire-rune-shackles-Actor.fire-owner");
+assert.equal(createdEffect.duration.value,60);
+assert.ok(createdEffect.system.changes.some(c=>c.value.includes("saveCount=1-")));
 assert.equal(createdEffect.flags.dae.stackable, "multi",
   "I ceppi di due Rune Knight diversi non devono sovrascriversi");
 assert.ok(createdEffect.system.changes.some(change => String(change.value).includes("saveDC=17")),
@@ -512,6 +516,8 @@ assert.equal(reactionUsed.has(stoneActor), true, "Stone Rune deve consumare la r
 assert.equal(technicalRolls.at(-1).data._id, "KhzRKStoneRt0001");
 assert.ok(createdEffect.statuses.includes("charmed") && createdEffect.statuses.includes("incapacitated"));
 assert.equal(createdEffect.flags.cat.identifier, "stone-rune-active-Actor.stone-owner");
+assert.equal(createdEffect.duration.value,60);
+assert.ok(createdEffect.system.changes.some(c=>c.value.includes("saveCount=1-")));
 assert.ok(createdEffect.system.changes.some(change => String(change.value).includes("saveDC=18")),
   "I TS ripetuti di Stone Rune devono usare la stessa CD del tiro iniziale");
 reactionUsed.clear();

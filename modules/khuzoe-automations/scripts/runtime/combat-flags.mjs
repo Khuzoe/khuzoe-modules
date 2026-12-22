@@ -1,3 +1,4 @@
+import {response,protectionTypes} from "../blocks/response-events.mjs";
 // A small compatibility layer for the values actually stored on 2014 sheets.
 // Never evaluate an expression taken from an effect. Only the exact condition
 // used by Protection from Evil and Good is supported.
@@ -5,7 +6,6 @@ const own="khuzoe-automations",old="midi-qol",cpr="chris-premades";
 const namespaces=[own,old];
 const list=x=>Array.from(x?.values?.()??[]);
 export const enabledFlag=v=>v===true||v===1||v==="1"||v==="true";
-const protectionTypes=["aberration","celestial","elemental","fey","fiend","undead"];
 const condition="['"+protectionTypes.join("','")+"'].includes(raceOrType)";
 export function isProtection(v){
  return typeof v==="string"&&v.length<180&&v.replaceAll('"',"'").replaceAll(" ","")===condition;
@@ -13,7 +13,7 @@ export function isProtection(v){
 export function appliesProtection(target,source){
  if(!target||!source||!namespaces.some(n=>isProtection(target.flags?.[n]?.grants?.disadvantage?.attack?.all)))return false;
  const type=source.system?.details?.type;
- return protectionTypes.includes(String(type?.value??type??"").trim().toLowerCase());
+ return response("protected",{type:String(type?.value??type??"").trim().toLowerCase()});
 }
 export function customFlag(target,c,current,delta,changes){
  if(target?.documentName!=="Actor"||!changes||typeof c?.key!=="string")return;
@@ -44,9 +44,9 @@ export function rollBonus(a,concentration=false){
  }
 }
 export function saveAdvantage(w,a,ability){
- if(w.item?.type==="spell"&&namespaces.some(n=>{
+ if(response("spellResistance",{spell:w.item?.type==="spell",resistant:namespaces.some(n=>{
    const f=a?.flags?.[n]?.magicResistance;return enabledFlag(f?.all)||enabledFlag(f?.[ability]);
- }))return true;
+ })}))return true;
  const cr=a?.flags?.[cpr]?.CR,protection=appliesProtection(a,w.actor);
  if(!cr&&!protection)return false;
  const statuses=new Set();
@@ -55,11 +55,9 @@ export function saveAdvantage(w,a,ability){
  for(const e of list(act?.applicableEffects))read(e);
  for(const ref of list(act?.effects))read(ref.statuses?ref:w.item?.effects?.get?.(ref._id??ref.id??ref));
  // Restrict inference to known identifiers, never description substrings.
- const id=w.item?.system?.identifier;
- if(["charm-person","charm-monster","dominate-person","dominate-beast","dominate-monster","hypnotic-pattern"].includes(id))statuses.add("charmed");
- if(["fear","cause-fear"].includes(id))statuses.add("frightened");
- if(id==="ray-of-sickness")statuses.add("poisoned");
- return [...statuses].some(s=>enabledFlag(cr?.[s])||(protection&&["charmed","frightened","possessed"].includes(s)));
+ const inferred=response("inferStatus",{id:String(w.item?.system?.identifier??"")});
+ if(inferred)statuses.add(inferred);
+ return [...statuses].some(s=>response("saveGuard",{status:String(s),resistant:enabledFlag(cr?.[s]),protected:protection}));
 }
 // The legacy template flag describes a combat modifier only. Never grant
 // map visibility or ignore a wall, fog of war, a hidden token or a user ACL.
@@ -69,8 +67,9 @@ export function darknessModifiers(source,defender,feet,adv,dis){
  if(!scene?.regions?.size)return;
  const sees=(actor,magical)=>{
    const ranges=actor?.system?.attributes?.senses?.ranges;
-   const n=magical?Number(actor?.flags?.[cpr]?.senses?.magicalDarkness):0;
-   return [n,ranges?.blindsight,ranges?.tremorsense,ranges?.truesight].some(x=>Number(x)>0&&Number(x)>=feet);
+   const num=x=>Number.isFinite(Number(x))?Number(x):0;
+   return response("sense",{feet,magical:!!magical,dark:num(actor?.flags?.[cpr]?.senses?.magicalDarkness),
+     blind:num(ranges?.blindsight),tremor:num(ranges?.tremorsense),trueSight:num(ranges?.truesight)});
  };
  for(const t of list(scene.regions)){
    const vis=t.flags?.[cpr]?.template?.visibility??t.flags?.[own]?.visibility;
@@ -78,8 +77,9 @@ export function darknessModifiers(source,defender,feet,adv,dis){
    const point=x=>({x:x.center.x,y:x.center.y,elevation:x.document?.elevation??x.elevation??0});
    const from=point(source),to=point(defender);
    if(!t.testPoint?.(from)&&!t.testPoint?.(to)&&!t.segmentizeMovementPath?.([from,to],[{x:0,y:0}])?.length)continue;
-   if(!sees(source.actor,vis.magicalDarkness))dis.add("obscured target");
-   if(!sees(defender.actor,vis.magicalDarkness))adv.add("obscured attacker");
+   const outcome=response("obscurity",{sourceSees:sees(source.actor,vis.magicalDarkness),defenderSees:sees(defender.actor,vis.magicalDarkness)});
+   if(outcome.disadvantage)dis.add("obscured target");
+   if(outcome.advantage)adv.add("obscured attacker");
  }
 }
 

@@ -70,14 +70,24 @@ export function finishSave(actor,roll,dc,item,{choose=decide,apply,message,token
   })().catch(warn);
   resolved.set(roll,task);return task;
 }
-export function installFailures(){
+export function installFailures(defense=()=>undefined,options={}){
   // Standalone saves with a known DC. Managed saves finish in the local roll
   // immediately, before this deferred fallback. Never guess a DC from chat.
   Hooks.on("dnd5e.rollSavingThrow",(rolls,{subject}={})=>{
-    if(!subject?.isOwner||!canReact(subject))return;
+    if(!subject?.isOwner||(!canReact(subject)&&!defense(subject)))return;
     for(const roll of rolls??[]){
       const dc=roll.options?.targetValue??roll.options?.target;
-      if(Number.isFinite(dc))setTimeout(()=>{if(!resolved.has(roll))void finishSave(subject,roll,dc);},0);
+      // D&D5e attaches the originating chat document to the evaluated roll.
+      // A bridge save may still be awaiting a replacement roll. Its own
+      // resolver must decide which result is final before charging anything.
+      const message=roll.parent;
+      if(message?.flags?.[scope]?.saveKey||message?.isAuthor===false||
+        message?.flags?.dnd5e?.roll?.type&&message.flags.dnd5e.roll.type!=="save")continue;
+      if(Number.isFinite(dc)&&dc>0)setTimeout(()=>{
+        if(resolved.has(roll)||!subject.isOwner)return;
+        const item=message?.setFlag?defense(subject):undefined;
+        void finishSave(subject,roll,dc,item,{...options,message});
+      },0);
     }
   });
 }

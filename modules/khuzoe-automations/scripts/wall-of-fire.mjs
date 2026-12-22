@@ -11,8 +11,11 @@ const MODULE_ID = "khuzoe-automations";
 const RULES = "2014";
 const VERSION = RELEASE_VERSION;
 const STATE_FLAG = "wallOfFire";
-const WALL_THICKNESS_FEET = 1;
-const HOT_DISTANCE_FEET = 10;
+const dimensions=legacy.runSync("legacy.wall-of-fire.geometry",{});
+const WALL_THICKNESS_FEET = dimensions.thickness;
+const HOT_DISTANCE_FEET = dimensions.depth;
+const dimensionChoice=(title,label,options)=>choose(title,`Scegli ${label} (massimo ${options[0]} ft).`,
+  options.map(value=>[`${value} ft`,value]));
 
 export const WALL_OF_FIRE_IDENTIFIER = "wall-of-fire";
 export const WALL_OF_FIRE_UUID = "Compendium.khuzoe-automations.KhuzoeSpells2014.Item.KhzWallFire14001";
@@ -119,19 +122,19 @@ function catReference(identifier) {
 }
 
 function castLevel(workflow) {
-  return Math.max(4, Number(
+  return Math.max(dimensions.baseLevel, Number(
     workflow?.castData?.castLevel
       ?? workflow?.spellLevel
       ?? workflow?.activity?.item?.system?.level
       ?? workflow?.item?.system?.level
-      ?? 4
+      ?? dimensions.baseLevel
   ));
 }
 
 function saveDc(workflow) {
   const activity = workflow?.activity;
   const configured = toolkit()?.utils?.activityUtils?.getSaveDC?.(activity);
-  return Number(configured ?? workflow?.castData?.saveDC ?? workflow?.actor?.system?.attributes?.spelldc ?? 10);
+  return Number(configured ?? workflow?.castData?.saveDC ?? workflow?.actor?.system?.attributes?.spelldc ?? dimensions.defaultDc);
 }
 
 function concentrationEffect(actor, item) {
@@ -339,7 +342,7 @@ function regionData({name, color, shapes, elevation, identifier, macroType, macr
         identifier,
         castData: {
           castLevel: state.castLevel,
-          baseLevel: 4,
+          baseLevel: dimensions.baseLevel,
           saveDC: state.saveDC,
           school: "evo"
         },
@@ -456,9 +459,7 @@ export async function placeWallOfFire({workflow, activity, actor, item, token} =
   const createdRegions = [];
   try {
     if (shape === "line") {
-      length = Number(await choose(item.name, "Scegli la lunghezza del muro (massimo 60 ft).", [
-        60, 55, 50, 45, 40, 35, 30, 25, 20, 15, 10, 5
-      ].map(value => [`${value} ft`, value])));
+      length = Number(await dimensionChoice(item.name,"la lunghezza del muro",dimensions.lengths));
       if (!length) return abortWorkflow(workflow);
       template = await placeTemplate({
         user: globalThis.game?.user?.id,
@@ -495,9 +496,7 @@ export async function placeWallOfFire({workflow, activity, actor, item, token} =
       animationGeometry = {line: ray};
       shapes = linePreview[side];
     } else {
-      diameter = Number(await choose(item.name, "Scegli il diametro dell'anello (massimo 20 ft).", [
-        ["20 ft", 20], ["15 ft", 15], ["10 ft", 10], ["5 ft", 5]
-      ]));
+      diameter = Number(await dimensionChoice(item.name,"il diametro dell'anello",dimensions.diameters));
       if (!diameter) return abortWorkflow(workflow);
       template = await placeTemplate({
         user: globalThis.game?.user?.id,
@@ -536,9 +535,7 @@ export async function placeWallOfFire({workflow, activity, actor, item, token} =
       animationGeometry = {center};
     }
 
-    const height = Number(await choose(item.name, "Scegli l'altezza del muro (massimo 20 ft).", [
-      ["20 ft", 20], ["15 ft", 15], ["10 ft", 10], ["5 ft", 5]
-    ]));
+    const height = Number(await dimensionChoice(item.name,"l'altezza del muro",dimensions.heights));
     if (!height) {
       await deleteDocument(template);
       return abortWorkflow(workflow);
@@ -691,7 +688,7 @@ async function useWallOfFireDamage(region, target, phase = "entry", turn = curre
   processingDamage.add(lockKey);
   try {
     return await legacy.run("legacy.wall-of-fire", {
-      level:Number(state.castLevel ?? 4), duplicate, inTurn:Boolean(turnKey)
+      level:Number(state.castLevel ?? dimensions.baseLevel), duplicate, inTurn:Boolean(turnKey)
     }, {
       "activity.roll":async ({level,fast,autoDamage}) => {
         const result = await complete(activity, [token], {

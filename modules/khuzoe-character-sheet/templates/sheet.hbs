@@ -16,7 +16,8 @@
           {{#if npc}}
             <i class="fa-solid fa-dragon"></i>{{localize "KCS.Monster.CR"}}
             {{#if editing}}<input type="text" name="system.details.cr" value="{{editor.cr}}" aria-label="{{localize 'KCS.Monster.CR'}}" placeholder="—">{{else}}{{cr}}{{/if}}
-            {{#if creature}}<span>{{creature}}</span>{{/if}}
+            {{#if creature}}<span title="{{creature}}">{{creature}}</span>{{/if}}
+            {{#if xpAward}}<small class="kcs-xp" title="{{localize 'KCS.XP'}}">{{xpAward}} {{localize "KCS.Monster.XP"}}</small>{{/if}}
           {{else}}
             <i class="fa-solid fa-crown" aria-hidden="true"></i>{{localize "KCS.Level"}} {{level}}
           {{/if}}

@@ -1,5 +1,6 @@
 import {mechanics} from "./mechanics.mjs";
 import {installOffers,windowFor,receiveControl,receiveOffer} from "../mf-offer.mjs";
+import {reactionOwner} from "./reaction-owner.mjs";
 import {installReactionIcon} from "./reaction-icon.mjs";
 import {decide} from "./decision.mjs";
 import {approvedEffect,readyPassive} from "./effect-policy.mjs";
@@ -14,6 +15,7 @@ import {finishSave} from "../composer/failures.mjs";
 import {advanceStage,restoreStage} from "../composer/progression.mjs";
 import {displace} from "../composer/areas.mjs";
 import {receiveForcedMotion} from "./forced-motion.mjs";
+import {plans as spellPlans} from "../blocks/spells.mjs";
 let socket;
 const marker="turnUse";
 const marks=a=>a?.flags?.[scope]?.[marker]??{};
@@ -87,7 +89,7 @@ export const remote={
  async executeAsUser(action,id,p){
    if(action==="rollAbilityV2"){
      const d=p.saveDetails;
-     return [await send(id,"roll",{actorUuid:d.actorUuid,kind:"save",ability:d.rollAbilities[0],dc:d.rollDC,interactive:true,advantage:d.advantage,magic:d.isMagicSave===true})];
+     return [await send(id,"roll",{actorUuid:d.actorUuid,kind:"save",ability:d.rollAbilities[0],dc:d.rollDC,interactive:true,advantage:d.advantage,disadvantage:d.disadvantage===true,magic:d.isMagicSave===true})];
    }
    if(action==="completeItemUse")return send(id,"activity",p,90000);
    throw Error("Richiesta non gestita");
@@ -187,11 +189,13 @@ async function receive(action,p,sender,run,react){
  }
  if(action==="aid"){
    const {amount,itemUuid}=p;
-   if(!Number.isSafeInteger(amount)||amount<5||amount>40||amount%5!==0||
+   if(!Number.isSafeInteger(amount)||
       typeof itemUuid!=="string"||! /^(?:Actor\.|Scene\.)/.test(itemUuid)||!itemUuid.includes(".Item."))return "gmBlocked";
+   const request=spellPlans.runSync("spell.proc.aid.request",{amount});
+   if(!request)return "gmBlocked";
    const spell=await fromUuid(itemUuid);
    const usable=()=>sender.active&&spell?.documentName==="Item"&&spell.uuid===itemUuid&&!spell.pack&&
-     spell.type==="spell"&&spell.system?.identifier==="aid"&&Number(spell.system?.level)===2&&
+     spell.type==="spell"&&spell.system?.identifier==="aid"&&Number(spell.system?.level)===request.level&&
      spell.actor?.items?.get(spell.id)===spell&&spell.actor.testUserPermission(sender,"OWNER");
    if(!usable())return "gmBlocked";
    const {applyOrUpgradeAid}=await import("../spells-2014.mjs");
@@ -324,7 +328,8 @@ async function receive(action,p,sender,run,react){
  return "gmBlocked";
 }
 export async function askReaction(a,p,react,w){
- const id=owner(a)??game.user.id;
+ const id=reactionOwner(a);
+ if(!id)return false;
  const result=await windowFor(w,id,"Reazione · "+a.name,control=>id===game.user.id?react(a,{...p,...control}):send(id,"mfHit",{actorUuid:a.uuid,...p,id:control.id},35000));
  return result===null?false:result;
 }

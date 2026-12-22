@@ -5,6 +5,7 @@ const {mapVitals,partyMembers,trackPartyForm,clearPartyForms,forgetPartyForm,reg
 const {cachePartyMembers,partyMemberUuid,partySubject}=await import("../scripts/stats.mjs");
 const {estimateFor}=await import("../scripts/health-estimate.mjs");
 const {partyToken}=await import("../scripts/party-tools.mjs");
+const {xpMembers}=await import("../scripts/party-xp.mjs");
 
 function setup() {
   const scene={},defs={};
@@ -53,6 +54,22 @@ test("wild shape uses the form's current HP even for a player with only the orig
   assert.equal(partyMembers()[0].editable,true);
   game.user.isGM=true;
   assert.equal(mapVitals(t).max,52);
+});
+
+test("the XP panel keeps the original character when party HP follows a transformed token",()=>{
+  const {base,form,t}=setup();
+  game.user.isGM=true;
+  for (const actor of [base,form]) {
+    actor.system.details={xp:{value:actor===base ? 3000 : 25}};
+    actor.canUserModify=()=>true;
+  }
+  form.flags.dnd5e={isPolymorphed:true,originalActor:base.id};
+  trackPartyForm(t);
+  assert.equal(partyMembers()[0].actor,form);
+  const members=xpMembers();
+  assert.equal(members.size,1);
+  assert.equal(members.get(base.uuid).actor,base);
+  assert.equal(members.get(base.uuid).xp,3000);
 });
 
 test("native and Khuzoe form references work independently without a caster, name, or creature match",()=>{

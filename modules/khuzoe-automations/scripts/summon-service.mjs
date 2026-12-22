@@ -3,8 +3,10 @@ import {khuzoeLog} from "./diagnostics.mjs";
 import {toolkit} from "./runtime/provider.mjs";
 import {withDocumentLock} from "./operation-locks.mjs";
 import {reserveResources, refundResources} from "./resource-transactions.mjs";
-import {ACTIONS, CANNON_SIZE, MODULE, PROP_UUID, associations, cannonFreeMax, cannonsPerAction, cannonPool, isProp, modes, moods, spellPools, summonDefinition, summonState, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
+import {ACTIONS, CANNON_SIZE, MODULE, PROP_UUID, associations, cannonFreeMax, cannonPool, isProp, modes, moods, spellPools, summonDefinition, summonState, thunderPool, values, woodlandMaximum} from "./summon-profiles.mjs";
 import {summonOptions} from "./summon-models.mjs";
+import {batchProfile} from "./summon-profiles.mjs";
+import {companion} from "./blocks/companions.mjs";
 import {tokenFootprint} from "./summon-placement.mjs";
 
 export const manager = () => toolkit()?.lib?.constants?.summons;
@@ -111,10 +113,10 @@ export async function redeployCannon(actor, scene, placement) {
 async function pay(item, def, plan) {
   const owner = item.actor, key = def.key;
   let receipt;
-  const slotPayment=def.level || (key==="cannon"&&plan.payment!=="free");
+  const cost=companion("payment",{kind:key,level:def.level,free:plan.payment==="free"});
   const paid=await legacyPlans.run("legacy.summon.cost",{
     kind:key,payment:typeof plan.payment==="string"?plan.payment:null,
-    slots:slotPayment?spellPools(owner,def.level||1).map(p=>p.key):[]
+    slots:cost.slot?spellPools(owner,cost.minimum).map(p=>p.key):[]
   },{
     "resource.reserve":async({pool,amount})=>{
       if(pool==="slot"){
@@ -192,7 +194,8 @@ export async function createBatch(item, def, plan, requestId, user = game.user) 
   const batch = foundry.utils.randomID();
   const places = plan.placements;
   const level = spellPools(owner, def.level || 1).find(p => p.key === plan.payment)?.level ?? def.level;
-  const maximum = key === "woodland" ? woodlandMaximum(level, plan.base) : key === "cannon" ? cannonsPerAction(owner) : 1;
+  const policy=batchProfile(owner,key,woodlandMaximum(level,plan.base));
+  const {maximum}=policy;
   if (!scene || !Array.isArray(places) || !places.length || places.length > maximum
       || places.some(p => !validPlacement(p))) throw Error("Piazzamento non valido.");
   if (key === "cannon" && places.some(p => !Object.hasOwn(modes, p.mode))) throw Error("Tipo di torretta sconosciuto.");
@@ -210,7 +213,7 @@ export async function createBatch(item, def, plan, requestId, user = game.user) 
     }
     return [id, model];
   })));
-  const previous = key === "nythera" ? summonsOf(owner, key) : [];
+  const previous = policy.replacePrevious ? summonsOf(owner,key) : [];
   const priorConcentration = values(owner.concentration?.effects);
   const castActivity = item.system.activities.get(ACTIONS.cast);
   const receipts = [];
@@ -218,17 +221,17 @@ export async function createBatch(item, def, plan, requestId, user = game.user) 
   let effect;
   async function place(p, index) {
     const source = sources.get(isProp(key) ? PROP_UUID : p.uuid);
-    const opts = summonOptions(owner, item, def, source, key === "cannon" ? {...plan, mode: p.mode} : plan, batch, level);
+    const opts = summonOptions(owner, item, def, source, policy.separateCosts ? {...plan, mode: p.mode} : plan, batch, level, policy);
     const state = opts.updates.flags[MODULE].campaignSummon;
     state.placement = {request: requestId, index};
     if (opts.duration) state.endsAt = time() + opts.duration;
-    if (key === "hand") Object.assign(state, {castTurn: actorTurn(owner), firstStrike: {turn: turnId(), request: requestId}});
+    if (policy.immediateAttack) Object.assign(state, {castTurn: actorTurn(owner), firstStrike: {turn: turnId(), request: requestId}});
     const entry = await manager().createSummon(owner, source, time(), opts);
     created[index] = entry;
     if (!await spawnAt(entry.actor, entry, scene, p)) throw Error("Piazzamento interrotto.");
   }
   try {
-    for (const payment of key === "cannon" ? places.map(p => p.payment) : [plan.payment]) {
+    for (const payment of policy.separateCosts ? places.map(p => p.payment) : [plan.payment]) {
       const receipt = await pay(item, def, {...plan, payment});
       if (!receipt) throw Error("Risorsa esaurita. Nessuna evocazione creata.");
       receipts.push(receipt);
@@ -241,11 +244,11 @@ export async function createBatch(item, def, plan, requestId, user = game.user) 
       const failed = results.find(r => r.status === "rejected");
       if (failed) throw failed.reason;
     }
-    if (def.level) {
-      effect = await owner.beginConcentrating(castActivity, {duration: {value: 3600, units: "seconds"}, flags: {[MODULE]: {summonBatch: batch}}});
+    if (policy.concentration) {
+      effect = await owner.beginConcentrating(castActivity, {duration: {value: policy.concentration, units: "seconds"}, flags: {[MODULE]: {summonBatch: batch}}});
       if (!effect) throw Error("Impossibile iniziare la concentrazione.");
     }
-    if (key === "woodland") {
+    if (policy.groupInitiative) {
       const combats = values(game.combats).filter(c => (!c.scene || c.scene.id === scene.id)
         && values(c.combatants).some(member => member.actor?.uuid === owner.uuid && (!member.sceneId || member.sceneId === scene.id)));
       await groupInitiative(combats.find(c => c.active) ?? combats.find(c => c.started) ?? combats[0], batch);
@@ -262,8 +265,8 @@ export async function createBatch(item, def, plan, requestId, user = game.user) 
   // Only release the old companion/concentration once every new token has been placed.
   const replaced = previous.map(old => () => dismiss(old));
   if (effect) {
-    const limit = Math.max(1, Number(owner.system.attributes.concentration?.limit ?? 1));
-    for (const old of priorConcentration.slice(0, Math.max(0, priorConcentration.length + 1 - limit))) replaced.push(() => owner.endConcentration(old));
+    const release=companion("concentration",{previous:priorConcentration.length,limit:Number(owner.system.attributes.concentration?.limit??1)});
+    for (const old of priorConcentration.slice(0,release)) replaced.push(() => owner.endConcentration(old));
   }
   for (const remove of replaced) {
     try { await remove(); } catch (e) {

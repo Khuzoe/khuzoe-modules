@@ -81,7 +81,7 @@ export function nativeEditablePath(type, path, permissions = {}) {
   if (parts[0] === "flags") {
     if (type === "Item" && path === LEGENDARY_USE_PATH) return !permissions.activityReadOnly;
     if (parts.length < 2 || ["core", "cripta-wiki-sync"].includes(parts[1])) return false;
-    if (parts[1] === "khuzoe-automations" && parts.length < 3) return false;
+    if (parts[1] === "khuzoe-automations" && (parts.length < 3 || parts[2] === "program")) return false;
     return true;
   }
   if (type === "ActiveEffect") return effectFields.has(parts[0]) && parts[0] !== "flags";
@@ -237,8 +237,15 @@ export function nativeValidateChanges(source, target, patches, permissions = {})
         throw new Error("Una regola Khuzoe usa ancora l’attività da modificare.");
     }
   }
-  const immutable = ["flags.core", ...["followUps","charges","transformation","ruleIndex"].map(key => "flags.khuzoe-automations." + key)];
+  const immutable = ["flags.core", ...["followUps","charges","transformation","ruleIndex","program"].map(key => "flags.khuzoe-automations." + key)];
   if (target.type === "Item") {
+    const binding = source.flags?.["khuzoe-automations"]?.program;
+    if (binding != null) {
+      immutable.push(PLAN,"flags.khuzoe-automations.npcRules");
+      const id = binding.activity;
+      if (id && source.system?.activities?.[id]?.type !== next.system?.activities?.[id]?.type)
+        throw new Error("Un programma Khuzoe usa questa attività. Conservane il tipo e l’identificativo.");
+    }
     const otherFlags = item => Object.fromEntries(Object.entries(item.flags?.["cripta-wiki-sync"] || {}).filter(([key]) => key !== "legendaryUse"));
     if (!nativeEqual(otherFlags(source), otherFlags(next))) throw new Error("La modifica include dati gestiti da Wiki Sync.");
     const use = nativeGet(next, LEGENDARY_USE_PATH), previous = nativeGet(source, LEGENDARY_USE_PATH);

@@ -3,6 +3,7 @@ import {combat} from "./runtime/combat-provider.mjs";
 import {offer} from "./mf-offer.mjs";
 import {readyToAid,shareOptions,feyLink,forceParts,feat,scene,turn,canSee,inRange,living,own,currentSource,uniqueTokens} from "./mf-lila-rules.mjs";
 import {plans} from "./blocks/party.mjs";
+import {decide} from "./blocks/form-events.mjs";
 import {extraDice,reservation} from "./mf-lila-ports.mjs";
 import {tokenDistanceFeet} from "./geometry.mjs";
 import {adjustAppliedDamage,appliedDamageAmount} from "./damage-adjustment.mjs";
@@ -26,13 +27,18 @@ export async function pure(a,n,w){
   return !!result&&result!=="gmBlocked";
 }
 export async function lilaDamage(w,token,d){
-  if(!w||!d||seen.has(d)||w.aborted||w.workflowOptions?.khuzoeUnreducible||w.workflowOptions?.khuzoeDamageTransfer||
-      w.khuzoeDamageBondTransfers?.length||w.khuzoeSpiritualProtectorTransfers?.some(e=>e.ditem===d))return;
+  if(!w||!d||seen.has(d))return;
   const victim=doc(token),amount=appliedDamageAmount(d);
-  if(!amount||!victim?.actor||!scene()||w.quiet||victim.parent!==scene())return;
+  if(!victim?.actor||!scene()||victim.parent!==scene()||!Number.isFinite(amount))return;
+  const a=victim.actor;
+  const policy=decide("share.choose",{amount,quiet:!!w.quiet,aborted:!!w.aborted,
+    transfer:!!w.workflowOptions?.khuzoeDamageTransfer,unreducible:!!w.workflowOptions?.khuzoeUnreducible,
+    bond:!!w.khuzoeDamageBondTransfers?.length,spirit:!!w.khuzoeSpiritualProtectorTransfers?.some(e=>e.ditem===d),
+    queen:!!feat(a,"Per la regina"),link:values(a.items).some(i=>i.type==="spell"&&i.name?.endsWith("Fey Link"))});
+  if(!policy.enabled)return;
   seen.add(d);
-  const all=values(scene().tokens),a=victim.actor;
-  const opts=amount>1&&(feat(a,"Per la regina")||values(a.items).some(i=>i.type==="spell"&&i.name?.endsWith("Fey Link")))?shareOptions(a,victim,all):[];
+  const all=values(scene().tokens);
+  const opts=policy.offer?shareOptions(a,victim,all):[];
   // Stage both sides in memory. Publish only after the decision and the
   // requested hold have succeeded and the original damage is still current.
   const entry={victim,d};
@@ -62,9 +68,10 @@ export async function lilaDamage(w,token,d){
           entry.claim=claim;return true;
         }
       });
-      if(entry.kind&&!entry.n)return;
     }
-    if(!entry.n&&current())for(const t of uniqueTokens(all)){
+    const next=decide("share.next",{chosen:!!entry.kind,paid:!!entry.n,current:current()});
+    if(next==="stop")return;
+    if(next==="generosity")for(const t of uniqueTokens(all)){
       const guard=t.actor;
       if(guard===a||!feat(guard,"Boon dell’Immensa Generosità")||!reactionFree(guard)||t.parent!==victim.parent)continue;
       const feet=tokenDistanceFeet(t,victim);
@@ -107,7 +114,7 @@ export async function queenReceipt(a,p,sender){
     const old=queenClaims.get(a);
     if(p.phase==="reserve"){
       if(!target||!feat(a,"Per la regina")||!readyToAid(a,target)||turn()!==p.stamp)return "gmBlocked";
-      if(old&&old.until>Date.now()||p.stamp&&own(a).mfQueenStamp===p.stamp)return false;
+      if(!decide("share.reserve",{pending:!!old&&old.until>Date.now(),turn:!!p.stamp,used:own(a).mfQueenStamp===p.stamp}))return false;
       queenClaims.set(a,{id:p.id,stamp:p.stamp,user:sender.id,target,until:Date.now()+180000});
       return true;
     }

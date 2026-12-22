@@ -16,7 +16,25 @@ const expected=new Map([
  [18,[["initiative",5]]],[30,[["ability","int",1]]],[37,[["walk",10]]],
  [40,[["passive","prc",5],["passive","inv",5]]],[42,[]],[50,[["perLevel",2]]]
 ]);
-assert.equal(expected.size,rules.length);
+// Every transferable field must survive a JSON round trip, including
+// flag-only bonuses (no amount) and traits (non-numeric amount).
+const candidates=talentData.map(d=>[d,lookup(d.edition+":feat:"+d.id.replace(/[^a-z0-9]/g,""))])
+ .filter(([d,base])=>base?.kind==="sheet"&&(base.changes.length||base.select||d.select));
+assert.equal(candidates.length,rules.length);
+assert.equal(candidates.filter(([d])=>!d.recipe).length,27);
+for(const [d,base] of candidates){
+ const id=links["talent."+d.row][0],changes=[];
+ let choice;
+ plans.runSync(id,{},{
+   "sheet.bonus":({stat,subject,amount})=>changes.push([stat,subject,amount].filter(x=>x!=null)),
+   "sheet.abilityChoice":spec=>{choice=spec;}
+ });
+ assert.deepEqual(changes,base.changes,d.id);
+ assert.deepEqual(choice,base.select??d.select,d.id);
+ const plan=talentPlan({},d,base);
+ assert.deepEqual(plan.changes,changes,d.id);
+ assert.deepEqual(plan.select,choice,d.id);
+}
 for(const [row,changes] of expected){
  const d=talentData.find(t=>t.row===row);
  const base=lookup("2014:feat:"+d.id.replaceAll("-",""));
@@ -59,4 +77,4 @@ for(const [L,dice,temp] of [[5,"1d4","1d4+3"],[6,"1d8","1d4+3+6"]]){
  assert.equal(recipeFormula("flare",{stats:{L,H:3}}),dice);
  assert.equal(recipeFormula("spellfire",{stats:{L,H:3}}),temp);
 }
-console.log("Scheda · 6 talenti, protezione dei bonus preesistenti, Portento, riserve e progressioni per livello.");
+console.log("Scheda · "+candidates.length+" talenti, protezione dei bonus preesistenti, Portento, riserve e progressioni per livello.");

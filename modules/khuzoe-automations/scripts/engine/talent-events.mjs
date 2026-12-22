@@ -1,5 +1,6 @@
 import {khuzoeLog} from "../diagnostics.mjs";
 import {plans} from "../blocks/rolls.mjs";
+import {response} from "../blocks/response-events.mjs";
 import {values,scope,turnKey} from "./class-model.mjs";
 import {talent,configOf,talentSpellId,elements,selectedElements} from "./talent-model.mjs";
 import {activeTalents,setTalentPolicy,enabled} from "./talent-passives.mjs";
@@ -42,17 +43,18 @@ async function afterUse(act,usage,result){
 // spell level, so a free cast cannot refund an unrelated earlier expenditure.
 function debit(act,usage,msg,changes){
  const item=act?.item,a=item?.actor;
- if(!enabled()||item?.type!=="spell"||!a?.isOwner||!changes?.actor||!act.consumption?.spellSlot||
-    !(usage.consume===true||usage.consume?.spellSlot)||activeCast(a,item))return;
+ if(!enabled()||!a?.isOwner||!changes?.actor)return;
  const f=activeTalents(a).get(136);if(!f)return;
+ const facts={spell:item.type==="spell",slot:!!act.consumption?.spellSlot,
+   consume:usage?.consume===true||!!usage?.consume?.spellSlot,free:!!activeCast(a,item),known:!!f};
  const debits=[];
  for(const [key,data] of Object.entries(a.system.spells??{})){
-    const rank=Number(key==="pact"?data.level:key.match(/^spell([1-4])$/)?.[1]);
-    if(!(rank>=1&&rank<=4&&data.value>0))continue;
+    const rank=Number(key==="pact"?data?.level:key.match(/^spell(\d+)$/)?.[1]);
     const value=changes.actor.system?.spells?.[key]?.value??changes.actor["system.spells."+key+".value"];
-    if(value===data.value-1)debits.push({key,rank,value});
+    if(!Number.isFinite(rank)||!Number.isFinite(value)||!Number.isFinite(Number(data?.value)))continue;
+    if(response("debit",{...facts,rank,before:Number(data.value),after:value}))debits.push({key,rank,value});
  }
- if(debits.length===1)pending.set(changes,{a,f,slot:debits[0]});
+ if(response("receipt",{debits:debits.length}))pending.set(changes,{a,f,slot:debits[0]});
 }
 async function recall(act,usage,msg,changes){
  const row=pending.get(changes);if(!row)return;
@@ -74,8 +76,10 @@ export async function talentFinished(w){
  for(const e of values(a.effects)){
    const s=state(e);
    if(!s?.talentRow||!live(e))continue;
-   if(s.maxTypes?.length&&w.damageRolls?.some(r=>s.maxTypes.includes(r.options?.type))){await discard(e);continue;}
-   if(!(w.attackRoll||w.attackRolls?.length)||!s.subTags.some(tag=>applies(tag,w.item,w.activity)))continue;
+   const maximized=!!s.maxTypes?.length&&!!w.damageRolls?.some(r=>s.maxTypes.includes(r.options?.type));
+   const attack=!!(w.attackRoll||w.attackRolls?.length);
+   if(!response("expire",{maximized,attack,applies:attack&&!!s.subTags?.some(tag=>applies(tag,w.item,w.activity))}))continue;
+   if(maximized){await discard(e);continue;}
    const hit=values(w.hitTargets).length>0;
    if(progression.runSync("progress.precision",{row:s.talentRow,hit,prepaid:!!s.prepaid})){
       const owner=a.uuid===s.creator?a:await fromUuid(s.creator);
@@ -94,12 +98,14 @@ async function rest(a,result={}){
    const f=it.flags?.[scope],c=configOf(it),prefix="flags."+scope+".";
    const patch={_id:it.id};
    for(const [k,v] of Object.entries(f?.talentCharges??{})){
-     if(v.count>0&&(long||v.period==="sr"))patch[prefix+"talentCharges."+k+".count"]=0;
+     const next=progression.runSync("progress.charge",{spent:Number(v?.count)||0,period:v?.period??null,long});
+     if(next!==null)patch[prefix+"talentCharges."+k+".count"]=next;
    }
    const reset=progression.runSync("progress.rest",{row:n,long});
    if(reset.spells)for(const act of values(it.system.activities)){
-     if(act.type==="cast"&&act.id.startsWith("KhzCast")&&act.uses?.spent>0)
-       patch["system.activities."+act.id+".uses.spent"]=0;
+     if(act.type!=="cast"||!act.id.startsWith("KhzCast"))continue;
+     const next=progression.runSync("progress.charge",{spent:Number(act.uses?.spent)||0,period:"sr",long});
+     if(next!==null)patch["system.activities."+act.id+".uses.spent"]=next;
    }
    if(reset.expertise&&c.expertise?.length)patch[prefix+"talentChoice.expertise"]=[];
    if(reset.card&&c.card)patch[prefix+"talentChoice.card"]=null;

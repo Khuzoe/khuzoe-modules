@@ -1,38 +1,53 @@
 import {engineEdition} from "../editions.mjs";
-// Patch the cast copy only. Never persist a replacement Item on an actor.
-export function missingNeedle(item) {
+import {plans} from "../blocks/equipment.mjs";
+const profile=item=>plans.runSync("equipment.profile",{
+  type:item?.type??null,identifier:item?.system?.identifier??null,
+  edition:item?.type==="spell"?Number(engineEdition(item))||null:null
+});
+const empty=a=>a.type==="attack"&&!a.attack?.type?.value&&!a.damage?.parts?.length;
+function template(item,key) {
   const s=item?.system, base=s?.damage?.base;
-  return item?.type==="weapon" && s?.identifier==="ago-nevra-gil" && !s.type?.baseItem &&
-    !base?.number && !base?.denomination && !base?.custom?.enabled &&
-    Number(s.magicalBonus??0)===0 && Object.values(s.activities??{}).some(a=>a.type==="attack"&&!a.attack?.type?.value&&!a.damage?.parts?.length);
+  const bonus=Number(s?.magicalBonus??0);
+  return plans.runSync("equipment.weapon",{
+    profile:key,base:!!s?.type?.baseItem,count:!!base?.number,sides:!!base?.denomination,
+    custom:!!base?.custom?.enabled,bonus:Number.isFinite(bonus)?bonus:null,
+    emptyAttack:Object.values(s?.activities??{}).some(empty)
+  });
 }
-export function supplyNeedle(data) {
-  if(!missingNeedle(data))return data;
-  const s=data.system;
-  s.type={...s.type,value:"martialM",baseItem:"shortsword"};
-  s.properties=[...new Set([...(s.properties??[]),"mgc","fin","lgt"])];
-  s.magicalBonus="2";
-  s.damage={...s.damage,base:{...s.damage?.base,number:1,denomination:6,types:["piercing"],bonus:"",custom:{enabled:false,formula:""}}};
-  for(const a of Object.values(s.activities))if(a.type==="attack"&&!a.attack?.type?.value&&!a.damage?.parts?.length){
-    a.attack={...a.attack,ability:"",flat:false,type:{value:"melee",classification:"weapon"}};
-    a.damage={...a.damage,includeBase:true};
-    a.consumption={...a.consumption,spellSlot:false};
+export function missingNeedle(item) {
+  return !!template(item,profile(item));
+}
+
+// Patch the cast copy only. Never persist a replacement Item on an actor.
+export function supplyNeedle(data,plan=template(data,profile(data))) {
+  if(!plan)return data;
+  const s=data.system,{damage,attack}=plan;
+  s.type={...s.type,value:plan.category,baseItem:plan.base};
+  s.properties=[...new Set([...(s.properties??[]),...plan.traits])];
+  s.magicalBonus=String(plan.bonus);
+  s.damage={...s.damage,base:{...s.damage?.base,number:damage.count,denomination:damage.sides,types:[damage.type],bonus:"",custom:{enabled:false,formula:""}}};
+  for(const a of Object.values(s.activities))if(empty(a)){
+    a.attack={...a.attack,ability:"",flat:false,type:{value:attack.mode,classification:attack.kind}};
+    a.damage={...a.damage,includeBase:attack.includeBase};
+    a.consumption={...a.consumption,spellSlot:attack.slot};
   }
   return data;
 }
 
-// Imported 2014 cards can put the slot on a utility and the attack on a
-// separate bonus action. Use one activity on cast, retaining the original cost.
 export function sessionItem(item,id) {
-  if(item?.type==="weapon"&&item.system?.identifier==="ago-nevra-gil"){
-    const raw=item.toObject();
-    if(missingNeedle(raw))return supplyNeedle(raw);
+  const key=profile(item);
+  if(!key)return;
+  if(key==="missingWeapon"){
+    const raw=item.toObject(),plan=template(raw,key);
+    if(plan)return supplyNeedle(raw,plan);
+    return;
   }
-  if(item?.type!=="spell"||item.system?.identifier!=="spiritual-weapon"||engineEdition(item)==="2024")return;
   const raw=item.toObject(), actions=raw.system.activities, current=actions[id];
   const strike=Object.values(actions).find(a=>a.type==="attack"&&a.damage?.parts?.length);
-  if(current?.type!=="utility"||!strike||current.damage?.parts?.length||current.consumption?.spellSlot===false)return;
+  const plan=plans.runSync("equipment.spell",{profile:key,activity:current?.type??null,
+    strike:!!strike,damage:!!current?.damage?.parts?.length,slot:current?.consumption?.spellSlot??null});
+  if(!plan)return;
   actions[id]={...current,type:"attack",target:strike.target,range:strike.range,
-    attack:{...strike.attack,type:{value:"melee",classification:"spell"}},damage:{...strike.damage,includeBase:false}};
+    attack:{...strike.attack,type:{value:plan.mode,classification:plan.kind}},damage:{...strike.damage,includeBase:plan.includeBase}};
   return raw;
 }

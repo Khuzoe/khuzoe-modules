@@ -78,7 +78,7 @@ test("character and NPC sheets keep their native classes, permissions and both i
   assert.equal(api.canOpen({type:"npc",limited:true,isOwner:true}),false);
   assert.equal(await api.open({type:"character",testUserPermission:()=>false}),undefined);
   assert.ok(NPC.prototype instanceof Monster);
-  assert.equal(npcOptions.makeDefault,false);
+  assert.equal(npcOptions.makeDefault,true);
   const npcControls = [];
   const monster = {type:"npc",isOwner:true,apps:{}};
   getControls({actor:monster,isVisible:true}, npcControls);
@@ -86,12 +86,18 @@ test("character and NPC sheets keep their native classes, permissions and both i
   const npc = await npcControls[0].onClick();
   assert.equal(await fromBar,npc,"two clicks before the first render share one window");
   assert.ok(npc instanceof NPC);
+  monster.apps.khuzoe = npc;
+  npc.isVisible = true;
+  const nativeNPC = [];
+  getControls(npc,nativeNPC);
+  assert.equal(nativeNPC[0].label,"KCS.OpenNative");
+  assert.equal((await nativeNPC[0].onClick()).constructor,Monster);
   assert.deepEqual(Object.keys(npc._configureRenderParts({mode:Native.MODES.EDIT})),["warnings","tabs","khuzoe"]);
   assert.equal(Doc, Actor);
   assert.equal(name, ID);
   assert.ok(Sheet.prototype instanceof Native);
   assert.deepEqual(options.types, ["character"]);
-  assert.equal(options.makeDefault, false);
+  assert.equal(options.makeDefault, true);
   assert.deepEqual(Object.keys(Sheet.PARTS), [...Object.keys(Native.PARTS),"khuzoe"]);
   assert.ok(read(Sheet.PARTS.khuzoe.template.split(ID + "/")[1]));
   for (const template of Sheet.PARTS.khuzoe.templates) assert.ok(read(template.split(ID + "/")[1]));
@@ -101,6 +107,7 @@ test("character and NPC sheets keep their native classes, permissions and both i
   getControls({actor:{type:"character",limited:true}}, controls);
   assert.equal(controls.length, 0);
   getControls({actor,isVisible:true}, controls);
+  assert.equal(controls[0].label,"KCS.OpenSheet");
   const instance = await controls[0].onClick();
   assert.ok(instance instanceof Sheet);
   assert.equal(instance.actor, actor);
@@ -140,8 +147,22 @@ test("character and NPC sheets keep their native classes, permissions and both i
   const standard = {type:"character",apps:{},isOwner:true,_getSheetClass:()=>Sheet};
   standard.sheet = new Sheet({document:standard});
   assert.equal(await api.open(standard),standard.sheet);
-  getControls(instance, controls);
-  assert.equal(controls.length, 1);
+  const reverse = [];
+  getControls(instance, reverse);
+  assert.equal(reverse.length,1);
+  assert.equal(reverse[0].label,"KCS.OpenNative");
+  instance.isVisible = true;
+  let closed = 0;
+  instance.close = () => { closed++; instance.rendered = false; };
+  const native = await reverse[0].onClick();
+  assert.equal(native.constructor,Native);
+  assert.equal(closed,0,"keep the old sheet until the new one has rendered");
+  actor.apps.native = Object.assign(native,{rendered:true,bringToFront() { front++; }});
+  assert.equal(await reverse[0].onClick(),native);
+  assert.equal(closed,1);
+  assert.equal(front,2);
+  actor.limited = true;
+  assert.equal(await reverse[0].onClick(),undefined);
 });
 
 const config = {
@@ -425,6 +446,41 @@ test("NPCs use challenge, all skills, native activation groups, death and legend
   assert.equal(edit.editor.resources.legact.max,3);
   ctx.modernRules = false;
   assert.equal(build().lairInitiative,20);
+});
+
+test("NPC rewards follow the prepared CR and lair XP in play and edit, separate from character progress", () => {
+  const {actor,parts,options,build} = fixture();
+  parts.header.showExperience = true;
+  actor.system.details.xp = {value:64000,max:85000};
+  assert.deepEqual(build().xp, {value:64000,max:85000});
+  assert.equal(build().xpAward, undefined);
+  actor.type = "npc";
+  Object.assign(parts.sidebar,parts.details);
+  actor.system.details = {cr:20,xp:{value:25000}};
+  actor.system.resources = {lair:{value:true,inside:false}};
+  actor.getCRExp = () => assert.fail("Prepared rewards must not be recalculated");
+  assert.equal(build().xpAward,"25.000");
+  assert.equal(build().xp,null);
+  options.editing = true;
+  actor.system.resources.lair.inside = true;
+  actor.system.details.xp.value = 33000;
+  assert.equal(build().xpAward,"33.000");
+  actor.system.details.cr = null;
+  assert.equal(build().xpAward,null);
+});
+
+test("NPCs without prepared XP use the actor's CR calculation, including zero and fractional ratings", () => {
+  const {actor,parts,build} = fixture();
+  actor.type = "npc";
+  Object.assign(parts.sidebar,parts.details);
+  actor.getCRExp = cr => ({0:10,0.125:25,0.25:50,0.5:100,4:1100})[cr];
+  for (const [cr,expected] of [[0,"10"],[0.125,"25"],[0.25,"50"],[0.5,"100"],[4,"1.100"],[null,null]]) {
+    actor.system.details = {cr};
+    assert.equal(build().xpAward,expected);
+  }
+  actor.system.details.cr = 3;
+  actor.system.resources = {lair:{value:true,inside:true}};
+  assert.equal(build().xpAward,"1.100");
 });
 
 test("NPC actions merge traits and weapons, retain owner assignments and restore native groups", () => {
@@ -1031,7 +1087,7 @@ test("only explicit Actor resource updates qualify for a partial render", () => 
     {position:{width:700}},{renderData:{}},{renderData:[update.renderData]},{renderData:{_id:"pg"}}]) {
     assert.equal(resourceUpdate({...update,...extra}), null);
   }
-  for (const field of ["ownership","name","flags.dnd5e","system.attributes.hp.max",
+  for (const field of ["ownership","name","flags.dnd5e","system.attributes.hp.max","system.details.cr","system.resources.lair.inside",
     "system.attributes.death.success","system.spells.spell2.override","system.favorites","items","effects"]) {
     assert.equal(resourceUpdate({...update,renderData:{...update.renderData,[field]:1}}),null,field);
   }

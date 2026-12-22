@@ -67,6 +67,14 @@ export class CalendarWindow extends Base {
       // The authChanged hook loads the calendar after the new session is saved.
       case "login": return controller.client?.login();
       case "wiki": return openWiki();
+      case "migrate": {
+        if (!controller.isGM) return;
+        const { openMigration } = await import("./migration-app.mjs");
+        return openMigration(controller, () => {
+          this.view = {};
+          if (this.rendered) this.render();
+        });
+      }
       case "previous": case "next": {
         const months = controller.definition.months;
         let year = this.view.year;

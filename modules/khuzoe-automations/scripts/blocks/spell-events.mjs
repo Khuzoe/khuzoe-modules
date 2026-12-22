@@ -1,4 +1,5 @@
 import {ref,calc} from "./core.mjs";
+import {pulseRepeated,pulseOutsideTurn} from "./availability.mjs";
 
 const i=key=>ref("input."+key);
 const op=(op,args={},as,when)=>({op,args,...(as?{as}:{}),...(when?{when}:{})});
@@ -14,6 +15,30 @@ function event(id,on,...steps){
  rules.push({id:name,on,steps});
 }
 
+// A remote application carries the bonus, not a cast level. Keep the same
+// discrete bonuses as standard Aid for every slot and both editions.
+const aidBase=2;
+const aidAmounts=Array.from({length:9-aidBase+1},(_,rank)=>5*(rank+1));
+event("aid.request","effect.validate",
+ guard(calc("includes",aidAmounts,i("amount"))),done({level:aidBase}));
+event("aid.upgrade","effect.prepare",
+ op("return",{value:{action:"review"}},null,any(i("conflicting"),gt(i("live"),1),all(gt(i("live"),0),not(gt(i("current"),0))))),
+ op("return",{value:{action:"retain"}},null,gt(i("current"),i("amount"))),
+ done({action:"apply",increase:sub(i("amount"),i("current")),seconds:fallback("seconds",28800)}));
+event("aid.expire","effect.remove",guard(gt(i("amount"),0)),
+ op("set",{value:sub(i("raw"),i("amount"))},"rest"),
+ done(calc("max",0,calc("min",calc("coalesce",i("maximum"),ref("rest")),ref("rest")))));
+spellEventLinks["spell.2024.aid"]=[...spellEventLinks["spell.2014.aid"]];
+event("shield.expiry","effect.prepare",
+ done({expiry:"turnStart",units:yes(i("combat"),"turns","seconds"),value:yes(i("combat"),1,6),
+   superseded:["turnStartSource","turnStart"]}));
+event("guardian-of-faith.interval","turn.resolve",done(floor(calc("div",i("time"),6))));
+event("booming-blade.mark","attack.hit",
+ guard(i("hit")),done({seconds:12,end:["turnStartSource"],replace:true}));
+event("protection-from-evil-and-good.block","effect.before",
+ done(any(...["charmed","frightened","possessed"].map(s=>calc("includes",i("statuses"),s)))));
+event("chaos-bolt.dice","damage.inspect",done({faces:8,count:2}));
+event("vampiric-touch.contact","damage.after",done(all(eq(i("hits"),1),not(i("healed")))));
 event("flame-blade","activity.prepare",
  done({count:calc("add",3,floor(calc("div",calc("max",0,sub(i("level"),2)),2))),sides:6}));
 event("toll-the-dead","activity.prepare",guard(gt(i("maximum"),i("hp"))),done(12));
@@ -89,8 +114,8 @@ for(const [id,key] of [["heat-metal","heatMetalPulse"],["holy-weapon","holyWeapo
    approve(i("active"),"l'incantesimo non è attivo."),
    approve(i("concentration"),"la concentrazione è terminata."),
    ...(key==="heatMetalPulse"?[
-     approve(not(all(i("turn"),eq(i("turn"),i("previous")))),"l'oggetto è già stato riscaldato in questo turno."),
-     approve(not(all(i("turn"),i("otherTurn"))),"l’impulso è disponibile nel tuo turno.")
+     approve(not(pulseRepeated),"l'oggetto è già stato riscaldato in questo turno."),
+     approve(not(pulseOutsideTurn),"l’impulso è disponibile nel tuo turno.")
    ]:[]),
    done({configure:false,consume:free,consumeUsage:false,scaling:extra,level:i("level")}));
 }

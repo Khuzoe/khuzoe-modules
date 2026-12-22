@@ -5,6 +5,40 @@ import {specialEvent,spellEventLinks} from "../scripts/blocks/spells.mjs";
 for(const ids of Object.values(spellEventLinks))for(const id of ids)describe(id);
 const ids=Object.values(spellEventLinks).flat();
 const replay=compose(JSON.parse(JSON.stringify(exportRules(ids))));
+const proc=(id,input)=>replay.evaluate("spell.proc."+id,input);
+assert.deepEqual(spellEventLinks["spell.2024.aid"],spellEventLinks["spell.2014.aid"]);
+for(const edition of [2014,2024]){
+ const id="standard.spell."+edition+".aid";
+ const castAid=compose(JSON.parse(JSON.stringify(exportRules([id]))));
+ for(let level=2;level<=9;level++){
+   let bonus;
+   await castAid.run(id,{level},{"targets.advise":()=>{},"hp.raiseMaximum":({amount})=>{bonus=amount;}});
+   assert.equal(bonus,(level-1)*5);
+   assert.deepEqual(proc("aid.request",{amount:bonus}),{level:2});
+ }
+}
+for(const amount of [-5,0,1,4,5.5,6,39,41,45,Number.MAX_SAFE_INTEGER,"5",null])
+ assert.equal(proc("aid.request",{amount}),undefined);
+const aid={live:1,current:5,amount:10};
+assert.deepEqual(proc("aid.upgrade",aid),{action:"apply",increase:5,seconds:28800});
+assert.deepEqual(proc("aid.upgrade",{...aid,seconds:300,current:10}),{action:"apply",increase:0,seconds:300});
+assert.equal(proc("aid.upgrade",{...aid,current:15}).action,"retain");
+for(const change of [{live:2},{conflicting:true},{current:0}])assert.equal(proc("aid.upgrade",{...aid,...change}).action,"review");
+for(const [raw,maximum,expected] of [[4,20,0],[22,20,17],[30,20,20],[10,null,5]])
+ assert.equal(proc("aid.expire",{raw,maximum,amount:5}),expected);
+assert.equal(proc("aid.expire",{raw:18,amount:0}),undefined);
+assert.equal(proc("shield.expiry",{combat:false}).value,6);
+assert.equal(proc("shield.expiry",{combat:true}).units,"turns");
+assert.equal(proc("guardian-of-faith.interval",{time:11.99}),1);
+assert.equal(proc("guardian-of-faith.interval",{time:12}),2);
+assert.equal(proc("booming-blade.mark",{hit:false}),undefined);
+assert.deepEqual(proc("booming-blade.mark",{hit:true}),{replace:true,seconds:12,end:["turnStartSource"]});
+assert.equal(proc("protection-from-evil-and-good.block",{statuses:["charmed"]}),true);
+assert.equal(proc("protection-from-evil-and-good.block",{statuses:["poisoned"]}),false);
+assert.deepEqual(proc("chaos-bolt.dice",{}),{faces:8,count:2});
+assert.equal(proc("vampiric-touch.contact",{hits:1,healed:true}),false);
+assert.equal(proc("vampiric-touch.contact",{hits:1,healed:false}),true);
+assert.equal(proc("vampiric-touch.contact",{hits:2,healed:false}),false);
 const cast=specialEvent("spell.cast","heatMetal");
 const use=specialEvent("activity.use","heatMetalPulse");
 const prepare=specialEvent("spell.prepare","heatMetal");

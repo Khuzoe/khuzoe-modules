@@ -6,15 +6,15 @@ Schede selezionabili per personaggi giocanti, PNG e mostri in **Foundry VTT 14.3
 
 1. Tieni `khuzoe-character-sheet` e `khuzoe-ui` affiancati nella cartella `Data/modules`. Se hai aggiunto la cartella a server avviato, riavvia Foundry.
 2. Entra nel mondo come GM e abilita **Khuzoe Character Sheet** in **Gestisci moduli**. Khuzoe UI viene importato direttamente. Non occorre attivarlo separatamente.
-3. Apri un PG o un PNG nella scheda D&D 5e e scegli **⋮ → Apri scheda Khuzoe**. La nuova finestra usa lo stesso personaggio e lascia invariata la scelta della scheda. Le modifiche ai dati dell’attore sono reali anche in questa finestra.
+3. Apri un PG o un PNG. Khuzoe è la scheda predefinita per entrambi, salvo scelte esplicite già salvate nel mondo o sul singolo attore. Usa **⋮ → Apri scheda D&D 5e** per passare alla scheda originale e **⋮ → Apri scheda Khuzoe** per tornare. Il cambio vale per la finestra corrente e mantiene le preferenze di tutti gli utenti.
 
 Con **Khuzoe Action Bar** puoi anche cliccare sull’icona dorata con lo scudo a sinistra della barra, sopra il volume. Apre la scheda del personaggio o mostro mostrato nella barra, anche se hai fissato un token con la puntina. Se la finestra è già aperta, la riporta in primo piano nella sezione che stavi consultando.
 
-Per aprirla ogni volta, anche dal ritratto di Action Bar, usa **⋮ → Configura scheda**. Scegli **Khuzoe Character Sheet** per un PG o **Khuzoe NPC Sheet** per un PNG nel campo per questa scheda e salva. Per tornare alla scheda precedente usa lo stesso menu. La scelta sul personaggio vale per tutti i giocatori che lo aprono. Il GM può scegliere un valore predefinito per ciascun tipo di attore. L’installazione lascia invariate le scelte esistenti.
+Per cambiare la scelta in modo permanente usa **⋮ → Configura scheda**. La scelta sul personaggio vale per tutti i giocatori che lo aprono. Il GM può scegliere un valore predefinito per ciascun tipo di attore.
 
 ## Durante la partita
 
-L’intestazione mostra il ritratto intero, il nome in primo piano e il livello del PG. Per i PNG mostra il grado di sfida e il tipo di creatura. La velocità è espressa in piedi (ft) con la conversione di D&D 5e, ad esempio 9 m equivalgono a 30 ft. Le unità e i valori salvati sull’attore restano invariati. Clicca sul ritratto per aprire l’illustrazione. In **Generale** trovi classe, razza e background, seguiti da biografia, tratti e competenze.
+L’intestazione mostra il ritratto intero, il nome in primo piano e il livello del PG. Per i PNG mostra il grado di sfida, il tipo di creatura e gli XP assegnati da D&D 5e. Gli XP si aggiornano quando cambi il GS o lo stato **Nella tana**. La velocità è espressa in piedi (ft) con la conversione di D&D 5e, ad esempio 9 m equivalgono a 30 ft. Le unità e i valori salvati sull’attore restano invariati. Clicca sul ritratto per aprire l’illustrazione. In **Generale** trovi classe, razza e background, seguiti da biografia, tratti e competenze.
 
 - **Prove e tiri salvezza**. Clicca la parte superiore di una caratteristica per la prova oppure la riga **TS** per il tiro salvezza. Clicca un’abilità o **Iniziativa** per tirare. I rombi pieni indicano competenza, il doppio bordo indica maestria. Il suggerimento su ogni abilità mostra anche il valore passivo.
 - **Trasporto e sollevamento** compaiono sotto le abilità in **Panoramica**. Il primo valore indica il carico attuale rispetto al massimo calcolato da D&D 5e, in kg o lb secondo le impostazioni del mondo. Il secondo indica il limite per sollevare, spingere o trascinare.
@@ -31,6 +31,10 @@ L’intestazione mostra il ritratto intero, il nome in primo piano e il livello 
 - **Riposi e ispirazione**. I pulsanti in basso seguono i permessi di riposo del mondo. Il sole accanto a **Ispirazione** indica se il beneficio è disponibile.
 
 ## PNG e mostri
+
+Con **Khuzoe Token Stats** il GM può assegnare gli XP ai PG del gruppo, anche fuori scena. Seleziona i PNG sulla mappa e premi **XP** accanto a **Movimento libero** nel pannello **Gruppo**. Puoi usare gli XP dei PNG selezionati oppure inserire un importo. Scegli i destinatari e usa **Dividi il totale** o **A ciascuno**. Controlla i valori prima e dopo l’assegnazione, poi conferma con **Assegna XP**. Gli eventuali punti di resto vanno ai primi PG selezionati in ordine di gruppo.
+
+Dopo la conferma, il gruppo vede in chat il totale assegnato e la quota ricevuta da ciascun PG. Sotto ogni nome, una barra mostra i progressi verso il livello successivo. Passa il mouse sulla barra per vedere il livello di destinazione e la percentuale. Se la ricompensa sblocca uno o più livelli, il riepilogo li evidenzia in oro e la barra riparte dagli XP in eccesso. Al livello massimo resta piena. Il saldo XP di ciascun PG resta fuori dalla chat e il passaggio di livello si effettua dalla scheda.
 
 Nei PNG la scheda **Azioni e tratti** riunisce le capacità passive e le azioni. I gruppi seguono il tipo di attivazione di D&D 5e e includono azioni bonus, reazioni, azioni leggendarie, mitiche e di tana quando presenti. Le armi condivise tra più elenchi compaiono una volta sola. Gli incantesimi restano nel **Grimorio**.
 

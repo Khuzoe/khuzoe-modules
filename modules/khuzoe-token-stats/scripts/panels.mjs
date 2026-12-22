@@ -67,7 +67,22 @@ export class Panels {
       title.dataset.tooltipText=tr(key+"Hint");
       this.titles.append(title);
     }
-    header.append(el("span","kts-rule"),this.movement,this.fold,this.extend,this.titles);
+    header.append(el("span","kts-rule"),this.movement);
+    if (game.user.isGM) {
+      const award=button("XP",tr("awardXP"),async()=>{
+        try {
+          const {openPartyXP}=await import("./party-xp.mjs");
+          await openPartyXP();
+        } catch (error) {
+          console.error(ID,error);
+          ui.notifications.error(tr("xpOpenFailed"));
+        }
+      });
+      award.className="kts-award";
+      award.setAttribute("aria-haspopup","dialog");
+      header.append(award);
+    }
+    header.append(this.fold,this.extend,this.titles);
     this.members=el("div","kts-members"); this.members.id="kts-party-members";
     this.fold.setAttribute("aria-controls",this.members.id);
     this.party.append(header,this.members);

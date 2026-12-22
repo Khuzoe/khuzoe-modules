@@ -34,7 +34,8 @@ Per tornare all'overlay mobile disattiva **Integra nella hotbar** nelle impostaz
 - Grimorio diviso per livello con slot e utilizzi nativi.
 - Posizione e scala configurabili per client.
 - Overlay mobile trascinabile dalla testata, con posizione salvata sul client e ripristino tramite doppio clic.
-- Interruttore GM **Rivela nome** tra `Hover Anyone` e `Hovered by Owner` per il token selezionato.
+- Con **Rivela nome** il GM mostra il nome a chi passa il puntatore sul token. **Limita nome** lo riserva al GM e ai proprietari.
+- Per i PNG già sincronizzati con **Khuzoe Wiki Sync 0.11.50** o successivo in modalità bidirezionale, **Rivela nome** pubblica il dossier e **Limita nome** lo riporta a **solo DM**. Cambiare la visibilità del dossier dalla wiki aggiorna anche l’occhio sulla barra. La scelta vale per il token predefinito e per i token dello stesso PNG in tutte le scene. Le statistiche e i capitoli riservati mantengono i loro permessi.
 - Compatibilità con token collegati e non collegati.
 - Ogni proprietario può vedere, usare e configurare la barra per i propri PG e PNG.
 

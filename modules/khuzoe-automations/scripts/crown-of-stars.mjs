@@ -23,7 +23,9 @@ const moteActivity = item => item?.system?.activities?.get?.(item.flags?.[MODULE
 const usesPath = item => `system.activities.${moteActivity(item)?.id ?? moteActivity(item)?._id}.uses`;
 const active = effect => effect && !effect.disabled && !effect.isSuppressed && !effect.duration?.expired
   && state(effect).expiresAt > time();
-export const canUseCrownMote = item => Boolean(active(root(item)) && crownMotes(item));
+import {plans as availability} from "./blocks/availability.mjs";
+export const crownFacts = item => ({active:!!active(root(item)),motes:crownMotes(item)});
+export const canUseCrownMote = item => availability.runSync("policy.activity",{action:"mote",...crownFacts(item)});
 const lock = (actor, callback) => withDocumentLock(actor, FLAG, callback);
 const warn = message => khuzoeLog.warn(`Crown of Stars: ${message}`);
 const report = error => { console.error("Khuzoe Automations | Crown of Stars", error); khuzoeLog.error(`Crown of Stars: ${error.message}`); };

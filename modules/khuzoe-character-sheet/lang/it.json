@@ -47,6 +47,7 @@
     "ActionBar": "Barra azioni",
     "Suppressed": "Sospeso",
     "OpenSheet": "Apri scheda Khuzoe",
+    "OpenNative": "Apri scheda D&D 5e",
     "Biography": "Biografia",
     "Class": "Classe",
     "Classes": "Classi",
@@ -162,6 +163,7 @@
     "Monster": {
       "Actions": "Azioni e tratti",
       "CR": "GS",
+      "XP": "XP",
       "Type": "Tipo di creatura",
       "Size": "Taglia",
       "Alignment": "Allineamento",

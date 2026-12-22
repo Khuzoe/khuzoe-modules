@@ -7,7 +7,7 @@ import {failed,damage,setHp,rollSkill,adjustments,inspectTargets} from "./subcla
 import {recoverSpell,inputNumber,multiple,remember,saved,subclassSpells} from "./subclass-options.mjs";
 import {tell,each,caster,throwDice,discard,live,state,choose} from "./spell-tools.mjs";
 import {condition,writeSpellDocument} from "./effect-adapter.mjs";
-import {pool,recover,asItem,pay} from "./class-resources.mjs";
+import {pool,recover,asItem,pay,undoCharge} from "./class-resources.mjs";
 import {restoreActor,restoreGroup} from "./restoration.mjs";
 import {cleanse} from "./operations.mjs";
 import {resolveSummon} from "./companions.mjs";
@@ -70,7 +70,8 @@ function selectionPorts(i,queue){
      workflow=await activity.use(args);
      return !!workflow;
    },
-   "resource.pay":args=>args.pool?pay(i,args.pool,args.amount):activity.pay(),
+   "resource.pay":args=>args.pool?pay(i,args.pool,args.amount,!i.committed):activity.pay(),
+   "resource.refund":()=>undoCharge(i),
    "target.clear":()=>{i.targets=[];},
    "target.filter":()=>{if(workflow?.hitTargets)i.targets=recipients(workflow.hitTargets);}
  };

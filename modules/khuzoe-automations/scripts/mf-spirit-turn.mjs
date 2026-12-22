@@ -3,6 +3,8 @@ import {primary, scope, values} from "./runtime/provider.mjs";
 import {NPC_IDS} from "./homebrew-npcs.mjs";
 import {byName, named} from "./mf-npc-attacks.mjs";
 import {plans as npc} from "./blocks/npc.mjs";
+import {decide} from "./blocks/form-events.mjs";
+const initiativeMode=decide("spirit.data").initiative;
 
 const pendingSpawn = new WeakMap(), jobs = new WeakMap();
 let registered = false;
@@ -10,7 +12,7 @@ const enabled = () => nativeCombat() && primary();
 const regular = c => c?.flags?.[scope]?.extraRound == null;
 function marker(actor) {
   const flags = actor?.flags?.[scope], summon = flags?.summonedByKhuzoe;
-  return summon?.initiative === "follows" && typeof summon.ownerUuid === "string" &&
+  return summon?.initiative === initiativeMode && typeof summon.ownerUuid === "string" &&
     typeof summon.source === "string" && summon.source &&
     summon.ownerUuid === flags.npcSummonerUuid ? summon : null;
 }
@@ -19,12 +21,9 @@ function marker(actor) {
 // In a tie, follow the group. Never advance the combat or rewrite its turn.
 function following(score, rows, follower) {
   if (!Number.isFinite(score)) return null;
-  let lower = -Infinity;
-  for (const row of rows) {
-    if (row !== follower && Number.isFinite(row.initiative) && row.initiative < score)
-      lower = Math.max(lower, row.initiative);
-  }
-  return npc.runSync("npc.follow", {leader:score,lower:Number.isFinite(lower)?lower:null});
+  const scores=rows.filter(row=>row!==follower&&Number.isFinite(row.initiative)).map(row=>row.initiative);
+  const lower=decide("spirit.order",{leader:score,scores});
+  return npc.runSync("npc.follow",{leader:score,lower});
 }
 
 function live(combat, scene) {
@@ -40,16 +39,17 @@ async function sync(combat) {
   for (const token of scene.tokens.values()) {
     if (!token.actorLink || token.parent !== scene) continue;
     const actor = game.actors.get(token.actorId), summon = marker(actor);
-    if (!summon || actor.type !== "npc" || actor !== token.actor || seen.has(actor) ||
-        actor.statuses?.has("dead") || !(actor.system?.attributes?.hp?.value > 0) ||
-        !byName(actor, NPC_IDS.spiritAura) || !byName(actor, NPC_IDS.spiritExplosion)) continue;
+    if (!summon || actor !== token.actor || seen.has(actor))continue;
+    if(!decide("spirit.follower",{npc:actor.type==="npc",dead:!!actor.statuses?.has("dead"),
+      hp:Number(actor.system?.attributes?.hp?.value)||0,aura:!!byName(actor,NPC_IDS.spiritAura),
+      burst:!!byName(actor,NPC_IDS.spiritExplosion)}))continue;
     const owners = rows.filter(c => regular(c) && (!c.sceneId || c.sceneId === scene.id) &&
       c.actor?.uuid === summon.ownerUuid && scene.tokens.get(c.tokenId)?.actor === c.actor);
     if (owners.length !== 1) continue;
     const [owner] = owners;
     const item = owner.actor.items.get(summon.source.split(".").at(-1));
     if (!item || item.uuid !== summon.source || item.flags?.[scope]?.manualOnly ||
-        !named(item, NPC_IDS.nanissSummon) || !byName(owner.actor, NPC_IDS.nanissAura)) continue;
+        !decide("spirit.leader",{summon:named(item,NPC_IDS.nanissSummon),aura:!!byName(owner.actor,NPC_IDS.nanissAura)}))continue;
     const matches = rows.filter(c => regular(c) && (c.actorId === actor.id ||
       (!c.sceneId || c.sceneId === scene.id) && c.tokenId === token.id));
     const [existing] = matches;
